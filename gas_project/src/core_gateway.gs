@@ -14,6 +14,7 @@ function doPost(e) {
       drive_search_files: driveSearchFiles,
       sheet_get_metadata: sheetGetMetadata,
       monitor_list_spreadsheets: monitorListSpreadsheets,
+      monitor_list_file_names: monitorListFileNames,
       monitor_get_sheet_scopes: monitorGetSheetScopes,
       monitor_sheet_scope: monitorSheetScope,
       sheet_read_range: sheetReadRange,

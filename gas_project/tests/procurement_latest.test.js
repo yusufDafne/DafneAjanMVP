@@ -21,16 +21,19 @@ function iterator(items) {
   };
 }
 
-function loadTools(rows, files = null) {
+function loadTools(rows, files = null, driveFiles = null) {
   const file = {
     getId: () => "procurement-sheet-id",
     getName: () => "PROCUREMENT_DATA",
     getMimeType: () => "application/vnd.google-apps.spreadsheet",
     getParents: () => iterator([{ getId: () => "root" }]),
+    rootAllowed: true,
+    rootQueryMatch: true,
     isTrashed: () => false,
     getLastUpdated: () => new Date("2026-11-27T10:00:00Z"),
   };
   const spreadsheetFiles = files || [file];
+  const allDriveFiles = driveFiles || spreadsheetFiles;
   const spreadsheet = {
     getSheetByName(name) {
       return name === "Data_Proc"
@@ -53,9 +56,23 @@ function loadTools(rows, files = null) {
     Date,
     DriveApp: {
       getRootFolder: () => ({ getId: () => "root" }),
-      getFilesByName: () => iterator(spreadsheetFiles),
+      getFilesByName: (name) =>
+        iterator(spreadsheetFiles.filter((item) => item.getName() === name)),
       getFilesByType: () => iterator(spreadsheetFiles),
-      getFileById: () => file,
+      getFileById: (id) =>
+        spreadsheetFiles.find((item) => item.getId() === id) || file,
+      searchFiles: (query) => {
+        const allowedName = query.match(/title = '([^']+)'/);
+        if (allowedName) {
+          return iterator(
+            spreadsheetFiles.filter(
+              (item) =>
+                item.rootQueryMatch !== false && item.rootAllowed !== false,
+            ),
+          );
+        }
+        return iterator(allDriveFiles);
+      },
     },
     SpreadsheetApp: {
       openById: () => spreadsheet,
@@ -301,7 +318,7 @@ test("authenticated GAS gateway dispatches procurement quality summary", () => {
   assert.equal("latest" in payload.data.latestByDateType.request, false);
 });
 
-test("monitor inventory finds spreadsheet tabs without returning row contents", () => {
+test("monitor inventory finds only allowed spreadsheet tabs without row contents", () => {
   const tools = loadTools([headers, record("ST-1", "2026-01-01", "Item", 10)]);
   const inventory = tools.monitorListSpreadsheets();
   const scopes = tools.monitorGetSheetScopes({
@@ -313,6 +330,97 @@ test("monitor inventory finds spreadsheet tabs without returning row contents", 
   assert.equal(scopes.sheets[0].sheetId, "10");
   assert.equal(scopes.sheets[0].rowCount, 2);
   assert.equal("headers" in scopes.sheets[0], false);
+});
+
+test("other Drive files are inventoried by name only", () => {
+  const nameOnlyFile = {
+    getName: () => "Staff Notes.docx",
+    getId: () => {
+      throw new Error("file id must not be read");
+    },
+    getMimeType: () => {
+      throw new Error("file type must not be read");
+    },
+    getLastUpdated: () => {
+      throw new Error("file timestamp must not be read");
+    },
+    getParents: () => {
+      throw new Error("file location must not be read");
+    },
+  };
+  const tools = loadTools(
+    [headers],
+    null,
+    [
+      {
+        getName: () => "PROCUREMENT_DATA",
+        getId: () => "procurement-sheet-id",
+      },
+      nameOnlyFile,
+    ],
+  );
+
+  assert.deepEqual(
+    Array.from(tools.monitorListFileNames()),
+    ["PROCUREMENT_DATA", "Staff Notes.docx"],
+  );
+
+  const searchTools = loadTools([headers], [], [nameOnlyFile]);
+  assert.deepEqual(
+    Array.from(
+      searchTools.driveSearchFiles({ query: "Staff" }),
+      (item) => ({ name: item.name }),
+    ),
+    [{ name: "Staff Notes.docx" }],
+  );
+});
+
+test("monitor scope rejects spreadsheets outside the two approved root files", () => {
+  const outsideFile = {
+    getId: () => "outside-sheet-id",
+    getName: () => "PROCUREMENT_DATA",
+    getMimeType: () => "application/vnd.google-apps.spreadsheet",
+    getParents: () => {
+      throw new Error("unapproved file location must not be read");
+    },
+    rootAllowed: false,
+    isTrashed: () => false,
+  };
+  const tools = loadTools([headers], [outsideFile]);
+
+  assert.throws(
+    () => tools.monitorGetSheetScopes({ spreadsheetId: "outside-sheet-id" }),
+    /outside the monitoring scope/,
+  );
+  assert.throws(
+    () =>
+      tools.sheetReadRange({
+        spreadsheetId: "outside-sheet-id",
+        sheetName: "Data",
+        rangeA1: "A1",
+      }),
+    /izin verilen ana dizin tablolarından biri değil/,
+  );
+});
+
+test("root Sheet discovery checks candidate names before reading other metadata", () => {
+  const caseVariant = {
+    getName: () => "Procurement_Data",
+    getId: () => {
+      throw new Error("non-exact candidate id must not be read");
+    },
+    getLastUpdated: () => {
+      throw new Error("non-exact candidate timestamp must not be read");
+    },
+    getUrl: () => {
+      throw new Error("non-exact candidate url must not be read");
+    },
+    rootAllowed: true,
+    rootQueryMatch: true,
+  };
+  const tools = loadTools([headers], [caseVariant]);
+
+  assert.deepEqual(Array.from(tools.monitorListSpreadsheets()), []);
 });
 
 test("authenticated GAS gateway dispatches monitor scope inventory", () => {
@@ -374,6 +482,7 @@ test("latest procurement cannot read a sheet outside the allowed Drive root", ()
     getName: () => "PROCUREMENT_DATA",
     getMimeType: () => "application/vnd.google-apps.spreadsheet",
     getParents: () => iterator([{ getId: () => "another-folder" }]),
+    rootAllowed: false,
   };
   const tools = loadTools([headers], [outsideFile]);
 

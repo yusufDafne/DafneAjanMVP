@@ -21,6 +21,112 @@ from system_monitor import (
 
 
 class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_file_name_inventory_stores_names_without_drive_metadata(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "monitor.sqlite3"
+            store = SystemMonitorStore(path)
+            now = time.time()
+            store.sync_file_names(
+                ["PROCUREMENT_DATA", "Readme.docx", "Readme.docx"],
+                now,
+            )
+
+            connection = sqlite3.connect(path)
+            try:
+                columns = {
+                    row[1]
+                    for row in connection.execute(
+                        "PRAGMA table_info(monitor_file_names)"
+                    )
+                }
+                names = connection.execute(
+                    "SELECT name FROM monitor_file_names WHERE active = 1 ORDER BY name"
+                ).fetchall()
+            finally:
+                connection.close()
+
+            self.assertEqual(columns, {"name", "active", "last_seen_at"})
+            self.assertEqual(names, [("PROCUREMENT_DATA",), ("Readme.docx",)])
+            self.assertEqual(store.status(now)["fileNameCount"], 2)
+
+    async def test_nonapproved_workbook_inventory_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = SystemMonitorStore(Path(temporary) / "monitor.sqlite3")
+
+            with self.assertRaisesRegex(ValueError, "approved scope"):
+                store.sync_workbooks(
+                    [{
+                        "spreadsheetId": "outside-book",
+                        "name": "Other Spreadsheet",
+                        "approvedRootSource": False,
+                    }],
+                    100,
+                )
+
+    async def test_monitor_upgrade_purges_stored_metadata_for_other_workbooks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "monitor.sqlite3"
+            SystemMonitorStore(path)
+            connection = sqlite3.connect(path)
+            try:
+                connection.execute(
+                    """
+                    INSERT INTO monitor_workbooks (
+                        spreadsheet_id, name, approved_root_source,
+                        active, next_inventory_at
+                    ) VALUES ('outside-id', 'Other Spreadsheet', 0, 1, 0)
+                    """
+                )
+                connection.execute(
+                    """
+                    INSERT INTO monitor_scopes (
+                        scope_id, spreadsheet_id, spreadsheet_name, sheet_id,
+                        sheet_name, approved_root_source, active, next_check_at
+                    ) VALUES (
+                        'outside-id:1', 'outside-id', 'Other Spreadsheet',
+                        '1', 'Private Tab', 0, 1, 0
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    INSERT INTO monitor_findings (
+                        fingerprint, scope_id, category, detail_json,
+                        active, first_seen_at, last_seen_at
+                    ) VALUES (
+                        'outside-finding', 'outside-id:1', 'test', '{}', 1, 0, 0
+                    )
+                    """
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            SystemMonitorStore(path)
+
+            connection = sqlite3.connect(path)
+            try:
+                self.assertEqual(
+                    connection.execute(
+                        "SELECT COUNT(*) FROM monitor_workbooks"
+                    ).fetchone()[0],
+                    0,
+                )
+                self.assertEqual(
+                    connection.execute(
+                        "SELECT COUNT(*) FROM monitor_scopes"
+                    ).fetchone()[0],
+                    0,
+                )
+                self.assertEqual(
+                    connection.execute(
+                        "SELECT COUNT(*) FROM monitor_findings"
+                    ).fetchone()[0],
+                    0,
+                )
+            finally:
+                connection.close()
+
     async def test_discovers_then_checks_one_scope_at_a_time(self):
         with tempfile.TemporaryDirectory() as temporary:
             now = time.time() + 100
@@ -31,18 +137,19 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             gas = type("Gas", (), {})()
             gas.call = AsyncMock(
                 side_effect=[
+                    ["KASA_LBY_SHAHAT", "PROCUREMENT_DATA", "Notes.docx"],
                     [
                         {
                             "spreadsheetId": "book-1",
-                            "name": "Operations",
+                            "name": "KASA_LBY_SHAHAT",
                             "modifiedAt": "2026-11-27T10:00:00Z",
-                            "approvedRootSource": False,
+                            "approvedRootSource": True,
                         }
                     ],
                     {
                         "spreadsheetId": "book-1",
-                        "spreadsheetName": "Operations",
-                        "approvedRootSource": False,
+                        "spreadsheetName": "KASA_LBY_SHAHAT",
+                        "approvedRootSource": True,
                         "sheets": [
                             {
                                 "sheetId": "1",
@@ -84,9 +191,11 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["status"], "checked")
             self.assertEqual(result["scope"], "book-1:1")
             self.assertTrue(result["headersChecked"])
-            self.assertEqual(gas.call.await_count, 3)
+            self.assertEqual(gas.call.await_count, 4)
             self.assertEqual(notify.await_count, 0)
             status = store.status(now + 2)
+            self.assertEqual(status["fileNameCount"], 3)
+            self.assertEqual(status["spreadsheetCount"], 1)
             self.assertEqual(status["scopeCount"], 2)
             self.assertEqual(status["unvisitedScopeCount"], 1)
 
@@ -95,14 +204,18 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             now = time.time() + 100
             store = SystemMonitorStore(Path(temporary) / "monitor.sqlite3")
             store.sync_workbooks(
-                [{"spreadsheetId": "book", "name": "Operations"}],
+                [{
+                    "spreadsheetId": "book",
+                    "name": "KASA_LBY_SHAHAT",
+                    "approvedRootSource": True,
+                }],
                 now,
             )
             store.mark_inventory(now)
             store.record_workbook_inventory(
                 "book",
-                "Operations",
-                False,
+                "KASA_LBY_SHAHAT",
+                True,
                 [{"sheetId": "4", "name": "Items", "rowCount": 4, "columnCount": 2}],
                 now,
             )
@@ -151,14 +264,18 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
                 rng=random.Random(1),
             )
             store.sync_workbooks(
-                [{"spreadsheetId": "book", "name": "Operations"}],
+                [{
+                    "spreadsheetId": "book",
+                    "name": "KASA_LBY_SHAHAT",
+                    "approvedRootSource": True,
+                }],
                 now,
             )
             store.mark_inventory(now)
             store.record_workbook_inventory(
                 "book",
-                "Operations",
-                False,
+                "KASA_LBY_SHAHAT",
+                True,
                 [
                     {"sheetId": "1", "name": "First", "rowCount": 1, "columnCount": 1},
                     {"sheetId": "2", "name": "Second", "rowCount": 1, "columnCount": 1},
@@ -183,14 +300,18 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             store_path = Path(temporary) / "monitor.sqlite3"
             store = SystemMonitorStore(store_path)
             store.sync_workbooks(
-                [{"spreadsheetId": "book", "name": "Operations"}],
+                [{
+                    "spreadsheetId": "book",
+                    "name": "KASA_LBY_SHAHAT",
+                    "approvedRootSource": True,
+                }],
                 now,
             )
             store.mark_inventory(now)
             store.record_workbook_inventory(
                 "book",
-                "Operations",
-                False,
+                "KASA_LBY_SHAHAT",
+                True,
                 [{"sheetId": "4", "name": "Items", "rowCount": 10, "columnCount": 2}],
                 now,
             )
@@ -232,14 +353,23 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             gas = type("Gas", (), {})()
             gas.call = AsyncMock(
                 side_effect=[
+                    ["KASA_LBY_SHAHAT", "PROCUREMENT_DATA"],
                     [
-                        {"spreadsheetId": "book-a", "name": "A"},
-                        {"spreadsheetId": "book-b", "name": "B"},
+                        {
+                            "spreadsheetId": "book-a",
+                            "name": "KASA_LBY_SHAHAT",
+                            "approvedRootSource": True,
+                        },
+                        {
+                            "spreadsheetId": "book-b",
+                            "name": "PROCUREMENT_DATA",
+                            "approvedRootSource": True,
+                        },
                     ],
                     {
                         "spreadsheetId": "book-a",
-                        "spreadsheetName": "A",
-                        "approvedRootSource": False,
+                        "spreadsheetName": "KASA_LBY_SHAHAT",
+                        "approvedRootSource": True,
                         "sheets": [
                             {
                                 "sheetId": "1",
@@ -251,8 +381,8 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
                     },
                     {
                         "spreadsheetId": "book-b",
-                        "spreadsheetName": "B",
-                        "approvedRootSource": False,
+                        "spreadsheetName": "PROCUREMENT_DATA",
+                        "approvedRootSource": True,
                         "sheets": [],
                     },
                 ]
@@ -268,8 +398,8 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(waiting["status"], "discovery_wait")
             self.assertEqual(second_discovery["status"], "scope_discovery")
-            self.assertEqual(second_discovery["spreadsheet"], "B")
-            self.assertEqual(gas.call.await_count, 3)
+            self.assertEqual(second_discovery["spreadsheet"], "PROCUREMENT_DATA")
+            self.assertEqual(gas.call.await_count, 4)
 
     async def test_stale_discovery_delay_is_clamped_after_monitor_upgrade(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -278,16 +408,24 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             store = SystemMonitorStore(store_path)
             store.sync_workbooks(
                 [
-                    {"spreadsheetId": "book-a", "name": "A"},
-                    {"spreadsheetId": "book-b", "name": "B"},
+                    {
+                        "spreadsheetId": "book-a",
+                        "name": "KASA_LBY_SHAHAT",
+                        "approvedRootSource": True,
+                    },
+                    {
+                        "spreadsheetId": "book-b",
+                        "name": "PROCUREMENT_DATA",
+                        "approvedRootSource": True,
+                    },
                 ],
                 now,
             )
             store.mark_inventory(now)
             store.record_workbook_inventory(
                 "book-a",
-                "A",
-                False,
+                "KASA_LBY_SHAHAT",
+                True,
                 [],
                 now,
             )
@@ -326,14 +464,18 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             store_path = Path(temporary) / "monitor.sqlite3"
             store = SystemMonitorStore(store_path)
             store.sync_workbooks(
-                [{"spreadsheetId": "book", "name": "Operations"}],
+                [{
+                    "spreadsheetId": "book",
+                    "name": "KASA_LBY_SHAHAT",
+                    "approvedRootSource": True,
+                }],
                 now,
             )
             store.mark_inventory(now)
             store.record_workbook_inventory(
                 "book",
-                "Operations",
-                False,
+                "KASA_LBY_SHAHAT",
+                True,
                 [{"sheetId": "4", "name": "Items", "rowCount": 10, "columnCount": 2}],
                 now,
             )

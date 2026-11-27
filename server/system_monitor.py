@@ -16,6 +16,7 @@ from autonomous_jobs import detect_procurement_data_quality_findings
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MONITOR_DB = ROOT / "workspace" / "data_quality_monitor.sqlite3"
 LOGGER = logging.getLogger(__name__)
+ALLOWED_SPREADSHEET_NAMES = frozenset({"KASA_LBY_SHAHAT", "PROCUREMENT_DATA"})
 INVENTORY_INTERVAL = 24 * 60 * 60
 HEADER_INTERVAL = 14 * 24 * 60 * 60
 DISCOVERY_MIN_INTERVAL = 30
@@ -66,6 +67,21 @@ class SystemMonitorStore:
                         last_inventory_at REAL,
                         next_inventory_at REAL NOT NULL,
                         last_status TEXT
+                    )
+                    """
+                )
+                file_name_inventory_exists = connection.execute(
+                    """
+                    SELECT 1 FROM sqlite_master
+                    WHERE type = 'table' AND name = 'monitor_file_names'
+                    """
+                ).fetchone() is not None
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS monitor_file_names (
+                        name TEXT PRIMARY KEY,
+                        active INTEGER NOT NULL DEFAULT 1,
+                        last_seen_at REAL NOT NULL
                     )
                     """
                 )
@@ -131,11 +147,52 @@ class SystemMonitorStore:
                 )
                 connection.execute(
                     """
+                    DELETE FROM monitor_findings
+                    WHERE scope_id IN (
+                        SELECT scope_id FROM monitor_scopes
+                        WHERE spreadsheet_name NOT IN (?, ?)
+                            OR approved_root_source != 1
+                    )
+                    """,
+                    tuple(ALLOWED_SPREADSHEET_NAMES),
+                )
+                connection.execute(
+                    """
+                    DELETE FROM monitor_findings
+                    WHERE scope_id IS NOT NULL AND scope_id NOT IN (
+                        SELECT scope_id FROM monitor_scopes
+                        WHERE spreadsheet_name IN (?, ?)
+                            AND approved_root_source = 1
+                    )
+                    """,
+                    tuple(ALLOWED_SPREADSHEET_NAMES),
+                )
+                connection.execute(
+                    """
+                    DELETE FROM monitor_scopes
+                    WHERE spreadsheet_name NOT IN (?, ?)
+                        OR approved_root_source != 1
+                    """,
+                    tuple(ALLOWED_SPREADSHEET_NAMES),
+                )
+                connection.execute(
+                    """
+                    DELETE FROM monitor_workbooks
+                    WHERE name NOT IN (?, ?) OR approved_root_source != 1
+                    """,
+                    tuple(ALLOWED_SPREADSHEET_NAMES),
+                )
+                connection.execute(
+                    """
                     INSERT OR IGNORE INTO monitor_state (id, next_check_at)
                     VALUES (1, ?)
                     """,
                     (time.time(),),
                 )
+                if not file_name_inventory_exists:
+                    connection.execute(
+                        "UPDATE monitor_state SET last_inventory_at = NULL WHERE id = 1"
+                    )
                 connection.execute(
                     """
                     UPDATE monitor_state SET
@@ -196,12 +253,16 @@ class SystemMonitorStore:
                 raise ValueError("Spreadsheet inventory entry must be an object")
             spreadsheet_id = str(item.get("spreadsheetId", "")).strip()
             name = str(item.get("name", "")).strip()
-            if not spreadsheet_id or not name:
-                raise ValueError("Spreadsheet inventory entry is missing its identity")
+            if (
+                not spreadsheet_id
+                or name not in ALLOWED_SPREADSHEET_NAMES
+                or item.get("approvedRootSource") is not True
+            ):
+                raise ValueError("Spreadsheet inventory is outside the approved scope")
             current[spreadsheet_id] = {
                 "name": name,
                 "modifiedAt": str(item.get("modifiedAt", "")),
-                "approvedRootSource": bool(item.get("approvedRootSource", False)),
+                "approvedRootSource": True,
             }
 
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
@@ -293,6 +354,38 @@ class SystemMonitorStore:
                 connection.rollback()
                 raise
 
+    def sync_file_names(self, names: list[str], now: float) -> None:
+        if not isinstance(names, list) or not all(
+            isinstance(name, str) for name in names
+        ):
+            raise ValueError("Drive file-name inventory must be a list of names")
+        current = {name.strip() for name in names if name.strip()}
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                previous = connection.execute(
+                    "SELECT name FROM monitor_file_names WHERE active = 1"
+                ).fetchall()
+                for (name,) in previous:
+                    if name not in current:
+                        connection.execute(
+                            "UPDATE monitor_file_names SET active = 0 WHERE name = ?",
+                            (name,),
+                        )
+                connection.executemany(
+                    """
+                    INSERT INTO monitor_file_names (name, active, last_seen_at)
+                    VALUES (?, 1, ?)
+                    ON CONFLICT(name) DO UPDATE SET
+                        active = 1, last_seen_at = excluded.last_seen_at
+                    """,
+                    ((name, now) for name in current),
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+
     def mark_inventory(self, now: float) -> None:
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             with connection:
@@ -336,8 +429,27 @@ class SystemMonitorStore:
         sheets: list[dict],
         now: float,
     ) -> int:
+        if (
+            spreadsheet_name not in ALLOWED_SPREADSHEET_NAMES
+            or not approved_root_source
+        ):
+            raise ValueError("Workbook is outside the approved monitoring scope")
         if not isinstance(sheets, list):
             raise ValueError("Sheet scope inventory must be a list")
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            workbook = connection.execute(
+                """
+                SELECT name, approved_root_source FROM monitor_workbooks
+                WHERE spreadsheet_id = ? AND active = 1
+                """,
+                (spreadsheet_id,),
+            ).fetchone()
+        if (
+            workbook is None
+            or workbook[0] != spreadsheet_name
+            or workbook[1] != 1
+        ):
+            raise ValueError("Workbook identity is outside the approved scope")
         current = {}
         for item in sheets:
             if not isinstance(item, dict):
@@ -844,6 +956,9 @@ class SystemMonitorStore:
             workbook_count = connection.execute(
                 "SELECT COUNT(*) FROM monitor_workbooks WHERE active = 1"
             ).fetchone()[0]
+            file_name_count = connection.execute(
+                "SELECT COUNT(*) FROM monitor_file_names WHERE active = 1"
+            ).fetchone()[0]
             scope_counts = connection.execute(
                 """
                 SELECT COUNT(*) AS total,
@@ -866,6 +981,7 @@ class SystemMonitorStore:
             ),
             "lastStatus": state["last_status"] if state else None,
             "spreadsheetCount": int(workbook_count),
+            "fileNameCount": int(file_name_count),
             "scopeCount": int(scope_counts["total"] or 0),
             "unvisitedScopeCount": int(scope_counts["unseen"] or 0),
             "activeFindingCount": int(finding_count),
@@ -889,6 +1005,8 @@ class ProactiveDataQualityMonitor:
         current = now or time.time()
         if self.store.inventory_due(current):
             try:
+                file_names = await self.gas.call("monitor_list_file_names")
+                self.store.sync_file_names(file_names, current)
                 workbooks = await self.gas.call("monitor_list_spreadsheets")
                 self.store.sync_workbooks(workbooks, current)
                 self.store.mark_inventory(current)
@@ -897,7 +1015,11 @@ class ProactiveDataQualityMonitor:
                 self.store.mark_check("failed", current)
                 raise
             self.store.mark_check("inventory", current)
-            return {"status": "inventory", "spreadsheetCount": len(workbooks)}
+            return {
+                "status": "inventory",
+                "fileNameCount": len(set(file_names)),
+                "spreadsheetCount": len(workbooks),
+            }
 
         workbook = self.store.pending_workbook(current)
         if workbook:

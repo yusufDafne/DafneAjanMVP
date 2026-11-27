@@ -6,23 +6,19 @@ function driveSearchFiles(params) {
   const result = [];
   let count = 0;
   const allowedNames = ['KASA_LBY_SHAHAT', 'PROCUREMENT_DATA'];
-  const rootId = DriveApp.getRootFolder().getId();
 
   allowedNames.forEach(function(name) {
     if (count < limit) {
-      const matches = DriveApp.getFilesByName(name);
-      while (matches.hasNext() && count < limit) {
-        const file = matches.next();
-        if (isAllowedRootSheet(file, rootId)) {
-          result.push({
-            name: file.getName(),
-            id: file.getId(),
-            type: file.getMimeType(),
-            updatedAt: file.getLastUpdated().toISOString(),
-            url: file.getUrl()
-          });
-          count++;
-        }
+      const file = getUniqueAllowedRootSheet(name);
+      if (file) {
+        result.push({
+          name: file.getName(),
+          id: file.getId(),
+          type: 'application/vnd.google-apps.spreadsheet',
+          updatedAt: file.getLastUpdated().toISOString(),
+          url: file.getUrl()
+        });
+        count++;
       }
     }
   });
@@ -35,39 +31,49 @@ function driveSearchFiles(params) {
 
   while (files.hasNext() && count < limit) {
     const file = files.next();
-    if (allowedNames.indexOf(file.getName()) !== -1 && isAllowedRootSheet(file, rootId)) {
-      continue;
-    }
-    result.push({ name: file.getName() });
+    const name = file.getName();
+    if (allowedNames.indexOf(name) !== -1) continue;
+    result.push({ name: name });
     count++;
   }
   return result;
 }
 
-function isAllowedRootSheet(file, rootId) {
+function findAllowedRootSheets(name) {
   const allowedNames = ['KASA_LBY_SHAHAT', 'PROCUREMENT_DATA'];
-  if (allowedNames.indexOf(file.getName()) === -1) return false;
-  if (file.getMimeType() !== 'application/vnd.google-apps.spreadsheet') return false;
-  const parents = file.getParents();
-  while (parents.hasNext()) {
-    if (parents.next().getId() === rootId) return true;
+  if (allowedNames.indexOf(name) === -1) {
+    throw new Error('Sheet name is outside the approved monitoring scope');
   }
-  return false;
+  const rootId = DriveApp.getRootFolder().getId();
+  const query = "title = '" + name.replace(/'/g, "\\'") +
+    "' and '" + rootId + "' in parents and " +
+    "mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false";
+  return DriveApp.searchFiles(query);
+}
+
+function getUniqueAllowedRootSheet(name) {
+  const files = findAllowedRootSheets(name);
+  let selected = null;
+  while (files.hasNext()) {
+    const file = files.next();
+    if (file.getName() !== name) continue;
+    if (selected) {
+      throw new Error('Drive ana dizininde birden fazla ' + name + ' Sheet bulundu');
+    }
+    selected = file;
+  }
+  return selected;
 }
 
 function assertAllowedRootSheet(spreadsheetId) {
   const allowedNames = ['KASA_LBY_SHAHAT', 'PROCUREMENT_DATA'];
-  const rootId = DriveApp.getRootFolder().getId();
-  let file;
-  try {
-    file = DriveApp.getFileById(spreadsheetId);
-  } catch (error) {
-    throw new Error('Sheet found but access denied');
+  for (let i = 0; i < allowedNames.length; i++) {
+    const file = getUniqueAllowedRootSheet(allowedNames[i]);
+    if (file && file.getId() === String(spreadsheetId)) {
+      return SpreadsheetApp.openById(file.getId());
+    }
   }
-  if (!isAllowedRootSheet(file, rootId)) {
-    throw new Error('Bu Sheet izin verilen ana dizin tablolarından biri değil');
-  }
-  return SpreadsheetApp.openById(spreadsheetId);
+  throw new Error('Bu Sheet izin verilen ana dizin tablolarından biri değil');
 }
 
 function sheetGetMetadata(params) {
@@ -82,22 +88,28 @@ function sheetGetMetadata(params) {
 }
 
 function monitorListSpreadsheets() {
-  const excludedId = PropertiesService.getScriptProperties()
-    .getProperty('MANAGEMENT_SHEET_ID');
-  const files = DriveApp.getFilesByType('application/vnd.google-apps.spreadsheet');
-  const rootId = DriveApp.getRootFolder().getId();
   const spreadsheets = [];
-  while (files.hasNext()) {
-    const file = files.next();
-    if (file.isTrashed() || file.getId() === excludedId) continue;
-    spreadsheets.push({
-      spreadsheetId: file.getId(),
-      name: file.getName(),
-      modifiedAt: file.getLastUpdated().toISOString(),
-      approvedRootSource: isAllowedRootSheet(file, rootId)
-    });
-  }
+  ['KASA_LBY_SHAHAT', 'PROCUREMENT_DATA'].forEach(function(name) {
+    const file = getUniqueAllowedRootSheet(name);
+    if (file) {
+      spreadsheets.push({
+        spreadsheetId: file.getId(),
+        name: file.getName(),
+        modifiedAt: file.getLastUpdated().toISOString(),
+        approvedRootSource: true
+      });
+    }
+  });
   return spreadsheets;
+}
+
+function monitorListFileNames() {
+  const files = DriveApp.searchFiles('trashed=false');
+  const names = [];
+  while (files.hasNext()) {
+    names.push(files.next().getName());
+  }
+  return names;
 }
 
 function monitorGetSheetScopes(params) {
@@ -107,10 +119,7 @@ function monitorGetSheetScopes(params) {
     spreadsheetId: file.getId(),
     spreadsheetName: file.getName(),
     modifiedAt: file.getLastUpdated().toISOString(),
-    approvedRootSource: isAllowedRootSheet(
-      file,
-      DriveApp.getRootFolder().getId()
-    ),
+    approvedRootSource: true,
     sheets: spreadsheet.getSheets().map(function(sheet) {
       return {
         sheetId: String(sheet.getSheetId()),
@@ -158,21 +167,12 @@ function getMonitorSpreadsheetFile_(spreadsheetId) {
   if (!spreadsheetId) {
     throw new Error('spreadsheetId is required');
   }
-  let file;
-  try {
-    file = DriveApp.getFileById(String(spreadsheetId));
-  } catch (error) {
-    throw new Error('Spreadsheet not found or access denied');
+  const allowedNames = ['KASA_LBY_SHAHAT', 'PROCUREMENT_DATA'];
+  for (let i = 0; i < allowedNames.length; i++) {
+    const file = getUniqueAllowedRootSheet(allowedNames[i]);
+    if (file && file.getId() === String(spreadsheetId)) return file;
   }
-  if (
-    file.isTrashed() ||
-    file.getMimeType() !== 'application/vnd.google-apps.spreadsheet' ||
-    file.getId() === PropertiesService.getScriptProperties()
-      .getProperty('MANAGEMENT_SHEET_ID')
-  ) {
-    throw new Error('Spreadsheet is outside the monitoring scope');
-  }
-  return file;
+  throw new Error('Spreadsheet is outside the monitoring scope');
 }
 
 function sheetReadRange(params) {
@@ -375,21 +375,11 @@ function buildProcurementRecord(row, sheetRow, columns, dateTypes, timeZone) {
 }
 
 function getAllowedRootSpreadsheetByName(name) {
-  const rootId = DriveApp.getRootFolder().getId();
-  const files = DriveApp.getFilesByName(name);
-  let selected = null;
-  while (files.hasNext()) {
-    const file = files.next();
-    if (!isAllowedRootSheet(file, rootId)) continue;
-    if (selected) {
-      throw new Error('Drive ana dizininde birden fazla ' + name + ' Sheet bulundu');
-    }
-    selected = file;
-  }
+  const selected = getUniqueAllowedRootSheet(name);
   if (!selected) {
     throw new Error('Drive ana dizininde izinli ' + name + ' Sheet bulunamadı');
   }
-  return assertAllowedRootSheet(selected.getId());
+  return SpreadsheetApp.openById(selected.getId());
 }
 
 function normalizeProcurementHeader(value) {
