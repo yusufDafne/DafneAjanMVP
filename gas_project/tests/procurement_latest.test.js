@@ -27,6 +27,8 @@ function loadTools(rows, files = null) {
     getName: () => "PROCUREMENT_DATA",
     getMimeType: () => "application/vnd.google-apps.spreadsheet",
     getParents: () => iterator([{ getId: () => "root" }]),
+    isTrashed: () => false,
+    getLastUpdated: () => new Date("2026-11-27T10:00:00Z"),
   };
   const spreadsheetFiles = files || [file];
   const spreadsheet = {
@@ -35,12 +37,24 @@ function loadTools(rows, files = null) {
         ? { getDataRange: () => ({ getValues: () => rows }) }
         : null;
     },
+    getSheets() {
+      return [
+        {
+          getSheetId: () => 10,
+          getName: () => "Data_Proc",
+          getLastRow: () => rows.length,
+          getLastColumn: () => headers.length,
+          getRange: () => ({ getDisplayValues: () => [headers] }),
+        },
+      ];
+    },
   };
   const context = {
     Date,
     DriveApp: {
       getRootFolder: () => ({ getId: () => "root" }),
       getFilesByName: () => iterator(spreadsheetFiles),
+      getFilesByType: () => iterator(spreadsheetFiles),
       getFileById: () => file,
     },
     SpreadsheetApp: {
@@ -51,6 +65,9 @@ function loadTools(rows, files = null) {
     },
     Utilities: {
       formatDate: (date) => date.toISOString().slice(0, 10),
+    },
+    PropertiesService: {
+      getScriptProperties: () => ({ getProperty: () => null }),
     },
   };
   vm.runInNewContext(source, context);
@@ -282,6 +299,73 @@ test("authenticated GAS gateway dispatches procurement quality summary", () => {
     0,
   );
   assert.equal("latest" in payload.data.latestByDateType.request, false);
+});
+
+test("monitor inventory finds spreadsheet tabs without returning row contents", () => {
+  const tools = loadTools([headers, record("ST-1", "2026-01-01", "Item", 10)]);
+  const inventory = tools.monitorListSpreadsheets();
+  const scopes = tools.monitorGetSheetScopes({
+    spreadsheetId: "procurement-sheet-id",
+  });
+
+  assert.equal(inventory.length, 1);
+  assert.equal(inventory[0].spreadsheetId, "procurement-sheet-id");
+  assert.equal(scopes.sheets[0].sheetId, "10");
+  assert.equal(scopes.sheets[0].rowCount, 2);
+  assert.equal("headers" in scopes.sheets[0], false);
+});
+
+test("authenticated GAS gateway dispatches monitor scope inventory", () => {
+  const tools = loadTools([headers]);
+  tools.PropertiesService = {
+    getScriptProperties: () => ({ getProperty: () => "expected-secret" }),
+  };
+  tools.initSystemSheets = () => ({ initialized: true });
+  tools.disableMasterSchedulerTrigger = () => ({ disabled: true });
+  tools.ContentService = {
+    MimeType: { JSON: "application/json" },
+    createTextOutput: (text) => ({
+      text,
+      setMimeType() {
+        return this;
+      },
+    }),
+  };
+  vm.runInNewContext(gatewaySource, tools);
+
+  const response = tools.doPost({
+    postData: {
+      contents: JSON.stringify({
+        secret: "expected-secret",
+        action: "monitor_list_spreadsheets",
+        params: {},
+      }),
+    },
+  });
+
+  const payload = JSON.parse(response.text);
+  assert.equal(payload.status, "ok", JSON.stringify(payload));
+  assert.equal(payload.data[0].spreadsheetId, "procurement-sheet-id");
+});
+
+test("monitor scope returns headers only when requested and never row data", () => {
+  const tools = loadTools([headers, record("ST-1", "2026-01-01", "Item", 10)]);
+
+  const metadata = tools.monitorSheetScope({
+    spreadsheetId: "procurement-sheet-id",
+    sheetId: "10",
+  });
+  const withHeaders = tools.monitorSheetScope({
+    spreadsheetId: "procurement-sheet-id",
+    sheetId: "10",
+    includeHeaders: true,
+  });
+
+  assert.equal(metadata.rowCount, 2);
+  assert.equal("headers" in metadata, false);
+  assert.deepEqual(Array.from(withHeaders.headers), headers);
+  assert.equal("values" in withHeaders, false);
+  assert.equal("approvedRootSource" in withHeaders, false);
 });
 
 test("latest procurement cannot read a sheet outside the allowed Drive root", () => {

@@ -13,12 +13,13 @@ import httpx
 from pydantic import BaseModel, Field
 
 from agent_engine import AgentEngine
-from autonomous_jobs import NightlyImprovementWorker, ProactiveDataQualityMonitor
+from autonomous_jobs import NightlyImprovementWorker
 from contact_store import initialize_contact_store
 from mcp_bridge import gas, list_gemini_models_impl
 from clasp_manager import deploy_with_approval
 from reminder_scheduler import LocalReminderScheduler, deliver_reminder_via_gas
 from reminders import reminder_store, set_reminder_scheduler
+from system_monitor import ProactiveDataQualityMonitor
 
 
 ROOT = Path(__file__).resolve().parent.parent

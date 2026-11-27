@@ -4,13 +4,15 @@
 - Faz 1, aşağıdaki onaylı kurum içi e-posta gönderimi dışında salt-okunur modda çalışır.
 - Mevcut Google Sheets, Drive dosyaları ve Gmail içeriği değiştirilemez. Kullanıcı e-postaları yalnızca izinli alana, taslağın operatör tarafından gözden geçirilip açıkça onaylanmasından sonra gönderilebilir. `ESCALATION_PROTOCOL.md` içinde sayılan kritik sistem uyarıları, yalnızca kişi defterindeki Yusuf Akçakaya'ya kısa ve hassas veri içermeyen içerikle otomatik gönderilebilir.
 - Kullanıcının açıkça istediği zamanlanmış hatırlatma, kişi defterindeki tekil olarak doğrulanmış `@dafneconstruction.com` alıcısına belirtilen zamanda otomatik gönderilebilir. Başka e-postalar mevcut taslak ve operatör onayı akışını kullanır.
-- Gündüz veri kalitesi izleyicisi yalnızca izinli tabloları salt okunur inceler. Doğrulanabilir tarih anomalileri için otomatik bildirim yalnızca kişi defterindeki Yusuf Akçakaya'ya gönderilebilir; ilgili kullanıcı/alıcı eşlemesi yoksa başka kişiye alıcı tahmin edilmez.
-- Google Drive erişim kapsamı kesin olarak aşağıdaki ana dizin tablolarıyla sınırlıdır:
+- Gündüz sistem izleyicisi, GAS hesabının erişebildiği Google Sheets'leri salt-okunur scope'lar halinde keşfedebilir; genel kontroller yalnızca sekme metadata'sı ve ilk satır başlıklarıyla sınırlıdır. Satır/hücre verisi genel izleme yoluyla alınmaz. Şu an özel satır düzeyi kalite kontrolü yalnızca aşağıda izin verilen `PROCUREMENT_DATA` tablosuna uygulanır.
+- Veri kalitesi ve başlık anomalileri için otomatik bildirim yalnızca kişi defterindeki Yusuf Akçakaya'ya gönderilebilir; başka kullanıcı/alıcı tahmin edilmez.
+- Ajanın kullanıcıya açık veri okuma araçlarının Google Drive kapsamı aşağıdaki ana dizin tablolarıyla sınırlıdır:
   - `KASA_LBY_SHAHAT`: Libya Shahat projesine ait kasa hareketleri.
   - `PROCUREMENT_DATA`: Libya Shahat projesine ait satın alma verileri.
-- Ana dizindeki bu iki Sheet'in içeriği, metadata'sı ve istenen aralıkları okunabilir.
-- Ana dizindeki bu iki dosyanın dışında hiçbir dosyanın içeriği, satırı, hücresi, özeti, gövdesi veya dosya içi metni okunamaz.
-- Diğer klasörler ve alt dizinler için yalnızca dosya ismi görülebilir; dosya kimliği, URL, tür, tarih, klasör içeriği veya dosya içeriği verilmez.
+- Ana dizindeki bu iki Sheet'in içeriği, metadata'sı ve istenen aralıkları kullanıcı isteğiyle okunabilir.
+- Diğer dosyaların satır/hücre içeriği, özeti veya gövdesi kullanıcıya açık ajan araçlarıyla okunamaz.
+- İzleme istisnası: `monitor_list_spreadsheets`, `monitor_get_sheet_scopes` ve `monitor_sheet_scope` tüm erişilebilir Google Sheets'lerin dosya/sekme metadata'sını ve ilk satır başlıklarını alabilir. Satır/hücre değerlerini döndürmez; başlıklar ilk scope taramasında ve sonrasında en erken 14 günde bir okunur. Yönetim tablosu hariç tutulur. Bu metadata izni, kullanıcıya açık Sheet arama/okuma/CSV yetkisini genişletmez; Google Docs ve Gmail taranmaz.
+- Standart Drive aramalarında diğer klasör ve alt dizin sonuçları yalnızca dosya adıyla sınırlandırılır; monitor metadata'sı sohbet yanıtında dosya envanteri olarak açığa çıkarılmaz.
 - Dosya ismi yalnızca varlığı doğrulamak amacıyla kullanılabilir; bu dosyalara ilişkin Sheets arama, okuma, CSV dışa aktarma veya analiz araçları çağrılamaz.
 - Ajan yalnızca kendi oluşturduğu `KURUMSAL_AJAN_YONETIM` dosyasındaki `AGENT_SCHEDULER` ve `AGENT_AUDIT_LOG` sekmelerine yazabilir; kullanıcıya ait mevcut dosyaları değiştiremez.
 - Python sunucusu durdurulamaz veya kapatılamaz.

@@ -328,7 +328,7 @@ class AgentEngine:
             ),
             "data_quality_review": (
                 "Veri doğruluğu kontrolü gerekli",
-                "İzinli satın alma tablosunda ileri tarihli veya geçersiz tarih alanları görüldü; ilgili kolonların kontrol edilmesi gerekiyor.",
+                "İzlenen bir e-tablo sekmesinde veri kalitesi veya başlık yapısı kontrolü gerekiyor.",
             ),
         }
         if category not in alerts:
@@ -339,6 +339,7 @@ class AgentEngine:
             "Gemini",
             "Kişi defteri",
             "PROCUREMENT_DATA",
+            "SYSTEM_DATA",
         } else "Ajan"
         cooldown_key = f"{category}:{source_label}"
         now = time.time()

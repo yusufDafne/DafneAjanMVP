@@ -71,8 +71,28 @@ class CriticalNotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["sent"])
         _, params = gas_call.await_args.args
         self.assertEqual(params["to"], YUSUF["email"])
-        self.assertIn("ileri tarihli veya geçersiz tarih", params["body"])
+        self.assertIn("e-tablo sekmesinde", params["body"])
         self.assertNotIn("ST-", params["body"])
+
+    async def test_system_wide_data_quality_alert_uses_fixed_safe_summary(self):
+        agent = AgentEngine()
+        agent.audit = Mock()
+        gas_call = AsyncMock(return_value={"sent": True})
+
+        with (
+            patch("agent_engine.resolve_recipient", return_value=YUSUF),
+            patch("agent_engine.gas.call", gas_call),
+        ):
+            result = await agent.notify_upper_mind(
+                "data_quality_review",
+                "SYSTEM_DATA",
+            )
+
+        self.assertTrue(result["sent"])
+        _, params = gas_call.await_args.args
+        self.assertEqual(params["to"], YUSUF["email"])
+        self.assertIn("Kaynak: SYSTEM_DATA", params["body"])
+        self.assertNotIn("sheet id", params["body"].casefold())
 
     def test_error_categories_cover_limits_outages_and_repeats(self):
         agent = AgentEngine()

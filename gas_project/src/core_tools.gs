@@ -81,6 +81,100 @@ function sheetGetMetadata(params) {
   });
 }
 
+function monitorListSpreadsheets() {
+  const excludedId = PropertiesService.getScriptProperties()
+    .getProperty('MANAGEMENT_SHEET_ID');
+  const files = DriveApp.getFilesByType('application/vnd.google-apps.spreadsheet');
+  const rootId = DriveApp.getRootFolder().getId();
+  const spreadsheets = [];
+  while (files.hasNext()) {
+    const file = files.next();
+    if (file.isTrashed() || file.getId() === excludedId) continue;
+    spreadsheets.push({
+      spreadsheetId: file.getId(),
+      name: file.getName(),
+      modifiedAt: file.getLastUpdated().toISOString(),
+      approvedRootSource: isAllowedRootSheet(file, rootId)
+    });
+  }
+  return spreadsheets;
+}
+
+function monitorGetSheetScopes(params) {
+  const file = getMonitorSpreadsheetFile_(params.spreadsheetId);
+  const spreadsheet = SpreadsheetApp.openById(file.getId());
+  return {
+    spreadsheetId: file.getId(),
+    spreadsheetName: file.getName(),
+    modifiedAt: file.getLastUpdated().toISOString(),
+    approvedRootSource: isAllowedRootSheet(
+      file,
+      DriveApp.getRootFolder().getId()
+    ),
+    sheets: spreadsheet.getSheets().map(function(sheet) {
+      return {
+        sheetId: String(sheet.getSheetId()),
+        name: sheet.getName(),
+        rowCount: sheet.getLastRow(),
+        columnCount: sheet.getLastColumn()
+      };
+    })
+  };
+}
+
+function monitorSheetScope(params) {
+  const file = getMonitorSpreadsheetFile_(params.spreadsheetId);
+  const spreadsheet = SpreadsheetApp.openById(file.getId());
+  const requestedSheetId = Number(params.sheetId);
+  if (!Number.isInteger(requestedSheetId)) {
+    throw new Error('Invalid sheetId');
+  }
+  const sheet = spreadsheet.getSheets().filter(function(item) {
+    return item.getSheetId() === requestedSheetId;
+  })[0];
+  if (!sheet) {
+    throw new Error('Sheet scope not found');
+  }
+
+  const columnCount = sheet.getLastColumn();
+  const result = {
+    spreadsheetId: file.getId(),
+    spreadsheetName: file.getName(),
+    sheetId: String(sheet.getSheetId()),
+    sheetName: sheet.getName(),
+    rowCount: sheet.getLastRow(),
+    columnCount: columnCount,
+    modifiedAt: file.getLastUpdated().toISOString()
+  };
+  if (params.includeHeaders === true) {
+    result.headers = columnCount > 0
+      ? sheet.getRange(1, 1, 1, columnCount).getDisplayValues()[0]
+      : [];
+  }
+  return result;
+}
+
+function getMonitorSpreadsheetFile_(spreadsheetId) {
+  if (!spreadsheetId) {
+    throw new Error('spreadsheetId is required');
+  }
+  let file;
+  try {
+    file = DriveApp.getFileById(String(spreadsheetId));
+  } catch (error) {
+    throw new Error('Spreadsheet not found or access denied');
+  }
+  if (
+    file.isTrashed() ||
+    file.getMimeType() !== 'application/vnd.google-apps.spreadsheet' ||
+    file.getId() === PropertiesService.getScriptProperties()
+      .getProperty('MANAGEMENT_SHEET_ID')
+  ) {
+    throw new Error('Spreadsheet is outside the monitoring scope');
+  }
+  return file;
+}
+
 function sheetReadRange(params) {
   const sheet = assertAllowedRootSheet(params.spreadsheetId);
   const range = sheet.getSheetByName(params.sheetName).getRange(params.rangeA1);

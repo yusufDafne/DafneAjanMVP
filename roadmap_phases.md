@@ -43,11 +43,12 @@
    - Açık fikir yoksa model çağrısı yapılmadan oturum atlanır. Sonuç, kullanılan model ve durum yerel DB'de tutulur; fikirler ve son rapor `GET /api/development-ideas` ile görülebilir.
    - Bu worker öneri üretir; kendi kendine kaynak kodu düzenlemez, komut çalıştırmaz, commit/push ya da GAS dağıtımı yapmaz. Gelecekte otomatik kod işi ayrı branch, test ve operatör onayıyla sınırlandırılmalıdır. Yeni Google yetkisi/deployment gerektiren öneri dağıtımdan önce Yusuf'a sunulmalıdır.
 
-10. **Gündüz veri kalitesi gözetimi — uygulandı, sınırlı v1**
-    - Yerel worker çalışma saatlerinde yaklaşık 2-4 saatlik rastgele aralıklarla uyanır; GAS trigger'ı kurmaz.
-    - Yalnızca izinli satın alma tablosu için kolon adları ve tarih kalite sayaçlarını döndüren dar `procurement_quality_summary` GAS action'ını çağırır; satır içerikleri izleme servisine aktarılmaz. Geçersiz ve ileri tarihleri saptar, SQLite'ta aktif/çözülen bulguları tutar ve yinelenen e-postayı engeller.
-    - Otomatik bildirim yalnızca kişi defterinde doğrulanan Yusuf'a gönderilir. Veri satırı, e-posta gövdesi veya ham log bildirim içeriğine eklenmez.
-    - Kasa tablosu ve diğer sekmeler için genel kolon/kalite profilleri, başlık indeksi ve ilgili kullanıcıya güvenilir sahiplik eşlemesi sonraki genişletme işidir; ajan bu eşlemeyi tahmin etmez.
+10. **Gündüz sistem gözetimi — uygulandı, kapsamlı salt-okunur v1**
+    - Yerel worker, GAS hesabının erişebildiği Google Sheets dosyalarını envanterler; yönetim tablosu dışındaki her sekme yerel SQLite'ta ayrı scope olarak izlenir. Dosya envanteri 24 saatte bir yenilenir; dosya keşifleri 30-90 saniye, sekme kontrolleri 2-5 dakika aralıklı ve her döngüde tek iş olacak şekilde yayılır.
+    - Görülmemiş/uzun süredir bakılmamış scope'lar öne alınır. Sekmeler ilk kontrolden sonra dört saatlik aralıkla başlar; satır artışı aralığı 30 dakika, 1 saat veya 2 saate indirir. Satır sayısı sabitken dosya değişiklik zamanı güncellenirse 2 saat uygulanır (çok sekmeli dosyalarda yaklaşık çalışma kitabı göstergesi); değişiklik görülmezse 8/16/24 saate kadar açılır. Çalışma saatleri dışında ertelenir.
+    - Genel kontrol dosya/sekme metadata'sını alır, satır içeriğini izleme servisine taşımaz. Başlık satırları ilk kontrolde ve her 14 günde bir okunur; başlık değişikliği ve yinelenen başlıklar scope'a bağlı bulgu olarak izlenir.
+    - İzinli kök `PROCUREMENT_DATA` / `Data_Proc` için ayrıca mevcut kompakt tarih kalite özeti çalışır. Diğer tablolar için iş kuralları uydurulmaz; ilgili veri profilleri daha sonra doğrulanmış kurallarla eklenebilir.
+    - Bulgular scope bazında SQLite'ta tutulur ve tekrarlı bildirim engellenir. Otomatik bildirim yalnızca kişi defterindeki Yusuf'a, satır içeriği veya başlık metni eklenmeden gider. Monitor Google Sheets'i kapsar; Docs, Gmail veya GAS hesabının erişemediği kaynakları taramaz. Kullanıcıya açık standart Sheet araçlarının iki kök dosya izni değişmemiştir.
 
 ## Sonraki Fazlar
 
