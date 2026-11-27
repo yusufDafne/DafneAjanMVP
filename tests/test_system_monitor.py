@@ -4,6 +4,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -14,6 +15,7 @@ from system_monitor import (
     DISCOVERY_MIN_INTERVAL,
     HEADER_INTERVAL,
     ProactiveDataQualityMonitor,
+    SCOPE_MIN_INTERVAL,
     SCOPE_MAX_INTERVAL,
     SystemMonitorStore,
     next_daytime_timestamp,
@@ -21,6 +23,31 @@ from system_monitor import (
 
 
 class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_daytime_schedule_skips_lunch_and_enforces_office_hours(self):
+        now = datetime.now().astimezone()
+        cases = (
+            (now.replace(hour=7, minute=59, second=0, microsecond=0), 8, 0),
+            (now.replace(hour=12, minute=20, second=0, microsecond=0), 13, 0),
+            (now.replace(hour=13, minute=0, second=0, microsecond=0), 13, 0),
+        )
+        for current, expected_hour, expected_minute in cases:
+            result = datetime.fromtimestamp(
+                next_daytime_timestamp(current.timestamp())
+            ).astimezone()
+            self.assertEqual(
+                (result.hour, result.minute),
+                (expected_hour, expected_minute),
+            )
+
+        after_hours = now.replace(hour=18, minute=1, second=0, microsecond=0)
+        next_day = datetime.fromtimestamp(
+            next_daytime_timestamp(after_hours.timestamp())
+        ).astimezone()
+        self.assertEqual(next_day.date(), (after_hours + timedelta(days=1)).date())
+        self.assertEqual((next_day.hour, next_day.minute), (8, 0))
+        self.assertEqual(SCOPE_MIN_INTERVAL, 0)
+        self.assertEqual(SCOPE_MAX_INTERVAL, 30 * 60)
+
     async def test_file_name_inventory_stores_names_without_drive_metadata(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "monitor.sqlite3"

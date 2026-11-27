@@ -22,6 +22,8 @@ function doPost(e) {
       procurement_quality_summary: procurementQualitySummary,
       sheet_export_csv: sheetExportCsv,
       gmail_search_threads: gmailSearchThreads,
+      gmail_search_inbox: gmailSearchInbox,
+      gmail_get_messages: gmailGetMessages,
       gmail_send_email: gmailSendEmail,
       init_system_sheets: initSystemSheets,
       disable_master_scheduler: disableMasterSchedulerTrigger

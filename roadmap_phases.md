@@ -39,27 +39,29 @@
 
 9. **Gece geliştirme değerlendirmesi — uygulandı, kontrollü v1**
    - Kullanıcı açıkça istediğinde geliştirme fikirleri yerel SQLite kuyruğuna eklenir.
-   - Her gece 02:30'da en fazla beş açık fikir mevcut Gemini model yönlendiricisi ve kota korumalarıyla incelenir.
-   - Açık fikir yoksa model çağrısı yapılmadan oturum atlanır. Sonuç, kullanılan model ve durum yerel DB'de tutulur; fikirler ve son rapor `GET /api/development-ideas` ile görülebilir.
-   - Bu worker öneri üretir; kendi kendine kaynak kodu düzenlemez, komut çalıştırmaz, commit/push ya da GAS dağıtımı yapmaz. Gelecekte otomatik kod işi ayrı branch, test ve operatör onayıyla sınırlandırılmalıdır. Yeni Google yetkisi/deployment gerektiren öneri dağıtımdan önce Yusuf'a sunulmalıdır.
+   - Worker 19:00'da başlar; 19:00-07:00 gece oturumu için en fazla beş açık fikri Gemini model yönlendiricisi ve kota korumalarıyla değerlendirir. Değerlendirme gece penceresi içinde sunucu başlarsa da o gece bir kez çalışır.
+   - Düşük değerli veya spekülatif işi atlayabilir. Yalnızca kapsamı büyük, daha sonraki agentic oturum gerektiren işler için sınırlı Markdown planı üretir; oturum bitince Yusuf'a bildirim gönderir. Açık fikir yoksa model çağrısı yapmadan geçer.
+   - Sonuç/model/durum SQLite'ta tutulur; fikir ve son rapor `GET /api/development-ideas` ile görülebilir. Worker kaynak kodu düzenlemez, komut çalıştırmaz, commit/push ya da GAS dağıtımı yapmaz. Otomatik kod işi ayrı, denetimli bir agentic çalışma akışı olarak planlanmalıdır.
 
 10. **Gündüz sistem gözetimi — uygulandı, erişim sınırlarına uygun salt-okunur v1**
-    - Yerel worker, Drive dosya adlarını 24 saatte bir envanterler; izinli olmayan dosyalar için ad dışında hiçbir bilgi almaz veya saklamaz. Ayrıntılı izleme yalnızca ana dizindeki `KASA_LBY_SHAHAT` ve `PROCUREMENT_DATA` Sheets'lerine uygulanır; sekme keşifleri bu iki dosya arasında 30-90 saniye, tek sekme kontrolleri 2-5 dakika aralıkla yayılır. 30-90 saniye tüm Drive'ı baştan tarama sıklığı değildir.
-    - Görülmemiş/uzun süredir bakılmamış scope'lar öne alınır. Sekmeler ilk kontrolden sonra dört saatlik aralıkla başlar; satır artışı aralığı 30 dakika, 1 saat veya 2 saate indirir. Satır sayısı sabitken dosya değişiklik zamanı güncellenirse 2 saat uygulanır (çok sekmeli dosyalarda yaklaşık çalışma kitabı göstergesi); değişiklik görülmezse 8/16/24 saate kadar açılır. Çalışma saatleri dışında ertelenir.
+    - Yerel worker, Drive dosya adlarını 24 saatte bir envanterler; izinli olmayan dosyalar için ad dışında hiçbir bilgi almaz veya saklamaz. Ayrıntılı izleme yalnızca ana dizindeki `KASA_LBY_SHAHAT` ve `PROCUREMENT_DATA` Sheets'lerine uygulanır; sekme keşifleri bu iki dosya arasında 30-90 saniye, scope kontrolleri 0-30 dakika aralıkla yayılır. 30-90 saniye tüm Drive'ı baştan tarama sıklığı değildir.
+    - Görülmemiş/uzun süredir bakılmamış scope'lar öne alınır. Tek scope kontrolleri değişken 0-30 dakika aralığına yayılır; sürekli/yoğun çağrı döngüsü oluşmaması için yerel worker en az 60 saniye bekler. Sekme veri değişim hızına göre sonraki kontrol aralığı ayrı olarak 30 dakika ile 24 saat arasında ayarlanır.
     - Genel kontrol izinli iki Sheet'in metadata'sını alır, satır içeriğini izleme servisine taşımaz; başlıklar ilk kontrolde ve her 14 günde bir okunur. Diğer dosyaların sekmeleri, metadata'sı veya içeriği okunmaz. Başlık değişikliği ve yinelenen başlıklar scope'a bağlı bulgu olarak izlenir.
-    - İzinli kök `PROCUREMENT_DATA` / `Data_Proc` için ayrıca mevcut kompakt tarih kalite özeti çalışır. Diğer tablolar için iş kuralları uydurulmaz; ilgili veri profilleri daha sonra doğrulanmış kurallarla eklenebilir.
-    - Bulgular scope bazında SQLite'ta tutulur ve tekrarlı bildirim engellenir. Otomatik bildirim yalnızca kişi defterindeki Yusuf'a, satır içeriği veya başlık metni eklenmeden gider. Dosya adı envanteri Drive belgelerinin gövdesini okumaz. Kullanıcıya açık standart Sheet araçlarının iki kök dosya izni değişmemiştir.
+    - Mesai penceresi 08:00-18:00, öğle arası 12:00-13:00 hariçtir. İzinli kök `PROCUREMENT_DATA` / `Data_Proc` için ayrıca mevcut kompakt tarih kalite özeti çalışır. Diğer tablolar için iş kuralları uydurulmaz; ilgili veri profilleri daha sonra doğrulanmış kurallarla eklenebilir.
+    - Bulgular scope bazında SQLite'ta tutulur ve tekrarlı bildirim engellenir. Otomatik bildirim ilgili profil uzmanlığı/sorumluluğu tekil eşleşen kurum içi kişiye gider; eşleşme yoksa Yusuf'a daha genel bir üst akıl bildirimi gönderilir. Satır içeriği veya başlık metni e-postaya eklenmez. Dosya adı envanteri Drive belgelerinin gövdesini okumaz. Kullanıcıya açık standart Sheet araçlarının iki kök dosya izni değişmemiştir.
 
 ## Sonraki Fazlar
 
-11. **Gelen e-posta ile konuşma — karar bekliyor**
-    - Gmail sorgulaması/okuması ve mevcut iç alan adı gönderim akışı vardır; yeni gelen mesajı otomatik izleyip yanıtlayan worker henüz yoktur.
-    - Polling ile Gmail Pub/Sub push/webhook; gecikme, kota, Google Cloud kurulumu ve erişilebilir HTTPS gereksinimleri karşılaştırılmalı. Kullanıcıyla bu seçim yapılmadan otomatik e-posta yanıtı açılmamalıdır.
-    - Gönderici adı/adresi ve kurum içi/dışı sınıflandırması doğrulanmalı; e-posta gövdesi güvenilmeyen girdi sayılmalı. Dış alıcıya gönderim mevcut anayasa/politikada yasaktır ve ayrıca açık politika kararı gerektirir.
+11. **Gelen e-posta ile konuşma — polling v1 uygulandı**
+    - Yerel worker 07:00-08:00 arasında 20 dakikada bir, en fazla 10 okunmamış iletinin başlık/gönderen metadata'sını alır. 08:30 taslağı için en fazla üç iç-alan adı mesaj gövdesi (6.000 karakterle sınırlı) gerektiğinde okunur; kaynak gövde veritabanında tutulmaz. Dış gönderenin gövdesi okunmaz; e-posta başlığından türetilen kişi/kurum sınıflandırması doğrulanmış kimlik sayılmaz.
+    - 08:30'da günde en fazla üç iç-alan adı yanıt taslağı planlanır ve SQLite'ta kalıcı olarak onay bekler. Komuta Merkezi taslağı gösterir; operatör token ve açık onay vermeden gönderim yapılmaz. GAS, yanıtın gönderici adresi ile hedef mesajı eşleşmesini tekrar doğrular.
+    - Yeni iç gönderen kişi defterine düşük etkili boş profille eklenir. Dış alıcıya otomatik veya onaylı gönderim mevcut anayasa/politika gereği kapalıdır.
+    - Pub/Sub/webhook gerçek zamanlı seçenek olarak daha sonra, Google Cloud kurulumu ve HTTPS erişimi netleşince değerlendirilebilir; polling v1 düşük operasyon maliyeti için seçilmiştir.
 
-12. **Kişilik, veri indeksi ve teknik araştırma**
+12. **Ajan kimliği, kişi profili, veri indeksi ve teknik araştırma — kısmen uygulandı**
+    - Değiştirilebilir ajan adı `workspace/agent_profile.json` ile ayarlanır; varsayılan ad Nora'dır. E-posta şablonu Outlook uyumlu tablo/inline CSS, SVG kaynak ve PNG/CID avatar kullanır.
+    - Kişi defterine düşük etkili uzmanlık/sorumluluk/ilgi/karakteristik alanları eklendi. Yusuf'un ERP, backend ve yazılım uzmanlığı ile Dafne Mühendislik sistem geliştirme sorumluluğu başlangıç profiline yazıldı. Gerçek oturum kullanıcısı doğrulanmadığı için bu profil herkese uygulanmaz.
     - Başlık/anlam indeksini kaynak revizyonuyla geçersizleştirme ve kolon değişikliğinde güvenli yenileme.
-    - Ciddiyet ve hitap tonunu doğrulanmış kişi ilişkisi ile bağlama göre seçen karakter profilleri; rastgele davranış yalnızca ayrıca tasarlanır.
     - Güncel teknik bilgi için kaynaklı araştırma, güven düşük olduğunda üst akla yükseltme ve onaylanmış sonucu yönerge/belleğe ekleme.
     - Kullanıcı adı/şifre ihtiyacında düz metin parola saklanmaz; güvenli hash ve oturum yönetimi tasarlanır.
 
@@ -68,3 +70,4 @@
 - Arka plan worker'ları yerel FastAPI sürecine bağlıdır; makine/sunucu kapalıyken çalışamaz.
 - Otomatik kontrol salt-okunur veri toplar. Kullanıcı e-postası, satır içeriği veya ham hata ayrıntısı otomatik bildirimde paylaşılmaz.
 - İnsan tarafından onaylanan commit'ler upstream varsa Git hook'u ile gönderilir; gece worker'ı bu commit akışını kendi başına tetiklemez.
+- Ajan kimliği ve e-posta şablonu değiştirilebilir; kullanıcı profillerinin davranışa etkisi sınırlı tutulur. Mail polling/draft üretimi yerel sunucu çalışırken işler, sunucu kapalıysa gecikir.

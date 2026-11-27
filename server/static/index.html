@@ -167,12 +167,21 @@
         <pre id="geminiModels">Model listesi yükleniyor...</pre>
       </div>
       <div class="card">
+        <h3>Planlanmış E-posta Taslakları</h3>
+        <button id="refreshMailDrafts" type="button">Taslakları yenile</button>
+        <div id="scheduledMailDrafts">Taslaklar yükleniyor...</div>
+      </div>
+      <div class="card">
         <h3>Canlı Düşünce & Araç Akışı</h3>
         <div id="trace">Henüz işlem yok.</div>
       </div>
       <div class="card">
         <h3>Üst Akıl Yardım & Müdahale</h3>
         <div id="escalations">Aktif yardım paketi yok.</div>
+      </div>
+      <div class="card">
+        <h3>Gece Geliştirme Planları</h3>
+        <div id="agenticPlans">Plan yükleniyor...</div>
       </div>
     </aside>
   </main>
@@ -196,6 +205,8 @@
       status.classList.toggle('is-offline', !data.gas?.ok);
       document.querySelector('#status').textContent = data.gas?.ok ? 'GAS çevrimiçi' : 'GAS bekliyor';
       refreshGeminiModels();
+      refreshScheduledMailDrafts();
+      refreshAgenticPlans();
     }
 
     async function refreshGeminiModels() {
@@ -221,6 +232,117 @@
       document.querySelector('#escalations').textContent =
         data.length ? data.map(item => item.content).join('\n\n---\n\n') : 'Aktif yardım paketi yok.';
     }
+
+    async function refreshAgenticPlans() {
+      const target = document.querySelector('#agenticPlans');
+      try {
+        const response = await fetch('/api/agentic-plans');
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'Planlar alınamadı.');
+        target.textContent = data.length
+          ? data.map(item => `${item.name}\n${item.content}`).join('\n\n---\n\n')
+          : 'İncelenecek agentic plan yok.';
+      } catch (error) {
+        target.textContent = `Planlar alınamadı: ${error.message}`;
+      }
+    }
+
+    async function refreshScheduledMailDrafts() {
+      const target = document.querySelector('#scheduledMailDrafts');
+      try {
+        const response = await fetch('/api/gmail/drafts');
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'Taslaklar alınamadı.');
+        target.replaceChildren();
+        if (!data.drafts?.length) {
+          target.textContent = 'Onay bekleyen planlanmış taslak yok.';
+          return;
+        }
+        for (const draft of data.drafts) {
+          const card = document.createElement('article');
+          card.className = 'message email-draft';
+          const heading = document.createElement('strong');
+          heading.textContent = draft.status === 'SENDING'
+            ? 'Gönderim sonucu doğrulanmalı'
+            : 'Yanıt taslağı — operatör onayı bekliyor';
+          card.appendChild(heading);
+          const recipient = document.createElement('p');
+          recipient.textContent = `Alıcı: ${draft.to}`;
+          card.appendChild(recipient);
+          const subject = document.createElement('p');
+          subject.textContent = `Konu: ${draft.subject}`;
+          card.appendChild(subject);
+          const body = document.createElement('pre');
+          body.textContent = draft.body;
+          card.appendChild(body);
+
+          if (draft.status === 'SENDING') {
+            const warning = document.createElement('p');
+            warning.textContent =
+              'Tekrarlı gönderimi önlemek için taslak kilitlendi. Gmail konuşmasını kontrol edin.';
+            card.appendChild(warning);
+          } else {
+            const actions = document.createElement('div');
+            actions.className = 'email-actions';
+            const token = document.createElement('input');
+            token.type = 'password';
+            token.autocomplete = 'off';
+            token.placeholder = 'Gönderim onay token’ı';
+            const approve = document.createElement('button');
+            approve.type = 'button';
+            approve.textContent = 'İnceledim, yanıtla';
+            const status = document.createElement('span');
+            status.className = 'email-status';
+            actions.append(token, approve, status);
+            card.appendChild(actions);
+
+            approve.addEventListener('click', async () => {
+              if (!token.value) {
+                status.textContent = 'Önce gönderim onay token’ını girin.';
+                return;
+              }
+              if (!confirm(`${draft.to} adresine “${draft.subject}” yanıtı gönderilsin mi?`)) return;
+              approve.disabled = true;
+              try {
+                const sendResponse = await fetch(
+                  `/api/gmail/drafts/${encodeURIComponent(draft.approvalId)}/send`,
+                  {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'X-Gmail-Send-Token': token.value
+                    },
+                    body: JSON.stringify({approved: true})
+                  }
+                );
+                const result = await sendResponse.json().catch(() => ({}));
+                if (!sendResponse.ok) {
+                  status.textContent = result.detail || 'Yanıt gönderilemedi.';
+                  approve.disabled = false;
+                  await refreshScheduledMailDrafts();
+                  return;
+                }
+                status.textContent = 'Yanıt gönderildi.';
+                token.value = '';
+                token.disabled = true;
+                await refreshScheduledMailDrafts();
+              } catch (error) {
+                status.textContent = `Gönderim hatası: ${error.message}`;
+                approve.disabled = false;
+              }
+            });
+          }
+          target.appendChild(card);
+        }
+      } catch (error) {
+        target.textContent = `Taslaklar alınamadı: ${error.message}`;
+      }
+    }
+
+    document.querySelector('#refreshMailDrafts').addEventListener(
+      'click',
+      refreshScheduledMailDrafts,
+    );
 
     function renderSafeMarkdown(element, source) {
       const text = String(source || '');

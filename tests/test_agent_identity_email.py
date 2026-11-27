@@ -1,0 +1,50 @@
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+
+from agent_identity import load_agent_identity
+from agent_engine import AgentEngine
+from email_templates import render_agent_email
+
+
+class AgentIdentityEmailTests(unittest.TestCase):
+    def test_identity_is_editable_and_has_a_vector_avatar_source(self):
+        identity = load_agent_identity()
+
+        self.assertEqual(identity["displayName"], "Nora")
+        self.assertTrue(
+            (Path(__file__).resolve().parents[1] / "server" / "static" / "agent-avatar.svg").is_file()
+        )
+
+    def test_outlook_mail_template_escapes_body_and_embeds_cid_avatar(self):
+        rendered = render_agent_email({
+            "to": "yusufakcakaya@dafneconstruction.com",
+            "subject": "Durum",
+            "body": "Merhaba <script>alert(1)</script>",
+            "approved": True,
+        })
+
+        self.assertIn("cid:agentAvatar", rendered["htmlBody"])
+        self.assertIn("&lt;script&gt;", rendered["htmlBody"])
+        self.assertNotIn("<script>", rendered["htmlBody"])
+        self.assertEqual(rendered["senderName"], "Nora")
+        self.assertTrue(rendered["inlineImageBase64"])
+        self.assertIn("Nora", rendered["body"])
+
+    def test_system_instruction_keeps_personalization_subtle_and_does_not_assume_identity(self):
+        with patch(
+            "agent_engine.get_contact_profile",
+            return_value={"status": "not_found"},
+        ):
+            instruction = AgentEngine().load_system_instruction()
+
+        self.assertIn("Adın Nora", instruction)
+        self.assertIn("en fazla %10", instruction)
+        self.assertIn("Yusuf profilini aktif oturumun sahibi", instruction)
+
+
+if __name__ == "__main__":
+    unittest.main()

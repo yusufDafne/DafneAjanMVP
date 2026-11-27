@@ -1,0 +1,609 @@
+import asyncio
+import logging
+import sqlite3
+import time
+import uuid
+from contextlib import closing
+from datetime import datetime, timedelta
+from email.utils import parseaddr
+from pathlib import Path
+from typing import Awaitable, Callable
+
+from contact_store import register_internal_contact
+from email_policy import validate_internal_email
+
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_MAIL_DB = ROOT / "workspace" / "scheduled_mail.sqlite3"
+INTERNAL_DOMAIN = "@dafneconstruction.com"
+INBOX_BATCH_SIZE = 10
+MAX_DRAFTS_PER_MORNING = 3
+INBOX_POLL_INTERVAL = 20 * 60
+LOGGER = logging.getLogger(__name__)
+
+
+class ScheduledMailStore:
+    def __init__(
+        self,
+        db_path: Path | str | None = None,
+        contacts_db_path: Path | str | None = None,
+    ):
+        self.db_path = Path(db_path) if db_path else DEFAULT_MAIL_DB
+        self.contacts_db_path = (
+            Path(contacts_db_path)
+            if contacts_db_path
+            else ROOT / "workspace" / "contacts.sqlite3"
+        )
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.execute("PRAGMA journal_mode=WAL")
+            with connection:
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS inbound_mail (
+                        message_id TEXT PRIMARY KEY,
+                        from_name TEXT NOT NULL,
+                        from_email TEXT NOT NULL,
+                        subject TEXT NOT NULL,
+                        received_at TEXT NOT NULL,
+                        body TEXT NOT NULL,
+                        status TEXT NOT NULL CHECK(status IN (
+                            'RECEIVED', 'DRAFTED', 'IGNORED',
+                            'NEEDS_REVIEW', 'EXTERNAL_REVIEW'
+                        )),
+                        updated_at REAL NOT NULL
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS observed_mail_contacts (
+                        email TEXT PRIMARY KEY,
+                        display_name TEXT NOT NULL,
+                        affiliation TEXT NOT NULL CHECK(affiliation IN ('internal', 'external')),
+                        identity_source TEXT NOT NULL,
+                        first_seen_at REAL NOT NULL,
+                        last_seen_at REAL NOT NULL
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_inbound_mail_status_date
+                    ON inbound_mail (status, received_at)
+                    """
+                )
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS scheduled_mail_drafts (
+                        approval_id TEXT PRIMARY KEY,
+                        message_id TEXT NOT NULL UNIQUE,
+                        to_email TEXT NOT NULL,
+                        subject TEXT NOT NULL,
+                        body TEXT NOT NULL,
+                        status TEXT NOT NULL CHECK(status IN (
+                            'AWAITING_APPROVAL', 'SENDING', 'SENT'
+                        )),
+                        created_at REAL NOT NULL,
+                        sent_at REAL,
+                        FOREIGN KEY(message_id) REFERENCES inbound_mail(message_id)
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS mail_job_runs (
+                        job_date TEXT NOT NULL,
+                        phase TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        updated_at REAL NOT NULL,
+                        PRIMARY KEY (job_date, phase)
+                    )
+                    """
+                )
+
+    def record_inbox_messages(self, messages: list[dict]) -> dict[str, int]:
+        if not isinstance(messages, list):
+            raise ValueError("Gmail inbox result must be a list")
+        inserted = {"internal": 0, "external": 0}
+        now = time.time()
+        for message in messages[:INBOX_BATCH_SIZE]:
+            if not isinstance(message, dict):
+                raise ValueError("Gmail inbox message must be an object")
+            message_id = _bounded_string(message.get("messageId"), "messageId", 200)
+            raw_from = _bounded_string(message.get("from"), "from", 320)
+            subject = _bounded_string(message.get("subject") or "(Konu yok)", "subject", 255)
+            received_at = _bounded_string(message.get("date"), "date", 80)
+            body = message.get("body", "")
+            if not isinstance(body, str):
+                raise ValueError("Gmail message body must be text")
+            sender_name, sender_email = parseaddr(raw_from)
+            sender_email = sender_email.strip().lower()
+            is_internal = sender_email.endswith(INTERNAL_DOMAIN)
+            if not sender_email or "@" not in sender_email:
+                raise ValueError("Gmail sender address could not be parsed")
+            if is_internal:
+                sender_email = _validate_internal_address(sender_email)
+                sender_name = sender_name.strip()[:120]
+                stored_body = ""
+                status = "RECEIVED"
+                register_internal_contact(
+                    sender_name,
+                    sender_email,
+                    self.contacts_db_path,
+                )
+            else:
+                sender_name = sender_name.strip()[:120]
+                stored_body = ""
+                status = "EXTERNAL_REVIEW"
+            with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+                with connection:
+                    connection.execute(
+                        """
+                        INSERT INTO observed_mail_contacts (
+                            email, display_name, affiliation, identity_source,
+                            first_seen_at, last_seen_at
+                        ) VALUES (?, ?, ?, 'email_header', ?, ?)
+                        ON CONFLICT(email) DO UPDATE SET
+                            display_name = CASE
+                                WHEN excluded.display_name != ''
+                                THEN excluded.display_name
+                                ELSE observed_mail_contacts.display_name
+                            END,
+                            affiliation = excluded.affiliation,
+                            last_seen_at = excluded.last_seen_at
+                        """,
+                        (
+                            sender_email,
+                            sender_name,
+                            "internal" if is_internal else "external",
+                            now,
+                            now,
+                        ),
+                    )
+                    cursor = connection.execute(
+                        """
+                        INSERT OR IGNORE INTO inbound_mail (
+                            message_id, from_name, from_email, subject,
+                            received_at, body, status, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            message_id,
+                            sender_name,
+                            sender_email,
+                            subject,
+                            received_at,
+                            stored_body,
+                            status,
+                            now,
+                        ),
+                    )
+                    if cursor.rowcount:
+                        inserted["internal" if is_internal else "external"] += 1
+        return inserted
+
+    def pending_inbound(self, limit: int = MAX_DRAFTS_PER_MORNING) -> list[dict]:
+        bounded_limit = max(1, min(int(limit), MAX_DRAFTS_PER_MORNING))
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                """
+                SELECT message_id, from_name, from_email, subject, received_at, body
+                FROM inbound_mail
+                WHERE status = 'RECEIVED'
+                ORDER BY received_at, message_id
+                LIMIT ?
+                """,
+                (bounded_limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def create_draft(
+        self,
+        message_id: str,
+        to_email: str,
+        subject: str,
+        body: str,
+    ) -> dict:
+        clean = validate_internal_email(to_email, subject, body)
+        approval_id = uuid.uuid4().hex
+        now = time.time()
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            with connection:
+                row = connection.execute(
+                    """
+                    SELECT message_id, from_email FROM inbound_mail
+                    WHERE message_id = ? AND status = 'RECEIVED'
+                    """,
+                    (message_id,),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("Inbound message is missing or already handled")
+                if row["from_email"].lower() != clean["to"].lower():
+                    raise ValueError("Reply recipient does not match the inbound sender")
+                connection.execute(
+                    """
+                    INSERT INTO scheduled_mail_drafts (
+                        approval_id, message_id, to_email, subject, body,
+                        status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, 'AWAITING_APPROVAL', ?)
+                    """,
+                    (
+                        approval_id,
+                        message_id,
+                        clean["to"],
+                        clean["subject"],
+                        clean["body"],
+                        now,
+                    ),
+                )
+                connection.execute(
+                    """
+                    UPDATE inbound_mail
+                    SET body = '', status = 'DRAFTED', updated_at = ?
+                    WHERE message_id = ?
+                    """,
+                    (now, message_id),
+                )
+        return self.get_draft(approval_id)
+
+    def set_inbound_status(self, message_id: str, status: str) -> None:
+        if status not in {"IGNORED", "NEEDS_REVIEW"}:
+            raise ValueError("Invalid inbound mail status")
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                cursor = connection.execute(
+                    """
+                    UPDATE inbound_mail
+                    SET body = '', status = ?, updated_at = ?
+                    WHERE message_id = ? AND status = 'RECEIVED'
+                    """,
+                    (status, time.time(), message_id),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError("Inbound message is missing or already handled")
+
+    def get_draft(self, approval_id: str) -> dict | None:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            row = connection.execute(
+                """
+                SELECT approval_id, message_id, to_email, subject, body,
+                    status, created_at
+                FROM scheduled_mail_drafts
+                WHERE approval_id = ?
+                """,
+                (approval_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_pending_drafts(self, limit: int = 20) -> list[dict]:
+        bounded_limit = max(1, min(int(limit), 50))
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                """
+                SELECT approval_id, message_id, to_email, subject, body,
+                    status, created_at
+                FROM scheduled_mail_drafts
+                WHERE status IN ('AWAITING_APPROVAL', 'SENDING')
+                ORDER BY created_at
+                LIMIT ?
+                """,
+                (bounded_limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def mark_draft_sent(self, approval_id: str) -> None:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                cursor = connection.execute(
+                    """
+                    UPDATE scheduled_mail_drafts
+                    SET status = 'SENT', sent_at = ?
+                    WHERE approval_id = ? AND status = 'SENDING'
+                    """,
+                    (time.time(), approval_id),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError("Email draft is missing or not being sent")
+
+    def claim_draft_send(self, approval_id: str) -> dict:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            with connection:
+                cursor = connection.execute(
+                    """
+                    UPDATE scheduled_mail_drafts
+                    SET status = 'SENDING'
+                    WHERE approval_id = ? AND status = 'AWAITING_APPROVAL'
+                    """,
+                    (approval_id,),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError("Email draft is missing, sending, or already sent")
+                row = connection.execute(
+                    """
+                    SELECT approval_id, message_id, to_email, subject, body, status
+                    FROM scheduled_mail_drafts WHERE approval_id = ?
+                    """,
+                    (approval_id,),
+                ).fetchone()
+        return dict(row)
+
+    def claim_draft_phase(self, date_key: str) -> bool:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                cursor = connection.execute(
+                    """
+                    INSERT OR IGNORE INTO mail_job_runs
+                        (job_date, phase, status, updated_at)
+                    VALUES (?, 'draft', 'RUNNING', ?)
+                    """,
+                    (date_key, time.time()),
+                )
+                return cursor.rowcount == 1
+
+    def finish_draft_phase(self, date_key: str, status: str) -> None:
+        if status not in {"COMPLETED", "FAILED"}:
+            raise ValueError("Invalid mail job status")
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                connection.execute(
+                    """
+                    UPDATE mail_job_runs SET status = ?, updated_at = ?
+                    WHERE job_date = ? AND phase = 'draft'
+                    """,
+                    (status, time.time(), date_key),
+                )
+
+    def draft_phase_claimed(self, date_key: str) -> bool:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            row = connection.execute(
+                """
+                SELECT 1 FROM mail_job_runs WHERE job_date = ? AND phase = 'draft'
+                """,
+                (date_key,),
+            ).fetchone()
+        return row is not None
+
+    def status(self) -> dict:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            counts = dict(
+                connection.execute(
+                    "SELECT status, COUNT(*) FROM inbound_mail GROUP BY status"
+                ).fetchall()
+            )
+            draft_count = connection.execute(
+                """
+                SELECT COUNT(*) FROM scheduled_mail_drafts
+                WHERE status = 'AWAITING_APPROVAL'
+                """
+            ).fetchone()[0]
+            last_phase = connection.execute(
+                """
+                SELECT job_date, status, updated_at
+                FROM mail_job_runs
+                WHERE phase = 'draft'
+                ORDER BY job_date DESC
+                LIMIT 1
+                """
+            ).fetchone()
+        return {
+            "pendingDraftCount": int(draft_count),
+            "externalReviewCount": int(counts.get("EXTERNAL_REVIEW", 0)),
+            "needsReviewCount": int(counts.get("NEEDS_REVIEW", 0)),
+            "lastDraftPhase": (
+                {
+                    "date": last_phase[0],
+                    "status": last_phase[1],
+                    "updatedAt": last_phase[2],
+                }
+                if last_phase
+                else None
+            ),
+        }
+
+
+class MorningMailWorker:
+    def __init__(
+        self,
+        gas_client,
+        store: ScheduledMailStore,
+        reply_generator: Callable[[dict], Awaitable[dict]],
+    ):
+        self.gas = gas_client
+        self.store = store
+        self.reply_generator = reply_generator
+        self._stop_event = asyncio.Event()
+        self.running = False
+
+    async def scan_inbox(self) -> dict:
+        messages = await self.gas.call(
+            "gmail_search_inbox",
+            {"maxResults": INBOX_BATCH_SIZE},
+        )
+        result = self.store.record_inbox_messages(messages)
+        return {"status": "scanned", **result}
+
+    async def draft_replies(self, date_key: str | None = None) -> dict:
+        run_date = date_key or datetime.now().astimezone().date().isoformat()
+        if not self.store.claim_draft_phase(run_date):
+            return {"status": "already_planned", "runDate": run_date}
+        try:
+            messages = self.store.pending_inbound()
+            message_contents = []
+            if messages:
+                fetched = await self.gas.call(
+                    "gmail_get_messages",
+                    {
+                        "messageIds": [
+                            message["message_id"]
+                            for message in messages
+                        ],
+                    },
+                )
+                if not isinstance(fetched, list):
+                    raise ValueError("GAS returned invalid inbound email content")
+                message_contents = {
+                    item.get("messageId"): item
+                    for item in fetched
+                    if isinstance(item, dict)
+                }
+            drafted = 0
+            handled = 0
+            for message in messages:
+                content = message_contents.get(message["message_id"])
+                if not isinstance(content, dict):
+                    raise ValueError("GAS omitted an inbound email message")
+                sender_name, sender_email = parseaddr(
+                    str(content.get("from", ""))
+                )
+                if (
+                    sender_email.strip().lower() != message["from_email"].lower()
+                    or not sender_email.strip().lower().endswith(INTERNAL_DOMAIN)
+                ):
+                    self.store.set_inbound_status(
+                        message["message_id"],
+                        "NEEDS_REVIEW",
+                    )
+                    handled += 1
+                    continue
+                body = content.get("body")
+                if not isinstance(body, str) or not body.strip():
+                    self.store.set_inbound_status(
+                        message["message_id"],
+                        "NEEDS_REVIEW",
+                    )
+                    handled += 1
+                    continue
+                message_for_reply = {
+                    **message,
+                    "from_name": sender_name.strip()[:120] or message["from_name"],
+                    "subject": str(content.get("subject") or message["subject"])[:255],
+                    "body": body[:6000],
+                }
+                result = await self.reply_generator(message_for_reply)
+                decision = result.get("decision")
+                if decision == "draft":
+                    self.store.create_draft(
+                        message["message_id"],
+                        message["from_email"],
+                        result.get("subject"),
+                        result.get("body"),
+                    )
+                    drafted += 1
+                elif decision == "ignore":
+                    self.store.set_inbound_status(message["message_id"], "IGNORED")
+                elif decision == "escalate":
+                    self.store.set_inbound_status(
+                        message["message_id"],
+                        "NEEDS_REVIEW",
+                    )
+                else:
+                    raise ValueError("Email reply model returned an invalid decision")
+                handled += 1
+            self.store.finish_draft_phase(run_date, "COMPLETED")
+            return {
+                "status": "completed",
+                "runDate": run_date,
+                "draftCount": drafted,
+                "handledCount": handled,
+            }
+        except Exception:
+            self.store.finish_draft_phase(run_date, "FAILED")
+            raise
+
+    async def run_once(
+        self,
+        now: datetime | None = None,
+        phase: str | None = None,
+    ) -> dict:
+        current = now or datetime.now().astimezone()
+        if phase == "scan" or (
+            phase is None and 7 <= current.hour < 8
+        ):
+            return await self.scan_inbox()
+        if phase == "draft" or (
+            phase is None
+            and (current.hour > 8 or current.hour == 8 and current.minute >= 30)
+            and current.hour < 19
+        ):
+            return await self.draft_replies(current.date().isoformat())
+        return {"status": "outside_schedule"}
+
+    async def run(self) -> None:
+        self.running = True
+        try:
+            while not self._stop_event.is_set():
+                current = datetime.now().astimezone()
+                try:
+                    if 7 <= current.hour < 8:
+                        await self.scan_inbox()
+                        delay = min(
+                            INBOX_POLL_INTERVAL,
+                            _seconds_until(current, hour=8, minute=0),
+                        )
+                    elif current.hour == 8 and current.minute < 30:
+                        delay = _seconds_until(current, hour=8, minute=30)
+                    elif (
+                        current.hour > 8
+                        or current.hour == 8 and current.minute >= 30
+                    ) and current.hour < 19:
+                        date_key = current.date().isoformat()
+                        if not self.store.draft_phase_claimed(date_key):
+                            await self.draft_replies(date_key)
+                            continue
+                        delay = _seconds_until_next_morning(current)
+                    else:
+                        delay = _seconds_until_next_morning(current)
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
+                except asyncio.TimeoutError:
+                    continue
+                except Exception:
+                    LOGGER.exception("Morning email review failed")
+                    try:
+                        await asyncio.wait_for(
+                            self._stop_event.wait(),
+                            timeout=INBOX_POLL_INTERVAL,
+                        )
+                    except asyncio.TimeoutError:
+                        pass
+        finally:
+            self.running = False
+
+    async def stop(self) -> None:
+        self._stop_event.set()
+
+
+def _validate_internal_address(address: str) -> str:
+    from email_policy import validate_internal_recipients
+
+    return validate_internal_recipients(address)
+
+
+def _bounded_string(value, field: str, limit: int) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > limit:
+        raise ValueError(f"{field} must be a non-empty bounded string")
+    return value.strip()
+
+
+def _seconds_until(current: datetime, hour: int, minute: int) -> float:
+    scheduled = current.replace(
+        hour=hour,
+        minute=minute,
+        second=0,
+        microsecond=0,
+    )
+    if current >= scheduled:
+        return 0
+    return max(1.0, (scheduled - current).total_seconds())
+
+
+def _seconds_until_next_morning(current: datetime) -> float:
+    scheduled = current.replace(hour=7, minute=0, second=0, microsecond=0)
+    if current >= scheduled:
+        scheduled += timedelta(days=1)
+    return max(1.0, (scheduled - current).total_seconds())

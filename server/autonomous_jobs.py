@@ -1,14 +1,18 @@
 import asyncio
 import logging
+import re
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Awaitable, Callable
 
 from development_backlog import DevelopmentIdeaStore
 
 
 LOGGER = logging.getLogger(__name__)
-NIGHTLY_REVIEW_HOUR = 2
-NIGHTLY_REVIEW_MINUTE = 30
+ROOT = Path(__file__).resolve().parent.parent
+NIGHTLY_REVIEW_HOUR = 19
+NIGHTLY_REVIEW_MINUTE = 0
+NIGHT_MODE_END_HOUR = 7
 
 
 class NightlyImprovementWorker:
@@ -16,16 +20,24 @@ class NightlyImprovementWorker:
         self,
         idea_store: DevelopmentIdeaStore,
         reviewer: Callable[[list[dict]], Awaitable[dict]],
+        notify_completion: Callable[[str, str], Awaitable[dict]] | None = None,
+        plans_dir: Path | None = None,
     ):
         self.idea_store = idea_store
         self.reviewer = reviewer
+        self.notify_completion = notify_completion
+        self.plans_dir = plans_dir or ROOT / "workspace" / "agentic_plans"
         self._stop_event = asyncio.Event()
         self.running = False
 
     async def run_once(self, run_date: str | None = None) -> dict:
-        date_key = run_date or datetime.now().astimezone().date().isoformat()
+        current = datetime.now().astimezone()
+        if run_date:
+            date_key = run_date
+        else:
+            date_key = _night_session_date(current).isoformat()
         existing = self.idea_store.review_for_date(date_key)
-        if existing and existing["status"] in {"COMPLETED", "SKIPPED"}:
+        if existing and existing["status"] in {"COMPLETED", "SKIPPED", "FAILED"}:
             return {"status": "already_reviewed", "runDate": date_key}
 
         ideas = self.idea_store.open_ideas()
@@ -43,18 +55,38 @@ class NightlyImprovementWorker:
             model_name = result.get("model")
             if not report:
                 raise RuntimeError("Nightly reviewer returned an empty report")
+            status = result.get("status", "COMPLETED")
+            if status not in {"COMPLETED", "SKIPPED"}:
+                raise ValueError("Nightly reviewer returned an invalid status")
+            plan_path = None
+            if status == "COMPLETED" and result.get("agenticPlan") is not None:
+                plan_path = self._write_agentic_plan(
+                    result["agenticPlan"],
+                    date_key,
+                )
             self.idea_store.record_review(
                 date_key,
-                "COMPLETED",
+                status,
                 report,
                 model_name,
-                [idea["id"] for idea in ideas],
+                [idea["id"] for idea in ideas] if status == "COMPLETED" else [],
             )
+            notification = None
+            if status == "COMPLETED" and self.notify_completion:
+                try:
+                    notification = await self.notify_completion(
+                        "nightly_review_complete",
+                        "Ajan",
+                    )
+                except Exception:
+                    LOGGER.exception("Nightly completion notification failed")
             return {
-                "status": "completed",
+                "status": status.lower(),
                 "runDate": date_key,
-                "ideaCount": len(ideas),
+                "ideaCount": len(ideas) if status == "COMPLETED" else 0,
                 "model": model_name,
+                "agenticPlan": str(plan_path) if plan_path else None,
+                "notification": notification,
             }
         except Exception as error:
             LOGGER.exception("Nightly improvement review failed")
@@ -66,11 +98,55 @@ class NightlyImprovementWorker:
             )
             return {"status": "failed", "runDate": date_key}
 
+    def _write_agentic_plan(self, plan: dict, run_date: str) -> Path:
+        if not isinstance(plan, dict):
+            raise ValueError("Agentic plan must be an object")
+        title = _bounded_plan_text(plan.get("title"), "title", 160)
+        rationale = _bounded_plan_text(plan.get("rationale"), "rationale", 800)
+        scope = _bounded_plan_text(plan.get("boundedScope"), "boundedScope", 1200)
+        criteria = plan.get("acceptanceCriteria")
+        if (
+            not isinstance(criteria, list)
+            or not 1 <= len(criteria) <= 8
+        ):
+            raise ValueError("Agentic plan needs one to eight acceptance criteria")
+        criteria_text = [
+            _bounded_plan_text(item, "acceptanceCriteria", 240)
+            for item in criteria
+        ]
+        slug = re.sub(r"[^a-z0-9]+", "-", title.casefold()).strip("-")[:60]
+        if not slug:
+            slug = "agentic-plan"
+        self.plans_dir.mkdir(parents=True, exist_ok=True)
+        path = self.plans_dir / f"{run_date}-{slug}.md"
+        content = (
+            f"# {title}\n\n"
+            f"**Tarih:** {run_date}\n\n"
+            f"## Gerekçe\n{rationale}\n\n"
+            f"## Sınırlı kapsam\n{scope}\n\n"
+            "## Kabul ölçütleri\n"
+            + "".join(f"- [ ] {item}\n" for item in criteria_text)
+            + "\nBu plan uygulama yetkisi vermez; sonraki agentic oturumda "
+            "operatör incelemesi ve doğrulama gerekir.\n"
+        )
+        path.write_text(content, encoding="utf-8")
+        return path
+
     async def run(self) -> None:
         self.running = True
         try:
             while not self._stop_event.is_set():
                 delay = self._seconds_until_next_run()
+                current = datetime.now().astimezone()
+                if _is_night_mode(current):
+                    session_date = _night_session_date(current).isoformat()
+                    existing = self.idea_store.review_for_date(session_date)
+                    if not existing:
+                        try:
+                            await self.run_once(session_date)
+                        except Exception:
+                            LOGGER.exception("Nightly improvement worker failed")
+                        continue
                 try:
                     await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
                 except asyncio.TimeoutError:
@@ -96,6 +172,22 @@ class NightlyImprovementWorker:
         if current >= scheduled:
             scheduled += timedelta(days=1)
         return max(0.0, (scheduled - current).total_seconds())
+
+
+def _is_night_mode(current: datetime) -> bool:
+    return current.hour >= NIGHTLY_REVIEW_HOUR or current.hour < NIGHT_MODE_END_HOUR
+
+
+def _night_session_date(current: datetime):
+    if current.hour < NIGHT_MODE_END_HOUR:
+        return current.date() - timedelta(days=1)
+    return current.date()
+
+
+def _bounded_plan_text(value, field: str, limit: int) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > limit:
+        raise ValueError(f"Agentic plan {field} must be a non-empty bounded string")
+    return value.strip()
 
 
 def detect_procurement_data_quality_findings(result: dict) -> list[dict]:

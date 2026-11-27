@@ -94,6 +94,71 @@ class CriticalNotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Kaynak: SYSTEM_DATA", params["body"])
         self.assertNotIn("sheet id", params["body"].casefold())
 
+    async def test_nightly_completion_notification_is_not_labeled_critical(self):
+        agent = AgentEngine()
+        agent.audit = Mock()
+        gas_call = AsyncMock(return_value={"sent": True})
+
+        with (
+            patch("agent_engine.resolve_recipient", return_value=YUSUF),
+            patch("agent_engine.gas.call", gas_call),
+        ):
+            result = await agent.notify_upper_mind(
+                "nightly_review_complete",
+                "Ajan",
+            )
+
+        self.assertTrue(result["sent"])
+        _, params = gas_call.await_args.args
+        self.assertTrue(params["subject"].startswith("Ajan bildirimi:"))
+        self.assertNotIn("kritik", params["body"].casefold())
+
+    async def test_data_quality_notification_uses_interest_match_or_generic_upper_mind_fallback(self):
+        agent = AgentEngine()
+        notify = AsyncMock(return_value={"sent": True})
+
+        with (
+            patch(
+                "agent_engine.find_contact_for_interests",
+                return_value={
+                    "status": "resolved",
+                    "contact": {
+                        "displayName": "Ayşe Demir",
+                        "email": "ayse.demir@dafneconstruction.com",
+                    },
+                    "matched": True,
+                },
+            ),
+            patch.object(agent, "notify_upper_mind", notify),
+        ):
+            matched = await agent.notify_data_quality_contact(
+                "data_quality_review",
+                "PROCUREMENT_DATA",
+            )
+        self.assertTrue(matched["sent"])
+        notify.assert_awaited_once_with(
+            "data_quality_review",
+            "PROCUREMENT_DATA",
+            "ayse.demir@dafneconstruction.com",
+        )
+
+        notify.reset_mock()
+        with (
+            patch(
+                "agent_engine.find_contact_for_interests",
+                return_value={"status": "not_found"},
+            ),
+            patch.object(agent, "notify_upper_mind", notify),
+        ):
+            await agent.notify_data_quality_contact(
+                "data_quality_review",
+                "PROCUREMENT_DATA",
+            )
+        notify.assert_awaited_once_with(
+            "data_quality_review",
+            "SYSTEM_DATA",
+        )
+
     def test_error_categories_cover_limits_outages_and_repeats(self):
         agent = AgentEngine()
         self.assertEqual(

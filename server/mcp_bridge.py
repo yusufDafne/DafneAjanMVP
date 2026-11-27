@@ -3,6 +3,8 @@ import httpx
 from dotenv import load_dotenv
 from pathlib import Path
 
+from email_templates import render_agent_email
+
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 
@@ -19,10 +21,17 @@ class GasClient:
     async def call(self, action: str, params: dict | None = None) -> dict:
         if not GAS_WEBAPP_URL:
             raise RuntimeError("GAS_WEBAPP_URL is not configured")
+        request_params = params or {}
+        if action == "gmail_send_email":
+            request_params = render_agent_email(request_params)
         async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
             response = await client.post(
                 GAS_WEBAPP_URL,
-                json={"secret": GAS_SECRET_KEY, "action": action, "params": params or {}},
+                json={
+                    "secret": GAS_SECRET_KEY,
+                    "action": action,
+                    "params": request_params,
+                },
             )
             response.raise_for_status()
             payload = response.json()

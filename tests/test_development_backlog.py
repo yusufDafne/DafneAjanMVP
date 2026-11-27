@@ -58,7 +58,10 @@ class NightlyImprovementWorkerTests(unittest.IsolatedAsyncioTestCase):
         agent.audit = Mock()
         generate = Mock(
             return_value=(
-                SimpleNamespace(text="Öncelik: başlık değişimini test et."),
+                SimpleNamespace(text=(
+                    '{"status":"COMPLETED","report":"Öncelik: başlık değişimini test et.",'
+                    '"agenticPlan":null}'
+                )),
                 "gemini-4-hydrogen",
             )
         )
@@ -103,6 +106,42 @@ class NightlyImprovementWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["status"], "completed")
             reviewer.assert_awaited_once()
             self.assertEqual(store.review_for_date("2026-11-27")["idea_count"], 5)
+
+    async def test_substantial_review_writes_bounded_plan_and_notifies_upper_mind(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = DevelopmentIdeaStore(root / "ideas.sqlite3")
+            reviewer = AsyncMock(return_value={
+                "status": "COMPLETED",
+                "report": "Önemli çalışma daha sonra operatörle yapılmalı.",
+                "model": "gemini-4-hydrogen",
+                "agenticPlan": {
+                    "title": "Güvenli indeks yenileme",
+                    "rationale": "Başlık değişiminde eski indeksin kullanılması risklidir.",
+                    "boundedScope": "Yalnızca izinli tabloların başlık önbelleğini kapsa.",
+                    "acceptanceCriteria": [
+                        "Başlık değişimi indeksi geçersiz kılar.",
+                        "İzin dışı tabloya erişim oluşmaz.",
+                    ],
+                },
+            })
+            notify = AsyncMock(return_value={"sent": True})
+            worker = NightlyImprovementWorker(
+                store,
+                reviewer,
+                notify,
+                plans_dir=root / "plans",
+            )
+
+            result = await worker.run_once("2026-11-27")
+
+            self.assertEqual(result["status"], "completed")
+            self.assertTrue(Path(result["agenticPlan"]).is_file())
+            self.assertIn(
+                "Kabul ölçütleri",
+                Path(result["agenticPlan"]).read_text(encoding="utf-8"),
+            )
+            notify.assert_awaited_once_with("nightly_review_complete", "Ajan")
 
 
 if __name__ == "__main__":

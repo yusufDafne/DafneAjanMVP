@@ -21,8 +21,9 @@ INVENTORY_INTERVAL = 24 * 60 * 60
 HEADER_INTERVAL = 14 * 24 * 60 * 60
 DISCOVERY_MIN_INTERVAL = 30
 DISCOVERY_MAX_INTERVAL = 90
-SCOPE_MIN_INTERVAL = 2 * 60
-SCOPE_MAX_INTERVAL = 5 * 60
+SCOPE_MIN_INTERVAL = 0
+SCOPE_MAX_INTERVAL = 30 * 60
+MIN_MONITOR_SLEEP = 60
 RETRY_INTERVAL = 30 * 60
 DEFAULT_SCOPE_INTERVAL = 4 * 60 * 60
 MAX_SCOPE_INTERVAL = 24 * 60 * 60
@@ -1126,7 +1127,7 @@ class ProactiveDataQualityMonitor:
         try:
             while not self._stop_event.is_set():
                 delay = max(
-                    0.0,
+                    MIN_MONITOR_SLEEP,
                     next_daytime_timestamp(
                         self.store.next_action_at(time.time())
                     )
@@ -1166,11 +1167,13 @@ def _duplicate_header_count(headers: list[str]) -> int:
 
 def next_daytime_timestamp(timestamp: float) -> float:
     candidate = datetime.fromtimestamp(timestamp).astimezone()
-    if candidate.hour < 9:
-        candidate = candidate.replace(hour=9, minute=0, second=0, microsecond=0)
+    if candidate.hour < 8:
+        candidate = candidate.replace(hour=8, minute=0, second=0, microsecond=0)
+    elif 12 <= candidate.hour < 13:
+        candidate = candidate.replace(hour=13, minute=0, second=0, microsecond=0)
     elif candidate.hour >= 18:
         candidate = (candidate + timedelta(days=1)).replace(
-            hour=9,
+            hour=8,
             minute=0,
             second=0,
             microsecond=0,

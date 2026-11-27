@@ -7,7 +7,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 
-from server.contact_store import resolve_recipient
+from server.contact_store import (
+    find_contact_for_interests,
+    get_contact_profile,
+    register_internal_contact,
+    resolve_recipient,
+    save_contact_profile,
+)
 
 
 class ContactStoreTests(unittest.TestCase):
@@ -55,6 +61,78 @@ class ContactStoreTests(unittest.TestCase):
         generated_address = resolve_recipient("yusuf@dafneconstruction.com", self.db_path)
         self.assertEqual(generated_address["status"], "ambiguous")
         self.assertEqual(len(generated_address["options"]), 2)
+
+    def test_seeded_yusuf_profile_separates_expertise_from_personality(self):
+        profile = get_contact_profile("Yusuf", self.db_path)
+
+        self.assertIn("ERP mühendisliği", profile["profile"]["expertise"])
+        self.assertIn(
+            "Dafne Mühendislik sistem geliştirmesinden sorumlu",
+            profile["profile"]["responsibilities"],
+        )
+        self.assertEqual(profile["profile"]["characteristics"], [])
+        self.assertEqual(profile["profile"]["personalizationInfluence"], 0.1)
+
+    def test_internal_sender_can_be_registered_with_a_default_profile(self):
+        profile = register_internal_contact(
+            "Ayşe Demir",
+            "ayse.demir@dafneconstruction.com",
+            self.db_path,
+        )
+
+        self.assertEqual(profile["status"], "resolved")
+        self.assertEqual(profile["displayName"], "Ayşe Demir")
+        self.assertEqual(profile["profile"]["expertise"], [])
+        self.assertEqual(profile["profile"]["characteristics"], [])
+
+    def test_profile_updates_are_bounded_and_keep_personalization_weak(self):
+        updated = save_contact_profile(
+            "Yusuf",
+            {
+                "characteristics": ["eğlenceli"],
+                "interests": ["ERP"],
+                "personalizationInfluence": 0.1,
+            },
+            self.db_path,
+        )
+
+        self.assertEqual(updated["profile"]["characteristics"], ["eğlenceli"])
+        self.assertEqual(updated["profile"]["personalizationInfluence"], 0.1)
+        with self.assertRaisesRegex(ValueError, "0 ile 0.1"):
+            save_contact_profile(
+                "Yusuf",
+                {"personalizationInfluence": 0.8},
+                self.db_path,
+            )
+
+    def test_interest_routing_selects_a_unique_match_and_uses_upper_mind_fallback(self):
+        register_internal_contact(
+            "Ayşe Demir",
+            "ayse.demir@dafneconstruction.com",
+            self.db_path,
+        )
+        save_contact_profile(
+            "Ayşe Demir",
+            {"interests": ["satın alma", "tedarik"]},
+            self.db_path,
+        )
+
+        matched = find_contact_for_interests(
+            ["satın alma", "procurement"],
+            self.db_path,
+        )
+        fallback = find_contact_for_interests(
+            ["legal compliance"],
+            self.db_path,
+        )
+
+        self.assertEqual(matched["contact"]["email"], "ayse.demir@dafneconstruction.com")
+        self.assertTrue(matched["matched"])
+        self.assertEqual(
+            fallback["contact"]["email"],
+            "yusufakcakaya@dafneconstruction.com",
+        )
+        self.assertFalse(fallback["matched"])
 
 
 if __name__ == "__main__":

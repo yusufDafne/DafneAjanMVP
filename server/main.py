@@ -19,6 +19,7 @@ from mcp_bridge import gas, list_gemini_models_impl
 from clasp_manager import deploy_with_approval
 from reminder_scheduler import LocalReminderScheduler, deliver_reminder_via_gas
 from reminders import reminder_store, set_reminder_scheduler
+from scheduled_mail import MorningMailWorker, ScheduledMailStore
 from system_monitor import ProactiveDataQualityMonitor
 
 
@@ -27,6 +28,7 @@ load_dotenv(ROOT / ".env")
 
 reminder_scheduler = LocalReminderScheduler(deliver_reminder_via_gas)
 set_reminder_scheduler(reminder_scheduler)
+scheduled_mail_store = ScheduledMailStore()
 
 
 @asynccontextmanager
@@ -43,16 +45,22 @@ async def lifespan(app: FastAPI):
         data_quality_monitor.run(),
         name="proactive-data-quality-monitor",
     )
+    morning_mail_task = asyncio.create_task(
+        morning_mail_worker.run(),
+        name="morning-mail-review",
+    )
     try:
         yield
     finally:
         await nightly_improvement_worker.stop()
         await data_quality_monitor.stop()
+        await morning_mail_worker.stop()
         await reminder_scheduler.stop()
         await asyncio.gather(
             reminder_task,
             nightly_task,
             monitor_task,
+            morning_mail_task,
             return_exceptions=True,
         )
 
@@ -64,10 +72,16 @@ development_ideas = agent.development_ideas
 nightly_improvement_worker = NightlyImprovementWorker(
     development_ideas,
     agent.review_development_ideas,
+    agent.notify_upper_mind,
 )
 data_quality_monitor = ProactiveDataQualityMonitor(
     gas,
-    agent.notify_upper_mind,
+    agent.notify_data_quality_contact,
+)
+morning_mail_worker = MorningMailWorker(
+    gas,
+    scheduled_mail_store,
+    agent.draft_inbound_email_reply,
 )
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -141,6 +155,13 @@ async def status():
             ),
         },
         "dataQualityMonitor": data_quality_monitor.status(),
+        "morningMail": {
+            "workerRunning": morning_mail_worker.running,
+            "scanWindow": "07:00-08:00",
+            "draftPlanningTime": "08:30",
+            "sendingPolicy": "operator_approval_required",
+            **scheduled_mail_store.status(),
+        },
         "upperMindNotification": upper_mind_notification,
     }
 
@@ -151,6 +172,20 @@ async def development_idea_status():
         "openIdeas": development_ideas.open_ideas(limit=10),
         "latestReview": development_ideas.latest_review(),
     }
+
+
+@app.get("/api/agentic-plans")
+async def agentic_plans():
+    folder = ROOT / "workspace" / "agentic_plans"
+    if not folder.is_dir():
+        return []
+    return [
+        {
+            "name": path.name,
+            "content": path.read_text(encoding="utf-8"),
+        }
+        for path in sorted(folder.glob("*.md"), reverse=True)[:10]
+    ]
 
 
 @app.get("/api/gemini/models")
@@ -262,5 +297,77 @@ async def gmail_send(
         await agent.notify_upper_mind(category, "GAS")
         raise HTTPException(status_code=502, detail=f"GAS email send failed: {error}") from error
     agent.audit("gmail_send", {"to": pending["to"], "subject": pending["subject"]})
+    return result
+
+
+@app.get("/api/gmail/drafts")
+async def gmail_drafts():
+    return {
+        "drafts": [
+            {
+                "approvalId": draft["approval_id"],
+                "to": draft["to_email"],
+                "subject": draft["subject"],
+                "body": draft["body"],
+                "status": draft["status"],
+                "createdAt": draft["created_at"],
+            }
+            for draft in scheduled_mail_store.list_pending_drafts()
+        ]
+    }
+
+
+@app.post("/api/gmail/drafts/{approval_id}/send")
+async def send_scheduled_gmail_draft(
+    approval_id: str,
+    request: GmailSendRequest,
+    x_gmail_send_token: str | None = Header(default=None),
+):
+    send_token = os.getenv("GMAIL_SEND_APPROVAL_TOKEN", "")
+    if not send_token:
+        raise HTTPException(
+            status_code=503,
+            detail="GMAIL_SEND_APPROVAL_TOKEN is not configured",
+        )
+    if not x_gmail_send_token or not secrets.compare_digest(
+        x_gmail_send_token, send_token
+    ):
+        raise HTTPException(status_code=403, detail="Invalid email approval token")
+    if not request.approved:
+        raise HTTPException(status_code=400, detail="Operator approval is required")
+    try:
+        draft = scheduled_mail_store.claim_draft_send(approval_id)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    try:
+        result = await gas.call(
+            "gmail_send_email",
+            {
+                "to": draft["to_email"],
+                "subject": draft["subject"],
+                "body": draft["body"],
+                "replyToMessageId": draft["message_id"],
+                "approved": True,
+            },
+        )
+        scheduled_mail_store.mark_draft_sent(approval_id)
+    except (RuntimeError, ValueError, httpx.HTTPError) as error:
+        category = (
+            "service_outage"
+            if isinstance(error, httpx.HTTPError)
+            else "critical_operation_blocked"
+        )
+        await agent.notify_upper_mind(category, "GAS")
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "Email send result may be uncertain; draft is locked to prevent "
+                f"duplicate delivery: {error}"
+            ),
+        ) from error
+    agent.audit(
+        "scheduled_gmail_send",
+        {"to": draft["to_email"], "subject": draft["subject"]},
+    )
     return result
 
