@@ -1,17 +1,37 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
-  <rect x="7" y="1" width="2" height="1" fill="#d7c58c"/>
-  <rect x="6" y="2" width="4" height="1" fill="#9ed5aa"/>
-  <rect x="4" y="3" width="8" height="5" fill="#9ed5aa"/>
-  <rect x="3" y="4" width="1" height="3" fill="#d7c58c"/>
-  <rect x="12" y="4" width="1" height="3" fill="#d7c58c"/>
-  <rect x="5" y="4" width="6" height="3" fill="#12271a"/>
-  <rect x="6" y="5" width="1" height="1" fill="#eff7f0"/>
-  <rect x="9" y="5" width="1" height="1" fill="#eff7f0"/>
-  <rect x="7" y="7" width="2" height="1" fill="#d7c58c"/>
-  <rect x="4" y="8" width="8" height="5" fill="#08792a"/>
-  <rect x="2" y="9" width="2" height="3" fill="#9ed5aa"/>
-  <rect x="12" y="9" width="2" height="3" fill="#9ed5aa"/>
-  <rect x="7" y="9" width="2" height="2" fill="#d7c58c"/>
-  <rect x="5" y="13" width="2" height="2" fill="#9ed5aa"/>
-  <rect x="9" y="13" width="2" height="2" fill="#9ed5aa"/>
+  <style>
+    #wave-arm {
+      transform-box:view-box;
+      transform-origin:11px 9px;
+      animation:wave 4.8s steps(1,end) infinite;
+    }
+    @keyframes wave {
+      0%,82%,100% { transform:rotate(0deg); }
+      85% { transform:rotate(-24deg); }
+      88% { transform:rotate(20deg); }
+      91% { transform:rotate(-24deg); }
+      94% { transform:rotate(18deg); }
+    }
+    @media (prefers-reduced-motion:reduce) {
+      #wave-arm { animation:none; }
+    }
+  </style>
+  <rect x="7" y="1" width="2" height="1" fill="#d9b56d"/>
+  <rect x="6" y="2" width="4" height="1" fill="#a9dbc7"/>
+  <rect x="4" y="3" width="8" height="5" fill="#a9dbc7"/>
+  <rect x="3" y="4" width="1" height="3" fill="#d9b56d"/>
+  <rect x="12" y="4" width="1" height="3" fill="#d9b56d"/>
+  <rect x="5" y="4" width="6" height="3" fill="#153d34"/>
+  <rect x="6" y="5" width="1" height="1" fill="#d9b56d"/>
+  <rect x="9" y="5" width="1" height="1" fill="#d9b56d"/>
+  <rect x="7" y="7" width="2" height="1" fill="#d9b56d"/>
+  <rect x="4" y="8" width="8" height="5" fill="#153d34"/>
+  <rect x="2" y="9" width="2" height="3" fill="#a9dbc7"/>
+  <g id="wave-arm">
+    <rect x="11" y="9" width="3" height="2" fill="#a9dbc7"/>
+    <rect x="13" y="7" width="2" height="2" fill="#d9b56d"/>
+  </g>
+  <rect x="7" y="9" width="2" height="2" fill="#d9b56d"/>
+  <rect x="5" y="13" width="2" height="2" fill="#a9dbc7"/>
+  <rect x="9" y="13" width="2" height="2" fill="#a9dbc7"/>
 </svg>

@@ -121,7 +121,9 @@
       bottom:96px;
       width:200px;
       height:200px;
-      place-items:center;
+      align-items:end;
+      justify-items:center;
+      padding-bottom:14px;
       border:1px solid var(--line);
       border-radius:22px;
       background:radial-gradient(circle at 50% 45%,rgba(18,39,26,.96),rgba(7,18,11,.94));
@@ -131,14 +133,14 @@
     }
     body[data-admin="false"] #mascot { display:grid; }
     #mascot img {
-      width:60px;
-      height:60px;
+      width:42px;
+      height:42px;
       image-rendering:pixelated;
-      animation:mascot-idle 4s ease-in-out infinite;
+      animation:mascot-walk 5s ease-in-out infinite alternate;
     }
-    @keyframes mascot-idle {
-      0%,100% { transform:translateX(-5px); }
-      50% { transform:translateX(5px); }
+    @keyframes mascot-walk {
+      from { transform:translateX(-67px); }
+      to { transform:translateX(67px); }
     }
     form { display:flex; gap:10px; padding:17px 22px; border-top:1px solid var(--line); background:rgba(5,15,8,.94); backdrop-filter:blur(12px); }
     input, textarea {
@@ -196,7 +198,7 @@
       .agent-progress { max-width:92%; }
       form { padding:12px; }
       #mascot { right:10px; bottom:88px; width:200px; height:200px; border-radius:16px; }
-      #mascot img { width:37px; height:37px; }
+      #mascot img { width:26px; height:26px; }
     }
     @media (prefers-reduced-motion:reduce) {
       .progress-spinner, #mascot img { animation:none; }

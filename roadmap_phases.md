@@ -50,17 +50,19 @@
     - Mesai penceresi 08:00-18:00, öğle arası 12:00-13:00 hariçtir. İzinli kök `PROCUREMENT_DATA` / `Data_Proc` için ayrıca mevcut kompakt tarih kalite özeti çalışır. Diğer tablolar için iş kuralları uydurulmaz; ilgili veri profilleri daha sonra doğrulanmış kurallarla eklenebilir.
     - Bulgular scope bazında SQLite'ta tutulur ve tekrarlı bildirim engellenir. Otomatik bildirim ilgili profil uzmanlığı/sorumluluğu tekil eşleşen kurum içi kişiye gider; eşleşme yoksa Yusuf'a daha genel bir üst akıl bildirimi gönderilir. Satır içeriği veya başlık metni e-postaya eklenmez. Dosya adı envanteri Drive belgelerinin gövdesini okumaz. Kullanıcıya açık standart Sheet araçlarının iki kök dosya izni değişmemiştir.
 
-## Sonraki Fazlar
-
 11. **Gelen e-posta ile konuşma — polling v1 uygulandı**
     - Yerel worker 07:00-08:00 arasında 20 dakikada bir, en fazla 10 okunmamış iletinin başlık/gönderen metadata'sını alır. 08:30 taslağı için en fazla üç iç-alan adı mesaj gövdesi (6.000 karakterle sınırlı) gerektiğinde okunur; kaynak gövde veritabanında tutulmaz. Dış gönderenin gövdesi okunmaz; e-posta başlığından türetilen kişi/kurum sınıflandırması doğrulanmış kimlik sayılmaz.
     - 08:30'da günde en fazla üç iç-alan adı yanıt taslağı planlanır ve SQLite'ta kalıcı olarak onay bekler. Komuta Merkezi taslağı gösterir; operatör token ve açık onay vermeden gönderim yapılmaz. GAS, yanıtın gönderici adresi ile hedef mesajı eşleşmesini tekrar doğrular.
     - Yeni iç gönderen kişi defterine düşük etkili boş profille eklenir. Dış alıcıya otomatik veya onaylı gönderim mevcut anayasa/politika gereği kapalıdır.
     - Pub/Sub/webhook gerçek zamanlı seçenek olarak daha sonra, Google Cloud kurulumu ve HTTPS erişimi netleşince değerlendirilebilir; polling v1 düşük operasyon maliyeti için seçilmiştir.
 
-12. **Ajan kimliği, kişi profili, veri indeksi ve teknik araştırma — kısmen uygulandı**
+12. **Ajan kimliği ve kişi profili — tamamlandı**
     - Değiştirilebilir ajan adı `workspace/agent_profile.json` ile ayarlanır; varsayılan ad Nora'dır. E-posta şablonu Outlook uyumlu tablo/inline CSS, SVG kaynak ve PNG/CID avatar kullanır.
     - Kişi defterine düşük etkili uzmanlık/sorumluluk/ilgi/karakteristik alanları eklendi. Yusuf'un ERP, backend ve yazılım uzmanlığı ile Dafne Mühendislik sistem geliştirme sorumluluğu başlangıç profiline yazıldı. Gerçek oturum kullanıcısı doğrulanmadığı için bu profil herkese uygulanmaz.
+
+## Açık Fazlar
+
+12. **Veri indeksi ve teknik araştırma — planlı**
     - Başlık/anlam indeksini kaynak revizyonuyla geçersizleştirme ve kolon değişikliğinde güvenli yenileme.
     - Güncel teknik bilgi için kaynaklı araştırma, güven düşük olduğunda üst akla yükseltme ve onaylanmış sonucu yönerge/belleğe ekleme.
     - Kullanıcı adı/şifre ihtiyacında düz metin parola saklanmaz; güvenli hash ve oturum yönetimi tasarlanır.
@@ -69,6 +71,17 @@
     - Mevcut gece worker'ı fikirleri değerlendirir ve gerektiğinde plan yazar; kod üretip uygulamaz, commit/push veya GAS deploy yapmaz.
     - Gemini'ye kaynak dosyaları göndererek otomatik kod yazdırma bu projede etkinleştirilmedi. Kodun üçüncü taraf modele aktarılması ve üretilen kodun yerel Git/Clasp yetkileriyle çalıştırılması ayrı bir veri ve yürütme riski oluşturur.
     - İleride bu yetenek ancak yerel/kurumca onaylı model, sınırlı dosya izin listesi, izole çalışma ağacı, test/güvenlik kontrolleri ve OAuth kapsamı değişikliği için üst akıl onayıyla tasarlanmalıdır. Push/deploy hataları açıkça raporlanmalı; deploy yalnızca testleri geçen GAS kaynak değişikliğinde kararlı deployment kimliğine yapılmalıdır.
+
+## Yerel geliştirme fikirleri
+
+Detaylı açıklamalar SQLite geliştirme kuyruğunda tutulur; bu kaynaklar için yeni Drive dosyası/sekmesi okunması ayrıca yetkilendirilmelidir.
+
+- **Ajanın eklediği küçük fikir:** malzeme teslimat gecikme takibi ve kalite özeti modülü.
+- **Satın alma–irsaliye–fatura uyuşmazlığı:** izinli alanlarla salt-okunur eşleştirme; tarih anlamlarını, miktarları ve KDV durumunu ayrı tutma.
+- **Kritik malzeme stok tahmini:** yalnızca açıkça izin verilmiş stok ve sarf kaynaklarıyla, varsayım/güven düzeyi gösteren tükenme uyarısı.
+- **İş programı/metraj sapması:** onaylı baz program ve gerçekleşen miktarları karşılaştırma; gecikme nedeni uydurmama.
+- **Tedarikçi/alt yüklenici uygunluk takibi:** yetkili kayıtlarla belge bitişi hatırlatmaları; kişi ve alıcıyı doğrulama.
+- **İSG/kalite düzeltici faaliyet takibi:** gecikmiş aksiyonları kanıta dayalı izleme; insan müdahalesinin ve acil prosedürlerin yerine geçmeme.
 
 ## Çalışma ve güvenlik sınırları
 
