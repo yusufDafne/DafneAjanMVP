@@ -12,7 +12,7 @@ if (-not (Test-Path -LiteralPath $PythonExecutable -PathType Leaf)) {
 
 $Action = New-ScheduledTaskAction `
     -Execute $PythonExecutable `
-    -Argument '-m uvicorn main:app --host 0.0.0.0 --port 8000' `
+    -Argument '-m uvicorn main:app --host 0.0.0.0 --port 7000' `
     -WorkingDirectory $ServerDirectory
 $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
 $Principal = New-ScheduledTaskPrincipal `

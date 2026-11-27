@@ -1,12 +1,14 @@
 import asyncio
+import ipaddress
 import os
+import re
 import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
@@ -86,6 +88,11 @@ morning_mail_worker = MorningMailWorker(
 
 STATIC = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
+ADMIN_IP = ipaddress.ip_address("192.168.1.54")
+ADMIN_PANEL_BLOCK = re.compile(
+    r"<!-- ADMIN_PANEL_START -->.*?<!-- ADMIN_PANEL_END -->",
+    re.DOTALL,
+)
 
 
 class ChatRequest(BaseModel):
@@ -102,17 +109,44 @@ class GmailSendRequest(BaseModel):
     approved: bool
 
 
+def is_admin_request(request: Request) -> bool:
+    if request.client is None:
+        return False
+    try:
+        address = ipaddress.ip_address(request.client.host)
+    except ValueError:
+        return False
+    if address.version == 6 and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return address == ADMIN_IP
+
+
+def require_admin(request: Request) -> None:
+    # Use the transport peer address; never trust a caller-supplied forwarding header.
+    if not is_admin_request(request):
+        raise HTTPException(status_code=403, detail="Yalnızca yönetici cihazı erişebilir.")
+
+
 @app.get("/", response_class=HTMLResponse)
-async def index():
-    return (STATIC / "index.html").read_text(encoding="utf-8")
+async def index(request: Request):
+    is_admin = is_admin_request(request)
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    if not is_admin:
+        html, replacements = ADMIN_PANEL_BLOCK.subn("", html, count=1)
+        if replacements != 1:
+            raise RuntimeError("The admin panel template block is missing.")
+    return html.replace("__IS_ADMIN__", str(is_admin).lower())
 
 
 @app.post("/api/chat")
-async def chat(request: ChatRequest):
-    return await agent.chat(request.message, request.session_id)
+async def chat(request: ChatRequest, http_request: Request):
+    result = await agent.chat(request.message, request.session_id)
+    if not is_admin_request(http_request):
+        result = {key: value for key, value in result.items() if key != "trace"}
+    return result
 
 
-@app.get("/api/status")
+@app.get("/api/status", dependencies=[Depends(require_admin)])
 async def status():
     ping = None
     upper_mind_notification = None
@@ -166,7 +200,7 @@ async def status():
     }
 
 
-@app.get("/api/development-ideas")
+@app.get("/api/development-ideas", dependencies=[Depends(require_admin)])
 async def development_idea_status():
     return {
         "openIdeas": development_ideas.open_ideas(limit=10),
@@ -174,7 +208,7 @@ async def development_idea_status():
     }
 
 
-@app.get("/api/agentic-plans")
+@app.get("/api/agentic-plans", dependencies=[Depends(require_admin)])
 async def agentic_plans():
     folder = ROOT / "workspace" / "agentic_plans"
     if not folder.is_dir():
@@ -188,7 +222,7 @@ async def agentic_plans():
     ]
 
 
-@app.get("/api/gemini/models")
+@app.get("/api/gemini/models", dependencies=[Depends(require_admin)])
 async def gemini_models():
     if not os.getenv("GEMINI_API_KEY", ""):
         return JSONResponse({"error": "GEMINI_API_KEY ayarlanmadı"}, status_code=400)
@@ -205,7 +239,7 @@ async def gemini_models():
         return JSONResponse({"error": str(error)}, status_code=502)
 
 
-@app.get("/api/directives")
+@app.get("/api/directives", dependencies=[Depends(require_admin)])
 async def directives():
     result = {}
     for path in (ROOT / "directives").glob("*.md"):
@@ -213,7 +247,7 @@ async def directives():
     return result
 
 
-@app.put("/api/directives/{name}")
+@app.put("/api/directives/{name}", dependencies=[Depends(require_admin)])
 async def update_directive(name: str, body: dict):
     if name not in {"CONSTITUTION.md", "CAPABILITIES_GAS.md", "ESCALATION_PROTOCOL.md"}:
         return JSONResponse({"error": "Bilinen bir direktif dosyası değil"}, status_code=400)
@@ -223,7 +257,7 @@ async def update_directive(name: str, body: dict):
     return {"updated": True}
 
 
-@app.get("/api/escalations")
+@app.get("/api/escalations", dependencies=[Depends(require_admin)])
 async def escalations():
     folder = ROOT / "workspace" / "escalations"
     return [
@@ -236,6 +270,7 @@ async def escalations():
 def clasp_deploy(
     body: ClaspDeployRequest,
     x_clasp_deploy_token: str | None = Header(default=None),
+    _admin: None = Depends(require_admin),
 ):
     deploy_token = os.getenv("CLASP_DEPLOY_TOKEN", "")
     if not deploy_token:
@@ -300,7 +335,7 @@ async def gmail_send(
     return result
 
 
-@app.get("/api/gmail/drafts")
+@app.get("/api/gmail/drafts", dependencies=[Depends(require_admin)])
 async def gmail_drafts():
     return {
         "drafts": [
@@ -322,6 +357,7 @@ async def send_scheduled_gmail_draft(
     approval_id: str,
     request: GmailSendRequest,
     x_gmail_send_token: str | None = Header(default=None),
+    _admin: None = Depends(require_admin),
 ):
     send_token = os.getenv("GMAIL_SEND_APPROVAL_TOKEN", "")
     if not send_token:

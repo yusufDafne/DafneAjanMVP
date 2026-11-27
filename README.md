@@ -18,11 +18,32 @@ Copy-Item .env.example .env
 ## 2) Yerel sunucu ve hatırlatma kuyruğu
 
 ```powershell
-cd server
-uvicorn main:app --host 0.0.0.0 --port 8000
+.\venv\Scripts\python.exe -m uvicorn main:app --app-dir .\server --host 0.0.0.0 --port 7000
 ```
 
-Tarayıcı: `http://localhost:8000`
+Komut proje kök dizininde çalıştırılır. `0.0.0.0` sunucuyu tüm ağ arayüzlerinde
+dinletir; ofis ağındaki cihazlar `http://<sunucu-lan-ip>:7000` adresinden
+bağlanabilir. Yönetici paneli yalnızca statik `192.168.1.54` IP adresinden
+görüntülenir; yönetici cihazında `http://192.168.1.54:7000` adresini kullanın.
+`localhost`/`127.0.0.1` yönetici kimliği sayılmaz. Diğer cihazlar sohbet panelini
+kullanır; sistem durumu, metrikler, planlanmış posta taslakları ve yönetim API'leri
+sunucu tarafında da bu IP ile korunur. İstemcinin gönderdiği
+`X-Forwarded-For` başlığına güvenilmez.
+
+Windows Güvenlik Duvarı'nda yalnızca özel ağ ve yerel alt ağ için TCP 7000 izni
+gerekiyorsa, önce `Get-NetConnectionProfile` ile ağ türünü kontrol edin. Güvenilir
+Dafne ofis ağı `Public` görünüyorsa yalnızca o güvenilir ağdayken Windows
+Ayarları'ndan ağ profilini `Private` yapın (veya yönetici PowerShell'inde Wi-Fi
+arayüzü için `Set-NetConnectionProfile -InterfaceAlias "Wi-Fi" -NetworkCategory Private`
+çalıştırın). Bilinmeyen/kamusal bir ağın profilini `Private` yapmayın. Ardından
+sunucu bilgisayarında yönetici PowerShell'iyle kuralı bir kez ekleyin:
+
+```powershell
+New-NetFirewallRule -DisplayName "KurumsalAjan-LAN-7000" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 7000 -Profile Private -RemoteAddress LocalSubnet
+```
+
+Router üzerinden port yönlendirmesi yapmayın; servis yalnızca yerel ağda
+kullanılmalıdır.
 
 Sohbet oturumu, tarayıcının sakladığı `session_id` ile ayrılır. Ajan, yalnızca
 "bunu gönder", "önceki yanıt" veya "kaç para?" gibi önceki mesaja atıf yapan
@@ -58,7 +79,7 @@ Sunucunun `/api/clasp/deploy` uç noktasını açmak için `.env` içine güçl�
 
 ```powershell
 $token = Read-Host "CLASP_DEPLOY_TOKEN"
-Invoke-RestMethod -Uri "http://localhost:8000/api/clasp/deploy" `
+Invoke-RestMethod -Uri "http://192.168.1.54:7000/api/clasp/deploy" `
   -Method Post `
   -Headers @{ "X-Clasp-Deploy-Token" = $token } `
   -ContentType "application/json" `
@@ -123,9 +144,9 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 4. **FastAPI sunucusu ve güvenlik duvarı**
    - `kurumsal-ajan-mvp` dizininde sanal ortamı oluşturup etkinleştirin.
    - `pip install -r requirements.txt` çalıştırın.
-   - `cd server` ve `uvicorn main:app --host 0.0.0.0 --port 8000` komutuyla başlatın.
-   - Windows Güvenlik Duvarı'nda TCP 8000 portuna yalnızca ofis/lokal ağ izni verin.
-   - Sunucu adresini `http://<bilgisayar-ip>:8000` olarak açın.
+   - `.\venv\Scripts\python.exe -m uvicorn main:app --app-dir .\server --host 0.0.0.0 --port 7000` komutuyla başlatın.
+   - Windows Güvenlik Duvarı'nda TCP 7000 portuna yalnızca `Private` profil ve `LocalSubnet` için izin verin.
+   - İstemciler sunucuyu `http://<bilgisayar-ip>:7000` adresinden açar; yönetici paneli sadece `192.168.1.54` kaynak IP'sine açıktır.
 
 ## Arka plan iyileştirme ve izleme
 

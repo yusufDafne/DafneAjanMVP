@@ -49,6 +49,9 @@
     .system-status.is-offline { color:var(--tertiary); }
     .system-status.is-offline .status-light { background:var(--tertiary); box-shadow:none; }
     main { display:grid; grid-template-columns:minmax(0,1fr) 396px; height:calc(100vh - 76px); }
+    body[data-admin="false"] main { grid-template-columns:minmax(0,1fr); }
+    body[data-admin="false"] .system-status { display:none; }
+    body[data-admin="false"] section { border-right:0; }
     section { border-right:1px solid var(--line); }
     #chat {
       display:flex;
@@ -80,6 +83,63 @@
     .email-actions { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-top:10px; }
     .email-actions input { min-width:220px; }
     .email-status { color:var(--secondary); }
+    .welcome { color:var(--muted); }
+    .agent-progress {
+      display:flex;
+      align-items:flex-start;
+      gap:10px;
+      max-width:78%;
+      padding:10px 14px;
+      color:var(--muted);
+      font-size:13px;
+    }
+    .progress-history { display:grid; gap:4px; margin:0; padding:0; list-style:none; }
+    .progress-history li { display:flex; align-items:center; gap:8px; }
+    .progress-history li.is-current { color:var(--secondary); }
+    .progress-mark {
+      display:inline-grid;
+      width:13px;
+      height:13px;
+      flex:0 0 13px;
+      place-items:center;
+      color:var(--secondary);
+      font-size:12px;
+    }
+    .progress-spinner {
+      width:12px;
+      height:12px;
+      border:2px solid rgba(158,213,170,.28);
+      border-top-color:var(--secondary);
+      border-radius:50%;
+      animation:progress-spin .8s linear infinite;
+    }
+    @keyframes progress-spin { to { transform:rotate(360deg); } }
+    #mascot {
+      display:none;
+      position:fixed;
+      right:16px;
+      bottom:96px;
+      width:200px;
+      height:200px;
+      place-items:center;
+      border:1px solid var(--line);
+      border-radius:22px;
+      background:radial-gradient(circle at 50% 45%,rgba(18,39,26,.96),rgba(7,18,11,.94));
+      box-shadow:0 12px 32px rgba(0,0,0,.32);
+      pointer-events:none;
+      z-index:2;
+    }
+    body[data-admin="false"] #mascot { display:grid; }
+    #mascot img {
+      width:150px;
+      height:150px;
+      image-rendering:pixelated;
+      animation:mascot-idle 4s ease-in-out infinite;
+    }
+    @keyframes mascot-idle {
+      0%,100% { transform:translateX(-5px); }
+      50% { transform:translateX(5px); }
+    }
     form { display:flex; gap:10px; padding:17px 22px; border-top:1px solid var(--line); background:rgba(5,15,8,.94); backdrop-filter:blur(12px); }
     input, textarea {
       flex:1;
@@ -133,11 +193,17 @@
       main { min-height:calc(100vh - 68px); }
       #messages { padding:16px; }
       .message { max-width:92%; }
+      .agent-progress { max-width:92%; }
       form { padding:12px; }
+      #mascot { right:10px; bottom:88px; width:112px; height:112px; border-radius:16px; }
+      #mascot img { width:92px; height:92px; }
+    }
+    @media (prefers-reduced-motion:reduce) {
+      .progress-spinner, #mascot img { animation:none; }
     }
   </style>
 </head>
-<body>
+<body data-admin="__IS_ADMIN__">
   <header>
     <div class="brand">
       <img class="brand-mark" src="/static/logo.jpg" alt="Dafne Construction logosu">
@@ -153,12 +219,15 @@
   </header>
   <main>
     <section id="chat">
-      <div id="messages"></div>
+      <div id="messages">
+        <div class="message welcome">Merhaba, size nasıl yardımcı olabilirim? Bir sistem kontrolü isteyin veya e-posta taslağı hazırlatın.</div>
+      </div>
       <form id="form">
-        <input id="input" placeholder="Google Workspace verileri hakkında soru sorun..." autocomplete="off">
+        <input id="input" placeholder="Bir kontrol veya e-posta isteğinizi yazın..." autocomplete="off">
         <button>Gönder</button>
       </form>
     </section>
+    <!-- ADMIN_PANEL_START -->
     <aside>
       <div class="card">
         <h3>Sistem Durumu</h3>
@@ -184,8 +253,13 @@
         <div id="agenticPlans">Plan yükleniyor...</div>
       </div>
     </aside>
+    <!-- ADMIN_PANEL_END -->
   </main>
+  <div id="mascot" aria-hidden="true">
+    <img src="/static/agent-mascot.svg" alt="">
+  </div>
   <script>
+    const IS_ADMIN = document.body.dataset.admin === 'true';
     const messages = document.querySelector('#messages');
     const form = document.querySelector('#form');
     const input = document.querySelector('#input');
@@ -198,6 +272,7 @@
     }
 
     async function refreshStatus() {
+      if (!IS_ADMIN) return;
       const response = await fetch('/api/status');
       const data = await response.json();
       document.querySelector('#system').textContent = JSON.stringify(data, null, 2);
@@ -227,6 +302,7 @@
     }
 
     async function refreshEscalations() {
+      if (!IS_ADMIN) return;
       const response = await fetch('/api/escalations');
       const data = await response.json();
       document.querySelector('#escalations').textContent =
@@ -339,10 +415,12 @@
       }
     }
 
-    document.querySelector('#refreshMailDrafts').addEventListener(
-      'click',
-      refreshScheduledMailDrafts,
-    );
+    if (IS_ADMIN) {
+      document.querySelector('#refreshMailDrafts').addEventListener(
+        'click',
+        refreshScheduledMailDrafts,
+      );
+    }
 
     function renderSafeMarkdown(element, source) {
       const text = String(source || '');
@@ -450,34 +528,117 @@
       messages.appendChild(card);
     }
 
+    function createProgressMessage() {
+      const labels = [
+        'İsteğinizi anlamlandırıyorum…',
+        'Gerekli bilgileri kontrol ediyorum…',
+        'Yanıtınızı hazırlıyorum…'
+      ];
+      const element = document.createElement('div');
+      element.className = 'message agent-progress';
+      element.setAttribute('role', 'status');
+      element.setAttribute('aria-live', 'polite');
+      const history = document.createElement('ol');
+      history.className = 'progress-history';
+      element.appendChild(history);
+      let currentIndex = 0;
+
+      const render = () => {
+        history.replaceChildren();
+        labels.slice(0, currentIndex + 1).forEach((label, index) => {
+          const item = document.createElement('li');
+          const marker = document.createElement('span');
+          marker.className = 'progress-mark';
+          marker.setAttribute('aria-hidden', 'true');
+          if (index === currentIndex) {
+            item.className = 'is-current';
+            const spinner = document.createElement('span');
+            spinner.className = 'progress-spinner';
+            marker.appendChild(spinner);
+          } else {
+            marker.textContent = '✓';
+          }
+          const text = document.createElement('span');
+          text.textContent = label;
+          item.append(marker, text);
+          history.appendChild(item);
+        });
+      };
+
+      render();
+      const timer = window.setInterval(() => {
+        if (currentIndex < labels.length - 1) {
+          currentIndex += 1;
+          render();
+        }
+      }, 2400);
+
+      return {
+        element,
+        finish() {
+          window.clearInterval(timer);
+          const current = history.lastElementChild;
+          if (!current) return;
+          current.classList.remove('is-current');
+          current.classList.add('is-complete');
+          current.querySelector('.progress-mark').textContent = '✓';
+        }
+      };
+    }
+
     form.addEventListener('submit', async event => {
       event.preventDefault();
       const message = input.value.trim();
       if (!message) return;
       input.value = '';
+      const submit = form.querySelector('button');
+      submit.disabled = true;
       const user = document.createElement('div');
       user.className = 'message user';
       user.textContent = message;
       messages.appendChild(user);
-      const response = await fetch('/api/chat', {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({message, session_id: sessionId})
-      });
-      const data = await response.json();
-      const assistant = document.createElement('div');
-      assistant.className = 'message';
-      renderSafeMarkdown(assistant, data.answer || 'Yanıt alınamadı.');
-      messages.appendChild(assistant);
-      renderPendingContactChoice(data.pendingChoice);
-      renderPendingEmails(data.pendingEmails);
-      document.querySelector('#trace').textContent = JSON.stringify(data.trace, null, 2);
+      const progress = createProgressMessage();
+      messages.appendChild(progress.element);
       messages.scrollTop = messages.scrollHeight;
-      refreshEscalations();
+
+      try {
+        const response = await fetch('/api/chat', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({message, session_id: sessionId})
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || 'İstek tamamlanamadı.');
+        }
+        progress.finish();
+        const assistant = document.createElement('div');
+        assistant.className = 'message';
+        renderSafeMarkdown(assistant, data.answer || 'Yanıt alınamadı.');
+        messages.appendChild(assistant);
+        renderPendingContactChoice(data.pendingChoice);
+        renderPendingEmails(data.pendingEmails);
+        if (IS_ADMIN && data.trace) {
+          document.querySelector('#trace').textContent = JSON.stringify(data.trace, null, 2);
+        }
+        refreshEscalations();
+      } catch (error) {
+        console.error('Chat request failed:', error);
+        progress.finish();
+        const assistant = document.createElement('div');
+        assistant.className = 'message';
+        assistant.textContent = 'İsteğinizi şu anda tamamlayamadım. Lütfen yeniden deneyin.';
+        messages.appendChild(assistant);
+      } finally {
+        submit.disabled = false;
+        messages.scrollTop = messages.scrollHeight;
+      }
     });
 
-    refreshStatus();
-    refreshEscalations();
+    if (IS_ADMIN) {
+      refreshStatus();
+      refreshEscalations();
+    }
   </script>
 </body>
 </html>
