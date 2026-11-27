@@ -17,16 +17,22 @@ if (-not (Get-Command clasp -ErrorAction SilentlyContinue)) {
     throw 'clasp was not found. Install it with npm install -g @google/clasp and run clasp login.'
 }
 
-Write-Host 'Uploading local Apps Script files...'
-clasp push
-if ($LASTEXITCODE -ne 0) {
-    throw "clasp push failed with exit code $LASTEXITCODE"
-}
+Push-Location -LiteralPath $PSScriptRoot
+try {
+    Write-Host 'Uploading local Apps Script files...'
+    clasp push
+    if ($LASTEXITCODE -ne 0) {
+        throw "clasp push failed with exit code $LASTEXITCODE"
+    }
 
-Write-Host "Updating deployment $DeploymentId..."
-clasp deploy --deploymentId $DeploymentId --description 'Updated from local server'
-if ($LASTEXITCODE -ne 0) {
-    throw "clasp deploy failed with exit code $LASTEXITCODE"
-}
+    Write-Host "Updating deployment $DeploymentId..."
+    clasp deploy --deploymentId $DeploymentId --description 'Updated from local server'
+    if ($LASTEXITCODE -ne 0) {
+        throw "clasp deploy failed with exit code $LASTEXITCODE"
+    }
 
-Write-Host "Stable Web App URL: https://script.google.com/macros/s/$DeploymentId/exec"
+    Write-Host "Stable Web App URL: https://script.google.com/macros/s/$DeploymentId/exec"
+}
+finally {
+    Pop-Location
+}
