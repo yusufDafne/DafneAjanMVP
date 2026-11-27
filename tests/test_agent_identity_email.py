@@ -45,6 +45,13 @@ class AgentIdentityEmailTests(unittest.TestCase):
         self.assertIn("en fazla %10", instruction)
         self.assertIn("Yusuf profilini aktif oturumun sahibi", instruction)
 
+    def test_missing_agent_capabilities_are_captured_as_development_ideas(self):
+        instruction = AgentEngine().load_system_instruction()
+
+        self.assertIn("henüz mevcut olmadığını", instruction)
+        self.assertIn("record_development_idea aracına", instruction)
+        self.assertIn("tamamlanmış ya da gece uygulanacağı sözü verme", instruction)
+
 
 if __name__ == "__main__":
     unittest.main()

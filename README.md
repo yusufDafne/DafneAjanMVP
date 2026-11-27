@@ -120,7 +120,8 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 
 - Repo `main` dalında tutulur; `.env`, sanal ortam, kişi veritabanı, hatırlatma kuyruğu, kullanım sayaçları ve audit log Git dışında kalır.
 - `.githooks/post-commit`, commit'ten sonra upstream branch varsa `git push` çalıştırır. Uzak repo ve upstream tanımlanmadan önce commit yalnızca yerelde kalır.
-- Yeni GitHub remote'u bağladıktan sonra ilk push/upstream ayarı operatörle birlikte ayrıca yapılır. İlk push'tan sonra her commit otomatik push edilir; başarısız push commit'i geri almaz ve hatayı Git hook çıktısında gösterir.
+- Bu repoda commit yazarı `YusufDafne <yusufakcakaya@dafneconstruction.com>`, Git Credential Manager kullanıcı adı `YusufDafne` olarak sabitlenir. Hook etkileşimli parola/kullanıcı seçimi sormaz; GitHub kimlik bilgisi Windows Credential Manager'da bu hesap için bir kez doğrulanmamışsa push hata verir, commit yerelde kalır.
+- Her commit upstream varsa otomatik push edilir; başarısız push commit'i geri almaz ve hook çıktısında gösterilir. GitHub kimlik doğrulaması, `clasp`/Google hesabı kimlik doğrulamasından ayrıdır.
 
 ## Operatör Kurulum Kontrol Listesi
 
@@ -150,7 +151,7 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 
 ## Arka plan iyileştirme ve izleme
 
-- Gece 02:30'da açık geliştirme fikirleri mevcut kota-duyarlı model yönlendiricisiyle incelenir ve kısa rapor `workspace\development_ideas.sqlite3` içinde tutulur. Kuyruk boşsa Gemini çağrısı yapılmadan oturum atlanır. Worker kod değiştirmez, komut çalıştırmaz, commit/push veya dağıtım yapmaz.
+- Gece 19:00'da açık geliştirme fikirleri mevcut kota-duyarlı model yönlendiricisiyle değerlendirilir ve sonuç `workspace\development_ideas.sqlite3` içinde tutulur. Ajanın henüz sahip olmadığı yeni bir yetenek kullanıcı tarafından istendiğinde kısa bir geliştirme fikri otomatik kaydedilir; normal tek seferlik işler kaydedilmez. Kuyruk boşsa Gemini çağrısı yapılmadan oturum atlanır. Worker fikirleri değerlendirip büyük işler için plan oluşturabilir; kaynak kodu düzenlemez, komut çalıştırmaz, commit/push veya GAS dağıtımı yapmaz. Gece oturumunun çalışması için FastAPI sunucusu 19:00-07:00 aralığında açık olmalıdır.
 - Açık fikirler ve son değerlendirme raporu yerel Komuta Merkezi API'sinde `GET /api/development-ideas` üzerinden görülebilir; bu rapor otomatik dağıtım izni değildir.
 - Gündüz izleme Drive dosyalarının adlarını 24 saatte bir envanterler; diğer dosyalardan ID, tür, tarih, klasör, sekme veya içerik okunmaz. Ayrıntılı izleme yalnızca Drive ana dizinindeki `KASA_LBY_SHAHAT` ve `PROCUREMENT_DATA` Sheets'lerine uygulanır. Bu iki dosyanın sekme keşifleri 30-90 saniye arayla, tek sekme kontrolleri 2-5 dakika arayla ve her döngüde tek iş olacak şekilde yayılır; henüz görülmemiş ve en uzun süredir kontrol edilmemiş izinli scope'lar öne alınır. 30-90 saniye tüm Drive'ı yeniden tarama aralığı değildir.
 - Sekmeler başlangıçta dört saat sonra yeniden kontrol edilir. Satır artışı aralığı 30 dakika, 1 saat veya 2 saate indirir; satır sayısı sabitken dosya değişiklik zamanı güncellenirse 2 saat uygulanır. Değişmeyen sekmelerde aralık 8/16/24 saate kadar açılır. Dosya değişiklik zamanı çalışma kitabı düzeyinde olduğundan çok sekmeli dosyalarda yaklaşık bir aktivite göstergesidir. Worker yalnızca 09:00-18:00 yerel saatlerinde çalışır. Başlık satırları ilk kontrolde ve sonra 14 günde bir okunur; başlık değişikliği ve yinelenen başlıklar SQLite'ta izlenir.

@@ -38,7 +38,7 @@
 ## Uygulanan Fazlar
 
 9. **Gece geliştirme değerlendirmesi — uygulandı, kontrollü v1**
-   - Kullanıcı açıkça istediğinde geliştirme fikirleri yerel SQLite kuyruğuna eklenir.
+   - Ajanın henüz sahip olmadığı yeni bir yetenek istendiğinde kısa bir geliştirme fikri yerel SQLite kuyruğuna otomatik eklenir; normal tek seferlik işler eklenmez.
    - Worker 19:00'da başlar; 19:00-07:00 gece oturumu için en fazla beş açık fikri Gemini model yönlendiricisi ve kota korumalarıyla değerlendirir. Değerlendirme gece penceresi içinde sunucu başlarsa da o gece bir kez çalışır.
    - Düşük değerli veya spekülatif işi atlayabilir. Yalnızca kapsamı büyük, daha sonraki agentic oturum gerektiren işler için sınırlı Markdown planı üretir; oturum bitince Yusuf'a bildirim gönderir. Açık fikir yoksa model çağrısı yapmadan geçer.
    - Sonuç/model/durum SQLite'ta tutulur; fikir ve son rapor `GET /api/development-ideas` ile görülebilir. Worker kaynak kodu düzenlemez, komut çalıştırmaz, commit/push ya da GAS dağıtımı yapmaz. Otomatik kod işi ayrı, denetimli bir agentic çalışma akışı olarak planlanmalıdır.
@@ -64,6 +64,11 @@
     - Başlık/anlam indeksini kaynak revizyonuyla geçersizleştirme ve kolon değişikliğinde güvenli yenileme.
     - Güncel teknik bilgi için kaynaklı araştırma, güven düşük olduğunda üst akla yükseltme ve onaylanmış sonucu yönerge/belleğe ekleme.
     - Kullanıcı adı/şifre ihtiyacında düz metin parola saklanmaz; güvenli hash ve oturum yönetimi tasarlanır.
+
+13. **Otonom kod değişikliği ve yayın — planlı, güvenlik sınırları netleşmeli**
+    - Mevcut gece worker'ı fikirleri değerlendirir ve gerektiğinde plan yazar; kod üretip uygulamaz, commit/push veya GAS deploy yapmaz.
+    - Gemini'ye kaynak dosyaları göndererek otomatik kod yazdırma bu projede etkinleştirilmedi. Kodun üçüncü taraf modele aktarılması ve üretilen kodun yerel Git/Clasp yetkileriyle çalıştırılması ayrı bir veri ve yürütme riski oluşturur.
+    - İleride bu yetenek ancak yerel/kurumca onaylı model, sınırlı dosya izin listesi, izole çalışma ağacı, test/güvenlik kontrolleri ve OAuth kapsamı değişikliği için üst akıl onayıyla tasarlanmalıdır. Push/deploy hataları açıkça raporlanmalı; deploy yalnızca testleri geçen GAS kaynak değişikliğinde kararlı deployment kimliğine yapılmalıdır.
 
 ## Çalışma ve güvenlik sınırları
 

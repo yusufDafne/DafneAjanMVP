@@ -207,11 +207,14 @@ class AgentEngine:
         )
         parts.append(
             "# Geliştirme Fikirleri\n"
-            "Kullanıcı açıkça bir konuyu geliştirme fikri olarak kaydetmeni isterse "
-            "record_development_idea aracını çağır. Şifre, API anahtarı veya başka "
-            "kimlik bilgilerini fikir açıklamasına yazma; kullanıcı düz metin şifre "
-            "saklamayı önerse bile bunu güvenli parola hash'i gerektiren bir fikir "
-            "olarak kaydet."
+            "Kullanıcı ajanın şu anda sahip olmadığı bir yeteneği ister veya yeni bir "
+            "ajan özelliği talep ederse, önce bu yeteneğin henüz mevcut olmadığını "
+            "dürüstçe belirt; tamamlanmış ya da gece uygulanacağı sözü verme. Bu tür "
+            "özellik taleplerini ve kullanıcının açıkça kaydetmeni istediği fikirleri "
+            "record_development_idea aracına kısa, uygulanabilir bir özet olarak "
+            "ekle. Tek seferlik iş isteklerini, iş/veri içeriğini veya kişisel bilgileri "
+            "geliştirme fikri olarak kaydetme. Şifre, API anahtarı veya başka kimlik "
+            "bilgilerini hiçbir zaman fikir açıklamasına yazma."
         )
         return "\n\n".join(parts)
 
@@ -890,9 +893,11 @@ class AgentEngine:
                         types.FunctionDeclaration(
                             name="record_development_idea",
                             description=(
-                                "Yalnızca kullanıcı açıkça geliştirme fikri olarak "
-                                "kaydetmeni istediğinde fikri yerel gece inceleme "
-                                "kuyruğuna ekle. Gizli bilgi veya şifre kaydetme."
+                                "Kullanıcı açıkça istediğinde veya ajanın şu an sahip "
+                                "olmadığı yeni bir özellik talep ettiğinde kısa fikri "
+                                "yerel gece değerlendirme kuyruğuna ekle. Tek seferlik "
+                                "görevleri, iş verilerini, kişisel bilgileri veya "
+                                "gizli bilgileri kaydetme."
                             ),
                             parameters={
                                 "type": "object",
