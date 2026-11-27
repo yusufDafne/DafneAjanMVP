@@ -1,0 +1,74 @@
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+
+from agent_engine import AgentEngine
+
+
+YUSUF = {
+    "status": "resolved",
+    "displayName": "Yusuf Akçakaya",
+    "email": "yusufakcakaya@dafneconstruction.com",
+}
+
+
+class CriticalNotificationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_notification_uses_registered_yusuf_and_cooldown(self):
+        agent = AgentEngine()
+        agent.audit = Mock()
+        gas_call = AsyncMock(return_value={"sent": True})
+
+        with (
+            patch("agent_engine.resolve_recipient", return_value=YUSUF),
+            patch("agent_engine.gas.call", gas_call),
+        ):
+            result = await agent.notify_upper_mind("service_outage", "GAS")
+            repeated_result = await agent.notify_upper_mind("service_outage", "GAS")
+
+        self.assertTrue(result["sent"])
+        self.assertEqual(repeated_result["reason"], "cooldown")
+        gas_call.assert_awaited_once()
+        action, params = gas_call.await_args.args
+        self.assertEqual(action, "gmail_send_email")
+        self.assertEqual(params["to"], YUSUF["email"])
+        self.assertTrue(params["approved"])
+        self.assertNotIn("secret", params["body"].casefold())
+
+    async def test_notification_does_not_send_without_unique_contact(self):
+        agent = AgentEngine()
+        agent.audit = Mock()
+        gas_call = AsyncMock()
+
+        with (
+            patch(
+                "agent_engine.resolve_recipient",
+                return_value={"status": "ambiguous"},
+            ),
+            patch("agent_engine.gas.call", gas_call),
+        ):
+            result = await agent.notify_upper_mind("critical_operation_blocked")
+
+        self.assertFalse(result["sent"])
+        gas_call.assert_not_awaited()
+
+    def test_error_categories_cover_limits_outages_and_repeats(self):
+        agent = AgentEngine()
+        self.assertEqual(
+            agent._failure_category(RuntimeError("Tool calling exceeded the 10-step limit")),
+            "capability_exhausted",
+        )
+        self.assertEqual(
+            agent._failure_category(RuntimeError("503 Service unavailable")),
+            "service_outage",
+        )
+
+        repeated_error = RuntimeError("same failure")
+        self.assertIsNone(agent._failure_category(repeated_error))
+        self.assertEqual(agent._failure_category(repeated_error), "repeat_error")
+
+
+if __name__ == "__main__":
+    unittest.main()

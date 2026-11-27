@@ -1,0 +1,764 @@
+import hashlib
+import json
+import logging
+import os
+import secrets
+import sqlite3
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import httpx
+from dotenv import load_dotenv
+from contact_store import resolve_recipient
+from email_policy import validate_email_content, validate_internal_email
+from mcp_bridge import gas
+from mcp_bridge import list_gemini_models_impl
+from model_router import (
+    GeminiModelRouter,
+    classify_request,
+    estimate_request_tokens,
+    normalize_model_name,
+)
+from reminders import schedule_reminder
+
+
+ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT / ".env")
+
+LOGGER = logging.getLogger(__name__)
+
+
+class AgentEngine:
+    def __init__(self):
+        self.model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+        self.model_router = GeminiModelRouter(self.model_name)
+        self.active_model_name: str | None = None
+        self._remote_model_names: set[str] | None = None
+        self._remote_models_expires_at = 0.0
+        self.api_key = os.getenv("GEMINI_API_KEY", "")
+        self.last_trace = []
+        self.pending_emails = {}
+        self.pending_contact_choices = {}
+        self.error_occurrences: dict[str, tuple[int, float]] = {}
+        self.upper_mind_notification_attempts: dict[str, float] = {}
+
+    async def _available_model_names(self) -> set[str] | None:
+        if time.monotonic() < self._remote_models_expires_at:
+            return self._remote_model_names
+        try:
+            models = await list_gemini_models_impl()
+        except Exception as error:
+            self._remote_model_names = None
+            self._remote_models_expires_at = time.monotonic() + 60
+            LOGGER.warning(
+                "Gemini model catalog unavailable; trying configured models (%s)",
+                type(error).__name__,
+            )
+            self.audit(
+                "model_catalog_unavailable",
+                {"errorType": type(error).__name__},
+            )
+            return None
+        self._remote_model_names = {
+            normalize_model_name(model["name"])
+            for model in models
+            if model.get("name")
+        }
+        self._remote_models_expires_at = time.monotonic() + 600
+        return self._remote_model_names
+
+    def _generate_content(
+        self,
+        client,
+        contents,
+        config,
+        complexity: str,
+        available_models: set[str] | None,
+    ):
+        response, model_name = self.model_router.generate_content(
+            client=client,
+            contents=contents,
+            config=config,
+            complexity=complexity,
+            available_models=available_models,
+            estimated_tokens=estimate_request_tokens(contents, config),
+        )
+        self.active_model_name = model_name
+        self.last_trace.append({
+            "step": "model_selected",
+            "model": model_name,
+            "complexity": complexity,
+        })
+        self.audit(
+            "model_selected",
+            {"model": model_name, "complexity": complexity},
+        )
+        return response
+
+    def load_system_instruction(self) -> str:
+        parts = []
+        for name in ("CONSTITUTION.md", "CAPABILITIES_GAS.md", "ESCALATION_PROTOCOL.md"):
+            path = ROOT / "directives" / name
+            if path.exists():
+                parts.append(path.read_text(encoding="utf-8"))
+        memory = ROOT / "workspace" / "MEMORY_LOG.md"
+        if memory.exists():
+            parts.append("# Bellek\n" + memory.read_text(encoding="utf-8"))
+        return "\n\n".join(parts)
+
+    def audit(self, kind: str, data):
+        record = {
+            "time": datetime.now(timezone.utc).isoformat(),
+            "kind": kind,
+            "data": data,
+        }
+        with open(ROOT / "workspace" / "audit_logs.jsonl", "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def create_pending_email(self, to: str, subject: str, body: str) -> dict:
+        draft = validate_internal_email(to, subject, body)
+        now = int(time.time())
+        self.pending_emails = {
+            key: item
+            for key, item in self.pending_emails.items()
+            if item["expiresAt"] > now
+        }
+        approval_id = secrets.token_urlsafe(32)
+        pending = {
+            **draft,
+            "expiresAt": now + 900,
+        }
+        self.pending_emails[approval_id] = pending
+        return {"approvalId": approval_id, **pending}
+
+    def _record_error(self, error: Exception) -> bool:
+        now = time.time()
+        self.error_occurrences = {
+            key: value
+            for key, value in self.error_occurrences.items()
+            if now - value[1] <= 3600
+        }
+        signature = hashlib.sha256(
+            f"{type(error).__name__}:{error}".encode("utf-8")
+        ).hexdigest()
+        previous = self.error_occurrences.get(signature)
+        count = previous[0] + 1 if previous else 1
+        self.error_occurrences[signature] = (count, now)
+        return count == 2
+
+    def _failure_category(self, error: Exception) -> str | None:
+        message = str(error).casefold()
+        if any(term in message for term in (
+            "tool calling exceeded",
+            "resource_exhausted",
+            "quota",
+            "api key",
+            "api_key",
+            "unauthorized",
+            "permission",
+        )):
+            return "capability_exhausted"
+        if message.startswith(("401", "403")):
+            return "capability_exhausted"
+        if isinstance(error, httpx.HTTPError) or any(term in message for term in (
+            "timeout",
+            "timed out",
+            "connection",
+            "unavailable",
+            "network",
+            " 429",
+            " 500",
+            " 502",
+            " 503",
+            " 504",
+        )) or message.startswith(("429", "500", "502", "503", "504")):
+            return "service_outage"
+        if self._record_error(error):
+            return "repeat_error"
+        return None
+
+    async def notify_upper_mind(
+        self,
+        category: str,
+        source: str = "Ajan",
+    ) -> dict[str, str | bool]:
+        alerts = {
+            "repeat_error": (
+                "Aynı hata yinelendi",
+                "Aynı teknik hata kısa süre içinde ikinci kez oluştu.",
+            ),
+            "capability_exhausted": (
+                "Ajan kapasite sınırına ulaştı",
+                "Ajan mevcut bilgi, API veya araç sınırına ulaştı.",
+            ),
+            "service_outage": (
+                "Servis erişim sorunu",
+                "Bir sistem servisine erişim başarısız oldu.",
+            ),
+            "critical_operation_blocked": (
+                "Kritik işlem durduruldu",
+                "Bir e-posta veya hatırlatma işlemi kişi defteri ya da alıcı politikası kontrolünde durduruldu.",
+            ),
+        }
+        if category not in alerts:
+            raise ValueError("Bilinmeyen kritik bildirim kategorisi")
+
+        source_label = source if source in {"GAS", "Gemini", "Kişi defteri"} else "Ajan"
+        cooldown_key = f"{category}:{source_label}"
+        now = time.time()
+        self.upper_mind_notification_attempts = {
+            key: attempted_at
+            for key, attempted_at in self.upper_mind_notification_attempts.items()
+            if now - attempted_at < 1800
+        }
+        previous_attempt = self.upper_mind_notification_attempts.get(cooldown_key)
+        if previous_attempt and now - previous_attempt < 1800:
+            return {"sent": False, "reason": "cooldown"}
+        self.upper_mind_notification_attempts[cooldown_key] = now
+
+        title, summary = alerts[category]
+        subject = f"Kritik ajan bildirimi: {title}"
+        body = (
+            "Kurumsal ajan kritik bir durum algıladı.\n"
+            f"Durum: {title}\n"
+            f"Kaynak: {source_label}\n"
+            f"Zaman (UTC): {datetime.now(timezone.utc).isoformat()}\n"
+            f"Özet: {summary}\n"
+            "Bu bildirim otomatik oluşturuldu; ayrıntılar için Komuta Merkezi'ni kontrol edin."
+        )
+        try:
+            recipient = resolve_recipient("Yusuf Akçakaya")
+            if recipient["status"] != "resolved":
+                raise RuntimeError("Yusuf kişi defterinde tekil olarak çözümlenemedi")
+            email = validate_internal_email(recipient["email"], subject, body)
+            await gas.call(
+                "gmail_send_email",
+                {**email, "approved": True},
+            )
+        except (RuntimeError, ValueError, sqlite3.Error, httpx.HTTPError) as error:
+            detail = f"{type(error).__name__}: {str(error)[:200]}"
+            self.audit(
+                "critical_notification_failed",
+                {"category": category, "source": source_label, "error": detail},
+            )
+            self.last_trace.append({
+                "step": "upper_mind_notification",
+                "category": category,
+                "status": "failed",
+                "detail": detail,
+            })
+            return {"sent": False, "reason": detail}
+
+        self.audit(
+            "critical_notification_sent",
+            {"category": category, "source": source_label, "to": recipient["email"]},
+        )
+        self.last_trace.append({
+            "step": "upper_mind_notification",
+            "category": category,
+            "status": "sent",
+        })
+        return {"sent": True, "reason": "sent"}
+
+    def response(
+        self,
+        answer: str,
+        session_id: str,
+        pending_emails: list[dict],
+    ) -> dict:
+        self.last_trace.append({"step": "answer", "detail": answer})
+        pending_choice = self.pending_contact_choices.get(session_id)
+        audit_answer = (
+            "[redacted: email draft or contact selection]"
+            if pending_emails or pending_choice
+            else answer
+        )
+        self.audit("chat_response", {"answer": audit_answer})
+
+        choices = None
+        if pending_choice:
+            choices = {
+                "options": [
+                    {
+                        "number": index,
+                        "displayName": option["displayName"],
+                        "email": option["email"],
+                    }
+                    for index, option in enumerate(pending_choice["options"], start=1)
+                ],
+                "expiresAt": pending_choice["expiresAt"],
+            }
+        return {
+            "answer": answer,
+            "trace": self.last_trace,
+            "pendingEmails": pending_emails,
+            "pendingChoice": choices,
+            "sessionId": session_id,
+        }
+
+    async def chat(self, message: str, session_id: str | None = None) -> dict:
+        session_id = session_id.strip() if session_id else ""
+        session_id = session_id or secrets.token_urlsafe(24)
+        self.last_trace = [{"step": "received", "message": message}]
+        self.audit("chat_request", {"message": message})
+        pending_emails = []
+
+        pending_choice = self.pending_contact_choices.get(session_id)
+        if pending_choice:
+            if pending_choice["expiresAt"] <= time.time():
+                self.pending_contact_choices.pop(session_id, None)
+                return self.response(
+                    "Kişi seçiminin süresi doldu; lütfen isteği yeniden belirtin.",
+                    session_id,
+                    pending_emails,
+                )
+            reply = message.strip()
+            if reply.isdigit() and len(reply) <= 3:
+                choice_number = int(reply)
+                options = pending_choice["options"]
+                if choice_number < 1 or choice_number > len(options):
+                    return self.response(
+                        f"Lütfen listeden 1 ile {len(options)} arasında bir numara seçin.",
+                        session_id,
+                        pending_emails,
+                    )
+                selected = options[choice_number - 1]
+                self.pending_contact_choices.pop(session_id, None)
+                if pending_choice.get("kind") == "reminder":
+                    try:
+                        scheduled = await schedule_reminder(
+                            selected["email"],
+                            pending_choice["delayMinutes"],
+                            pending_choice["message"],
+                            pending_choice["idempotencyKey"],
+                        )
+                    except (RuntimeError, ValueError, sqlite3.Error, httpx.HTTPError) as error:
+                        self.last_trace.append({
+                            "step": "error",
+                            "detail": str(error),
+                        })
+                        if isinstance(error, (RuntimeError, httpx.HTTPError)):
+                            await self.notify_upper_mind("service_outage", "GAS")
+                        return self.response(
+                            f"Hatırlatma kurulamadı: {error}",
+                            session_id,
+                            pending_emails,
+                        )
+                    if scheduled.get("status") != "scheduled":
+                        await self.notify_upper_mind(
+                            "critical_operation_blocked",
+                            "Kişi defteri",
+                        )
+                        return self.response(
+                            "Seçilen kişi artık kişi defterinde doğrulanamıyor; "
+                            "hatırlatma kurulmadı.",
+                            session_id,
+                            pending_emails,
+                        )
+                    self.last_trace.append({
+                        "step": "reminder_scheduled",
+                        "recipient": scheduled["recipient"],
+                        "runAtIso": scheduled["runAtIso"],
+                    })
+                    self.audit(
+                        "reminder_scheduled",
+                        {
+                            "recipient": scheduled["email"],
+                            "runAtIso": scheduled["runAtIso"],
+                            "taskId": scheduled["taskId"],
+                        },
+                    )
+                    return self.response(
+                        f"{scheduled['recipient']} için hatırlatma "
+                        f"{scheduled['runAtIso']} zamanına kuruldu.",
+                        session_id,
+                        pending_emails,
+                    )
+                preview = self.create_pending_email(
+                    selected["email"],
+                    pending_choice["subject"],
+                    pending_choice["body"],
+                )
+                pending_emails.append(preview)
+                self.last_trace.append({
+                    "step": "contact_selected",
+                    "name": selected["displayName"],
+                    "email": selected["email"],
+                })
+                return self.response(
+                    f"{selected['displayName']} seçildi. Taslak gönderim onayınızı bekliyor.",
+                    session_id,
+                    pending_emails,
+                )
+            if reply.casefold() in {"iptal", "vazgeç", "vazgec", "cancel"}:
+                self.pending_contact_choices.pop(session_id, None)
+                return self.response(
+                    "Kişi seçimi ve e-posta isteği iptal edildi.",
+                    session_id,
+                    pending_emails,
+                )
+            self.pending_contact_choices.pop(session_id, None)
+
+        current_service = "Gemini"
+        if not self.api_key:
+            answer = "GEMINI_API_KEY ayarlanmadı. .env dosyasını yapılandırın."
+            await self.notify_upper_mind("capability_exhausted", "Gemini")
+        else:
+            try:
+                from google import genai
+                from google.genai import types
+
+                client = genai.Client(api_key=self.api_key)
+                tools = [
+                    types.Tool(function_declarations=[
+                        types.FunctionDeclaration(
+                            name="drive_search_files",
+                            description="Google Drive dosyalarinda salt-okunur arama",
+                            parameters={
+                                "type": "object",
+                                "properties": {
+                                    "query": {"type": "string"},
+                                    "limit": {"type": "integer"},
+                                },
+                                "required": ["query"],
+                            },
+                        ),
+                        types.FunctionDeclaration(
+                            name="sheet_get_metadata",
+                            description="Google Sheet sekme ve boyut meta verilerini getir",
+                            parameters={
+                                "type": "object",
+                                "properties": {"spreadsheetId": {"type": "string"}},
+                                "required": ["spreadsheetId"],
+                            },
+                        ),
+                        types.FunctionDeclaration(
+                            name="sheet_read_range",
+                            description="Google Sheet araligini oku",
+                            parameters={
+                                "type": "object",
+                                "properties": {
+                                    "spreadsheetId": {"type": "string"},
+                                    "sheetName": {"type": "string"},
+                                    "rangeA1": {"type": "string"},
+                                },
+                                "required": ["spreadsheetId", "sheetName", "rangeA1"],
+                            },
+                        ),
+                        types.FunctionDeclaration(
+                            name="gmail_search_threads",
+                            description="Gmail yazismalarinda salt-okunur arama",
+                            parameters={
+                                "type": "object",
+                                "properties": {
+                                    "query": {"type": "string"},
+                                    "maxResults": {"type": "integer"},
+                                },
+                                "required": ["query"],
+                            },
+                        ),
+                        types.FunctionDeclaration(
+                            name="prepare_internal_email",
+                            description=(
+                                "Alıcıyı yerel kişi defterinde doğrula; ad/soyaddan e-posta "
+                                "uydurma. Kayıtlı kişi için yalnızca operatör onayına sunulacak "
+                                "düz metin taslağı hazırla; bu araç e-posta göndermez."
+                            ),
+                            parameters={
+                                "type": "object",
+                                "properties": {
+                                    "recipient": {
+                                        "type": "string",
+                                        "description": (
+                                            "Kişi adı veya kişi defterinde kayıtlı e-posta adresi; "
+                                            "tercihen kullanıcının söylediği kişi adı"
+                                        ),
+                                    },
+                                    "subject": {"type": "string"},
+                                    "body": {"type": "string"},
+                                },
+                                "required": ["recipient", "subject", "body"],
+                            },
+                        ),
+                        types.FunctionDeclaration(
+                            name="schedule_reminder",
+                            description=(
+                                "Kullanıcı açıkça ileri tarihli bir hatırlatma istediğinde "
+                                "kişi defterinde kayıtlı alıcıya e-posta hatırlatması kur. "
+                                "Alıcıyı sunucu doğrular; yalnızca status=scheduled dönerse "
+                                "hatırlatmanın kurulduğunu söyle. Belirsiz kişi için seçim iste."
+                            ),
+                            parameters={
+                                "type": "object",
+                                "properties": {
+                                    "recipientName": {
+                                        "type": "string",
+                                        "description": "Kişi defterindeki ad veya kayıtlı e-posta",
+                                    },
+                                    "delayMinutes": {
+                                        "type": "integer",
+                                        "description": "Hatırlatmanın kaç dakika sonra çalışacağı",
+                                    },
+                                    "message": {
+                                        "type": "string",
+                                        "description": "Hatırlatma e-postasının kısa metni",
+                                    },
+                                },
+                                "required": ["recipientName", "delayMinutes", "message"],
+                            },
+                        ),
+                        types.FunctionDeclaration(
+                            name="list_gemini_models",
+                            description="API anahtarinin kullanabilecegi Gemini modellerini listele",
+                            parameters={
+                                "type": "object",
+                                "properties": {},
+                            },
+                        ),
+                    ])
+                ]
+                contents = [types.Content(
+                    role="user",
+                    parts=[types.Part(text=message)],
+                )]
+                complexity = classify_request(message)
+                available_models = await self._available_model_names()
+                config = types.GenerateContentConfig(
+                    system_instruction=self.load_system_instruction(),
+                    tools=tools,
+                )
+                response = self._generate_content(
+                    client,
+                    contents,
+                    config,
+                    complexity,
+                    available_models,
+                )
+
+                for _ in range(10):
+                    calls = [
+                        part.function_call
+                        for part in (response.candidates[0].content.parts if response.candidates else [])
+                        if getattr(part, "function_call", None)
+                    ]
+                    if not calls:
+                        break
+
+                    function_responses = []
+                    for call in calls:
+                        name = call.name
+                        args = dict(call.args or {})
+                        trace_args = args
+                        if name == "schedule_reminder":
+                            trace_args = {
+                                "recipientName": args.get("recipientName"),
+                                "delayMinutes": args.get("delayMinutes"),
+                                "message": "[redacted]",
+                            }
+                        self.last_trace.append({
+                            "step": "tool_call",
+                            "tool": name,
+                            "args": trace_args,
+                        })
+                        audit_args = (
+                            {"redacted": True}
+                            if name in {"prepare_internal_email", "schedule_reminder"}
+                            else args
+                        )
+                        self.audit("tool_call", {"tool": name, "args": audit_args})
+                        if name == "drive_search_files":
+                            current_service = "GAS"
+                            result = await gas.call("drive_search_files", args)
+                            current_service = "Gemini"
+                        elif name == "sheet_get_metadata":
+                            current_service = "GAS"
+                            result = await gas.call("sheet_get_metadata", args)
+                            current_service = "Gemini"
+                        elif name == "sheet_read_range":
+                            current_service = "GAS"
+                            result = await gas.call("sheet_read_range", args)
+                            current_service = "Gemini"
+                        elif name == "gmail_search_threads":
+                            current_service = "GAS"
+                            result = await gas.call("gmail_search_threads", args)
+                            current_service = "Gemini"
+                        elif name == "prepare_internal_email":
+                            existing_choice = self.pending_contact_choices.get(session_id)
+                            if existing_choice:
+                                result = {
+                                    "status": "needs_recipient_selection",
+                                    "options": existing_choice["options"],
+                                }
+                            else:
+                                try:
+                                    recipient = resolve_recipient(args.get("recipient"))
+                                    if recipient["status"] == "ambiguous":
+                                        email_content = validate_email_content(
+                                            args.get("subject"),
+                                            args.get("body"),
+                                        )
+                                        now = int(time.time())
+                                        self.pending_contact_choices = {
+                                            key: item
+                                            for key, item in self.pending_contact_choices.items()
+                                            if item["expiresAt"] > now
+                                        }
+                                        self.pending_contact_choices[session_id] = {
+                                            "options": recipient["options"],
+                                            "subject": email_content["subject"],
+                                            "body": email_content["body"],
+                                            "expiresAt": now + 600,
+                                        }
+                                        result = {
+                                            "status": "needs_recipient_selection",
+                                            "options": recipient["options"],
+                                        }
+                                    elif recipient["status"] == "not_found":
+                                        await self.notify_upper_mind(
+                                            "critical_operation_blocked",
+                                            "Kişi defteri",
+                                        )
+                                        result = {
+                                            "error": (
+                                                "Kişi bulunamadı. Lütfen tam adını belirtin."
+                                            )
+                                        }
+                                    else:
+                                        preview = self.create_pending_email(
+                                            recipient["email"],
+                                            args.get("subject"),
+                                            args.get("body"),
+                                        )
+                                        pending_emails.append(preview)
+                                        result = {
+                                            "status": "awaiting_operator_approval",
+                                            "recipient": recipient["displayName"],
+                                            "to": recipient["email"],
+                                            "subject": preview["subject"],
+                                        }
+                                except ValueError as error:
+                                    if "dafneconstruction.com" in str(error):
+                                        await self.notify_upper_mind(
+                                            "critical_operation_blocked",
+                                            "Kişi defteri",
+                                        )
+                                    result = {"error": str(error)}
+                        elif name == "schedule_reminder":
+                            try:
+                                result = await schedule_reminder(
+                                    args.get("recipientName"),
+                                    args.get("delayMinutes"),
+                                    args.get("message"),
+                                    hashlib.sha256(
+                                        (
+                                            session_id
+                                            + "\n"
+                                            + message
+                                            + "\n"
+                                            + json.dumps(args, sort_keys=True, ensure_ascii=False)
+                                        ).encode("utf-8")
+                                    ).hexdigest(),
+                                )
+                                if result["status"] == "ambiguous":
+                                    now = int(time.time())
+                                    self.pending_contact_choices = {
+                                        key: item
+                                        for key, item in self.pending_contact_choices.items()
+                                        if item["expiresAt"] > now
+                                    }
+                                    self.pending_contact_choices[session_id] = {
+                                        "kind": "reminder",
+                                        "options": result["options"],
+                                        "delayMinutes": args.get("delayMinutes"),
+                                        "message": args.get("message"),
+                                        "idempotencyKey": hashlib.sha256(
+                                            (
+                                                session_id
+                                                + "\n"
+                                                + message
+                                                + "\n"
+                                                + json.dumps(args, sort_keys=True, ensure_ascii=False)
+                                            ).encode("utf-8")
+                                        ).hexdigest(),
+                                        "expiresAt": now + 600,
+                                    }
+                                    result = {
+                                        "status": "needs_recipient_selection",
+                                        "options": result["options"],
+                                    }
+                                elif result["status"] == "not_found":
+                                    await self.notify_upper_mind(
+                                        "critical_operation_blocked",
+                                        "Kişi defteri",
+                                    )
+                                    result = {
+                                        "error": (
+                                            "Kişi bulunamadı. Lütfen kişi defterindeki "
+                                            "tam adı belirtin."
+                                        )
+                                    }
+                                elif result["status"] == "scheduled":
+                                    self.last_trace.append({
+                                        "step": "reminder_scheduled",
+                                        "recipient": result["recipient"],
+                                        "runAtIso": result["runAtIso"],
+                                    })
+                                    self.audit(
+                                        "reminder_scheduled",
+                                        {
+                                            "recipient": result["email"],
+                                            "runAtIso": result["runAtIso"],
+                                            "taskId": result["taskId"],
+                                        },
+                                    )
+                            except (RuntimeError, ValueError, sqlite3.Error, httpx.HTTPError) as error:
+                                result = {"error": str(error)}
+                                if isinstance(error, (RuntimeError, httpx.HTTPError)):
+                                    current_service = "GAS"
+                                    await self.notify_upper_mind("service_outage", "GAS")
+                        elif name == "list_gemini_models":
+                            from mcp_bridge import list_gemini_models_impl
+                            result = await list_gemini_models_impl()
+                        else:
+                            result = {"error": "Unknown tool"}
+                        function_responses.append(types.Part(
+                            function_response=types.FunctionResponse(
+                                name=name,
+                                response={"result": result},
+                            )
+                        ))
+
+                    contents.append(response.candidates[0].content)
+                    contents.append(types.Content(role="user", parts=function_responses))
+                    response = self._generate_content(
+                        client,
+                        contents,
+                        config,
+                        complexity,
+                        available_models,
+                    )
+
+                final_parts = (
+                    response.candidates[0].content.parts
+                    if response.candidates
+                    else []
+                )
+                if any(getattr(part, "function_call", None) for part in final_parts):
+                    raise RuntimeError("Tool calling exceeded the 10-step limit")
+
+                answer = "\n".join(
+                    part.text for part in final_parts
+                    if getattr(part, "text", None)
+                ).strip()
+                if not answer:
+                    raise RuntimeError("Gemini yanıtında gösterilebilir metin yok")
+            except Exception as error:
+                answer = f"GEMINI çağrısı başarısız oldu: {error}"
+                self.last_trace.append({"step": "error", "detail": str(error)})
+                category = self._failure_category(error)
+                if category:
+                    await self.notify_upper_mind(category, current_service)
+
+        return self.response(answer, session_id, pending_emails)
+

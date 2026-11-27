@@ -1,0 +1,34 @@
+# GAS Yetenekleri ve Limitleri
+
+- Google Apps Script V8 ortamının çalışma süresi yaklaşık en fazla 6 dakikadır.
+- Günlük trigger, çalışma ve Gmail kota limitleri Google Workspace sözleşmesine göre değişir.
+- Büyük tablolar önce CSV olarak çekilmeli ve Python tarafında pandas ile analiz edilmelidir.
+- Hatırlatmalar yerel SQLite kuyruğunda saklanır ve FastAPI sürecinin tek scheduler worker'ı tarafından vadelerinde işlenir; istek başına GAS trigger'ı veya periyodik GAS polling'i kullanılmaz.
+- Yerel sunucu kapalıysa hatırlatma kaydı kaybolmaz; sunucu tekrar açıldığında gecikmiş görevi işler. Sunucu gönderim sırasında kapanırsa olası yinelenen postayı önlemek için durum `NEEDS_REVIEW` yapılır ve otomatik tekrar gönderilmez.
+- Yerel worker yalnızca başlarken ve yeni görev geldiğinde uyanır; bir sonraki vade zamanına kadar bekler. Aynı SQLite dosyası üzerinde ikinci bir scheduler süreci dosya kilidiyle engellenir.
+- Gmail gönderimi yine GAS `gmail_send_email` geçidini kullanır; böylece GAS yalnızca gerçek teslimat başına çağrılır ve dakikalık trigger kotası harcanmaz.
+- GAS'taki eski `AGENT_SCHEDULER` sekmesi tarihsel kayıt olarak korunur; GAS scheduler trigger'ı devre dışı bırakılır ve `schedule_task` yeni görev yazmayı reddeder.
+- Yerel sunucunun başlaması ve SQLite commit'i başarılı değilse hatırlatma kurulmuş sayılmaz. Kullanıcıya makine kapalıyken e-postanın tam zamanında gönderilemeyeceğini bildir.
+- Kullanıcı açıkça hatırlatma istediğinde `schedule_reminder` aracını kullan; kişi defteri alıcıyı doğrular, belirsiz isimde 1/2 gibi seçim iste. Yerel DB commit başarılı olduğunda görev kurulmuştur; bu, e-postanın gönderildiği anlamına gelmez.
+- Çekirdek araçlar yetersiz kaldığında `dynamic/` altında temiz bir `.gs` dosyası önerilebilir.
+- Dinamik modüllerin etkinleştirilmesi varsayılan olarak geliştirici onayı gerektirir.
+- Kullanıcı açıkça e-posta göndermeyi istediğinde, alıcı/konu/gövde eksikse önce sor; bilgi uydurma. `prepare_internal_email` yalnızca tam `@dafneconstruction.com` adreslerine düz metin taslağı hazırlayıp onaya sunar, gönderim yapmaz.
+- Gönderim ancak Komuta Merkezi'nde taslak incelendikten, kullanıcı gönderim token'ını girdikten ve açık onay düğmesine bastıktan sonra yapılır. Gemini doğrudan gönderim yapamaz; dış alan adı, alt alan adı, CC, BCC ve ek desteklenmez.
+- Alıcıyı her zaman yerel kişi defterinde doğrula; e-posta adresi tahmin etme veya defterde olmayan adrese taslak oluşturma. Adın tek bir kişiyle eşleşmesi halinde kayıtlı adresi kullan; hiç eşleşme yoksa kullanıcıdan kişiyi deftere eklemesini veya tam kayıtlı adı belirtmesini iste. Birden fazla kişi eşleşirse numaralı seçenekler göster ve kullanıcının `1`, `2` gibi kısa yanıtını beklemeden e-posta taslağı oluşturma.
+- İstisna: kritik sistem bildirimleri yalnızca kişi defterindeki Yusuf Akçakaya'ya otomatik gönderilebilir. Tetikleyiciler ve içerik sınırları `ESCALATION_PROTOCOL.md` dosyasında tanımlıdır; bu uyarılar kullanıcı e-postası değildir ve operatör onayı beklemez.
+
+## GAS Kod Güncelleme ve Dağıtım Durumu
+- Gemini sohbet aracı bu sürümde yerel `gas_project` dosyalarını oluşturamaz veya değiştiremez; `clasp push` ya da `clasp deploy` işlemini de başlatamaz.
+- Kullanıcı GAS kodunu değiştirmeyi veya dağıtmayı istediğinde, bu özelliğin henüz etkin olmadığını baştan açıkça söyle. Kodun değiştirildiğini, push edildiğini veya dağıtımın güncellendiğini iddia etme.
+- GAS için uzun veya kapsamlı işler planlama gerektirir. Üst akla otomatik ve asenkron talep oluşturma bu sürümde bağlı değildir; talebin iletildiğini söyleme. Kullanıcıyı bu sınırlama hakkında bilgilendir.
+- Yerel sunucudaki token korumalı dağıtım uç noktası yalnızca ayrı bir istekle çağrılabilir; Gemini sohbetine bağlı değildir.
+
+## Drive Dosya Erişim Sınırı
+- `KASA_LBY_SHAHAT` ve `PROCUREMENT_DATA` yalnızca Drive ana dizininde bulunduğunda yetkili Sheet olarak kabul edilir.
+- Bu iki isim, Libya Shahat projesinin ilgili finansal verilerini temsil eder:
+  - `KASA_LBY_SHAHAT`: kasa hareketleri.
+  - `PROCUREMENT_DATA`: satın alma verileri.
+- Drive ana dizinindeki onaylı iki Sheet dışında hiçbir dosyanın içeriği okunmaz.
+- Diğer dizinlerdeki dosyalar için sonuç yalnızca dosya adıyla sınırlandırılır.
+- ID veya isimle Sheet okuma çağrıları, önce dosyanın ana dizinde ve izin verilen adlardan biri olduğunu doğrular.
+

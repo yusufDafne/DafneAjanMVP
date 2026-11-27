@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Kurumsal Ajan Komuta Merkezi</title>
+  <style>
+    :root {
+      color-scheme:dark;
+      --bg:#07120b;
+      --panel:#0d1d12;
+      --panel-raised:#12271a;
+      --line:rgba(185,220,190,.16);
+      --text:#eff7f0;
+      --muted:#a9bdae;
+      --primary:#025f1d;
+      --primary-hover:#08792a;
+      --secondary:#9ed5aa;
+      --tertiary:#d7c58c;
+    }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font:15px/1.55 system-ui,sans-serif; }
+    header {
+      height:76px;
+      display:flex;
+      align-items:center;
+      justify-content:space-between;
+      padding:0 28px;
+      border-bottom:1px solid var(--line);
+      background:rgba(6,17,9,.96);
+      position:relative;
+      z-index:1;
+    }
+    .brand { display:flex; align-items:center; gap:13px; }
+    .brand-mark {
+      width:46px;
+      height:46px;
+      object-fit:cover;
+      border:1px solid rgba(255,255,255,.5);
+      border-radius:12px;
+      background:#fff;
+      box-shadow:0 5px 20px rgba(0,0,0,.24);
+    }
+    .brand-copy { display:grid; line-height:1.2; gap:5px; }
+    .brand-copy strong { font-size:15px; letter-spacing:.04em; }
+    .brand-copy small { color:var(--muted); font-size:11px; letter-spacing:.12em; text-transform:uppercase; }
+    .system-status { display:flex; align-items:center; gap:9px; color:var(--secondary); font-size:13px; }
+    .status-light { width:8px; height:8px; border-radius:50%; background:var(--secondary); box-shadow:0 0 12px rgba(158,213,170,.8); }
+    .system-status.is-offline { color:var(--tertiary); }
+    .system-status.is-offline .status-light { background:var(--tertiary); box-shadow:none; }
+    main { display:grid; grid-template-columns:minmax(0,1fr) 396px; height:calc(100vh - 76px); }
+    section { border-right:1px solid var(--line); }
+    #chat {
+      display:flex;
+      flex-direction:column;
+      min-width:0;
+      position:relative;
+      background-image:
+        linear-gradient(135deg,rgba(3,14,7,.89),rgba(2,25,9,.84)),
+        url('/static/cover-01.png');
+      background-position:center;
+      background-size:cover;
+      background-repeat:no-repeat;
+    }
+    #messages { flex:1; overflow:auto; padding:28px; }
+    .message {
+      max-width:78%;
+      margin:12px 0;
+      padding:14px 17px;
+      border:1px solid var(--line);
+      border-radius:15px;
+      background:rgba(7,19,10,.88);
+      box-shadow:0 10px 30px rgba(0,0,0,.16);
+      backdrop-filter:blur(10px);
+      white-space:pre-wrap;
+    }
+    .user { margin-left:auto; background:rgba(2,95,29,.82); border-color:rgba(158,213,170,.28); }
+    .email-draft { max-width:92%; background:rgba(10,31,16,.94); border-color:rgba(215,197,140,.44); }
+    .email-draft pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+    .email-actions { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-top:10px; }
+    .email-actions input { min-width:220px; }
+    .email-status { color:var(--secondary); }
+    form { display:flex; gap:10px; padding:17px 22px; border-top:1px solid var(--line); background:rgba(5,15,8,.94); backdrop-filter:blur(12px); }
+    input, textarea {
+      flex:1;
+      border:1px solid var(--line);
+      border-radius:10px;
+      background:rgba(15,31,18,.94);
+      color:var(--text);
+      padding:12px 14px;
+      outline:none;
+    }
+    input:focus, textarea:focus { border-color:var(--secondary); box-shadow:0 0 0 3px rgba(158,213,170,.12); }
+    button {
+      border:1px solid rgba(158,213,170,.22);
+      border-radius:10px;
+      background:var(--primary);
+      color:#f2fff4;
+      font-weight:700;
+      padding:10px 16px;
+      cursor:pointer;
+      transition:background .18s ease, transform .18s ease;
+    }
+    button:hover { background:var(--primary-hover); transform:translateY(-1px); }
+    button:disabled { opacity:.58; cursor:wait; transform:none; }
+    aside { overflow:auto; background:linear-gradient(180deg,#0b1a10,#07120b); }
+    .card {
+      margin:16px;
+      border:1px solid var(--line);
+      border-radius:15px;
+      padding:17px;
+      background:linear-gradient(145deg,rgba(18,39,26,.96),rgba(10,26,15,.96));
+      box-shadow:0 10px 28px rgba(0,0,0,.18);
+    }
+    .card h3 { margin:0 0 13px; font-size:15px; letter-spacing:.02em; }
+    .card h4 { color:var(--tertiary); font-size:12px; text-transform:uppercase; letter-spacing:.08em; }
+    .card pre, #trace { color:var(--muted); overflow-wrap:anywhere; }
+    .card pre { white-space:pre-wrap; }
+    #trace { font-family:Consolas,monospace; font-size:12px; white-space:pre-wrap; }
+    @media (max-width:980px) {
+      header { padding:0 18px; }
+      main { grid-template-columns:minmax(0,1fr); height:auto; min-height:calc(100vh - 76px); }
+      #chat { min-height:72vh; }
+      section { border-right:0; }
+      aside { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); border-top:1px solid var(--line); }
+    }
+    @media (max-width:560px) {
+      header { height:68px; padding:0 13px; }
+      .brand-mark { width:40px; height:40px; }
+      .brand-copy strong { font-size:13px; }
+      .brand-copy small { font-size:9px; }
+      .system-status { font-size:11px; }
+      main { min-height:calc(100vh - 68px); }
+      #messages { padding:16px; }
+      .message { max-width:92%; }
+      form { padding:12px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img class="brand-mark" src="/static/logo.jpg" alt="Dafne Construction logosu">
+      <div class="brand-copy">
+        <strong>Dafne Construction</strong>
+        <small>AI Operations Center</small>
+      </div>
+    </div>
+    <div class="system-status">
+      <span class="status-light" aria-hidden="true"></span>
+      <span id="status">Kontrol ediliyor...</span>
+    </div>
+  </header>
+  <main>
+    <section id="chat">
+      <div id="messages"></div>
+      <form id="form">
+        <input id="input" placeholder="Google Workspace verileri hakkında soru sorun..." autocomplete="off">
+        <button>Gönder</button>
+      </form>
+    </section>
+    <aside>
+      <div class="card">
+        <h3>Sistem Durumu</h3>
+        <pre id="system"></pre>
+        <h4>Kullanılabilir Gemini Modelleri</h4>
+        <pre id="geminiModels">Model listesi yükleniyor...</pre>
+      </div>
+      <div class="card">
+        <h3>Canlı Düşünce & Araç Akışı</h3>
+        <div id="trace">Henüz işlem yok.</div>
+      </div>
+      <div class="card">
+        <h3>Üst Akıl Yardım & Müdahale</h3>
+        <div id="escalations">Aktif yardım paketi yok.</div>
+      </div>
+    </aside>
+  </main>
+  <script>
+    const messages = document.querySelector('#messages');
+    const form = document.querySelector('#form');
+    const input = document.querySelector('#input');
+    let sessionId = localStorage.getItem('agentSessionId');
+    if (!sessionId) {
+      sessionId = window.crypto && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      localStorage.setItem('agentSessionId', sessionId);
+    }
+
+    async function refreshStatus() {
+      const response = await fetch('/api/status');
+      const data = await response.json();
+      document.querySelector('#system').textContent = JSON.stringify(data, null, 2);
+      const status = document.querySelector('.system-status');
+      status.classList.toggle('is-offline', !data.gas?.ok);
+      document.querySelector('#status').textContent = data.gas?.ok ? 'GAS çevrimiçi' : 'GAS bekliyor';
+      refreshGeminiModels();
+    }
+
+    async function refreshGeminiModels() {
+      const response = await fetch('/api/gemini/models');
+      const data = await response.json();
+      if (!response.ok) return;
+      const target = document.querySelector('#geminiModels');
+      const modelLines = data.models.map(model => {
+        const limits = model.limits || {};
+        const usage = model.localUsage || {};
+        const status = model.routable ? 'etkin' : model.reason;
+        return `${model.displayName || model.name} — ${model.name} · ${status} · ` +
+          `RPM ${usage.requestsPerMinute || 0}/${limits.rpm || 0}, ` +
+          `TPM ${usage.tokensPerMinute || 0}/${limits.tpm || 0}, ` +
+          `RPD ${usage.requestsPer24Hours || 0}/${limits.rpd || 0}`;
+      });
+      target.textContent = modelLines.join('\n') + '\n\n' + (data.usageScope || '');
+    }
+
+    async function refreshEscalations() {
+      const response = await fetch('/api/escalations');
+      const data = await response.json();
+      document.querySelector('#escalations').textContent =
+        data.length ? data.map(item => item.content).join('\n\n---\n\n') : 'Aktif yardım paketi yok.';
+    }
+
+    function renderSafeMarkdown(element, source) {
+      const text = String(source || '');
+      const lines = text.split('\n');
+      lines.forEach((line, lineIndex) => {
+        if (lineIndex > 0) element.appendChild(document.createElement('br'));
+        const parts = line.split(/(\*\*[^*]+\*\*)/g);
+        for (const part of parts) {
+          if (!part) continue;
+          if (part.startsWith('**') && part.endsWith('**')) {
+            const bold = document.createElement('strong');
+            bold.textContent = part.slice(2, -2);
+            element.appendChild(bold);
+          } else {
+            element.appendChild(document.createTextNode(part));
+          }
+        }
+      });
+    }
+
+    function renderPendingEmails(pendingEmails) {
+      for (const draft of pendingEmails || []) {
+        const card = document.createElement('article');
+        card.className = 'message email-draft';
+
+        const heading = document.createElement('strong');
+        heading.textContent = 'Gönderim onayı bekleyen e-posta taslağı';
+        card.appendChild(heading);
+
+        const recipient = document.createElement('p');
+        recipient.textContent = `Alıcı: ${draft.to}`;
+        card.appendChild(recipient);
+
+        const subject = document.createElement('p');
+        subject.textContent = `Konu: ${draft.subject}`;
+        card.appendChild(subject);
+
+        const body = document.createElement('pre');
+        body.textContent = draft.body;
+        card.appendChild(body);
+
+        const actions = document.createElement('div');
+        actions.className = 'email-actions';
+        const token = document.createElement('input');
+        token.type = 'password';
+        token.autocomplete = 'off';
+        token.placeholder = 'Gönderim onay token’ı';
+        const approve = document.createElement('button');
+        approve.type = 'button';
+        approve.textContent = 'İnceledim, gönder';
+        const status = document.createElement('span');
+        status.className = 'email-status';
+        actions.append(token, approve, status);
+        card.appendChild(actions);
+
+        approve.addEventListener('click', async () => {
+          if (!token.value) {
+            status.textContent = 'Önce gönderim onay token’ını girin.';
+            return;
+          }
+          if (!confirm(`${draft.to} adresine “${draft.subject}” konusu gönderilsin mi?`)) return;
+
+          approve.disabled = true;
+          try {
+            const response = await fetch('/api/gmail/send', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Gmail-Send-Token': token.value
+              },
+              body: JSON.stringify({approval_id: draft.approvalId, approved: true})
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) {
+              status.textContent = result.detail || 'E-posta gönderilemedi.';
+              approve.disabled = false;
+              return;
+            }
+            status.textContent = 'E-posta gönderildi.';
+            approve.textContent = 'Gönderildi';
+            token.value = '';
+            token.disabled = true;
+          } catch (error) {
+            status.textContent = `Gönderim hatası: ${error.message}`;
+            approve.disabled = false;
+          }
+        });
+
+        messages.appendChild(card);
+      }
+    }
+
+    function renderPendingContactChoice(pendingChoice) {
+      if (!pendingChoice) return;
+      const card = document.createElement('article');
+      card.className = 'message email-draft';
+      const heading = document.createElement('strong');
+      heading.textContent = 'Aynı adla birden fazla kişi bulundu; seçim için numarayı yazın:';
+      card.appendChild(heading);
+      for (const option of pendingChoice.options) {
+        const row = document.createElement('p');
+        row.textContent = `${option.number}. ${option.displayName} — ${option.email}`;
+        card.appendChild(row);
+      }
+      messages.appendChild(card);
+    }
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const message = input.value.trim();
+      if (!message) return;
+      input.value = '';
+      const user = document.createElement('div');
+      user.className = 'message user';
+      user.textContent = message;
+      messages.appendChild(user);
+      const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({message, session_id: sessionId})
+      });
+      const data = await response.json();
+      const assistant = document.createElement('div');
+      assistant.className = 'message';
+      renderSafeMarkdown(assistant, data.answer || 'Yanıt alınamadı.');
+      messages.appendChild(assistant);
+      renderPendingContactChoice(data.pendingChoice);
+      renderPendingEmails(data.pendingEmails);
+      document.querySelector('#trace').textContent = JSON.stringify(data.trace, null, 2);
+      messages.scrollTop = messages.scrollHeight;
+      refreshEscalations();
+    });
+
+    refreshStatus();
+    refreshEscalations();
+  </script>
+</body>
+</html>
+

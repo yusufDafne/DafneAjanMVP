@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
+if [ -z "$upstream" ]; then
+  echo "No upstream branch is configured; commit kept locally without pushing."
+  exit 0
+fi
+
+git push

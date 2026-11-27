@@ -1,0 +1,212 @@
+import asyncio
+import os
+import secrets
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+import httpx
+from pydantic import BaseModel, Field
+
+from agent_engine import AgentEngine
+from contact_store import initialize_contact_store
+from mcp_bridge import gas, list_gemini_models_impl
+from clasp_manager import deploy_with_approval
+from reminder_scheduler import LocalReminderScheduler, deliver_reminder_via_gas
+from reminders import reminder_store, set_reminder_scheduler
+
+
+ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT / ".env")
+
+reminder_scheduler = LocalReminderScheduler(deliver_reminder_via_gas)
+set_reminder_scheduler(reminder_scheduler)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    worker = asyncio.create_task(
+        reminder_scheduler.run(),
+        name="local-reminder-scheduler",
+    )
+    try:
+        yield
+    finally:
+        await reminder_scheduler.stop()
+        await worker
+
+
+app = FastAPI(title="Kurumsal Ajan MVP", lifespan=lifespan)
+agent = AgentEngine()
+initialize_contact_store()
+
+STATIC = Path(__file__).resolve().parent / "static"
+app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
+
+
+class ChatRequest(BaseModel):
+    message: str
+    session_id: str | None = Field(default=None, max_length=128)
+
+
+class ClaspDeployRequest(BaseModel):
+    approved: bool
+
+
+class GmailSendRequest(BaseModel):
+    approval_id: str
+    approved: bool
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index():
+    return (STATIC / "index.html").read_text(encoding="utf-8")
+
+
+@app.post("/api/chat")
+async def chat(request: ChatRequest):
+    return await agent.chat(request.message, request.session_id)
+
+
+@app.get("/api/status")
+async def status():
+    ping = None
+    upper_mind_notification = None
+    try:
+        ping = await gas.call("ping")
+    except Exception as error:
+        ping = {"ok": False, "error": str(error)}
+        upper_mind_notification = await agent.notify_upper_mind(
+            "service_outage",
+            "GAS",
+        )
+    return {
+        "gas": ping,
+        "geminiConfigured": bool(os.getenv("GEMINI_API_KEY")),
+        "model": agent.active_model_name or agent.model_name,
+        "preferredModel": agent.model_name,
+        "enabledModels": agent.model_router.enabled_models,
+        "reminders": {
+            "scheduler": "local",
+            "workerRunning": reminder_scheduler.running,
+            "pendingByStatus": reminder_store.status_counts(),
+        },
+        "upperMindNotification": upper_mind_notification,
+    }
+
+
+@app.get("/api/gemini/models")
+async def gemini_models():
+    if not os.getenv("GEMINI_API_KEY", ""):
+        return JSONResponse({"error": "GEMINI_API_KEY ayarlanmadı"}, status_code=400)
+    try:
+        models = await list_gemini_models_impl()
+        return {
+            "models": agent.model_router.describe_models(models),
+            "usageScope": (
+                "Yerel sayaç yalnızca bu ajan örneğinin kullanımlarını ölçer; "
+                "harici API kullanımları gerçek kota hatasında anlaşılır."
+            ),
+        }
+    except Exception as error:
+        return JSONResponse({"error": str(error)}, status_code=502)
+
+
+@app.get("/api/directives")
+async def directives():
+    result = {}
+    for path in (ROOT / "directives").glob("*.md"):
+        result[path.name] = path.read_text(encoding="utf-8")
+    return result
+
+
+@app.put("/api/directives/{name}")
+async def update_directive(name: str, body: dict):
+    if name not in {"CONSTITUTION.md", "CAPABILITIES_GAS.md", "ESCALATION_PROTOCOL.md"}:
+        return JSONResponse({"error": "Bilinen bir direktif dosyası değil"}, status_code=400)
+    path = ROOT / "directives" / name
+    content = str(body.get("content", "")).strip()
+    path.write_text(content + "\n", encoding="utf-8")
+    return {"updated": True}
+
+
+@app.get("/api/escalations")
+async def escalations():
+    folder = ROOT / "workspace" / "escalations"
+    return [
+        {"name": path.name, "content": path.read_text(encoding="utf-8")}
+        for path in sorted(folder.glob("*.md"))
+    ]
+
+
+@app.post("/api/clasp/deploy")
+def clasp_deploy(
+    body: ClaspDeployRequest,
+    x_clasp_deploy_token: str | None = Header(default=None),
+):
+    deploy_token = os.getenv("CLASP_DEPLOY_TOKEN", "")
+    if not deploy_token:
+        raise HTTPException(
+            status_code=503,
+            detail="CLASP_DEPLOY_TOKEN is not configured",
+        )
+    if not x_clasp_deploy_token or not secrets.compare_digest(
+        x_clasp_deploy_token, deploy_token
+    ):
+        raise HTTPException(status_code=403, detail="Invalid deployment token")
+    if not body.approved:
+        raise HTTPException(status_code=400, detail="Operator approval is required")
+    result = deploy_with_approval(approved=True)
+    if not result["success"]:
+        raise HTTPException(status_code=502, detail=result)
+    return result
+
+
+@app.post("/api/gmail/send")
+async def gmail_send(
+    request: GmailSendRequest,
+    x_gmail_send_token: str | None = Header(default=None),
+):
+    send_token = os.getenv("GMAIL_SEND_APPROVAL_TOKEN", "")
+    if not send_token:
+        raise HTTPException(
+            status_code=503,
+            detail="GMAIL_SEND_APPROVAL_TOKEN is not configured",
+        )
+    if not x_gmail_send_token or not secrets.compare_digest(
+        x_gmail_send_token, send_token
+    ):
+        raise HTTPException(status_code=403, detail="Invalid email approval token")
+    if not request.approved:
+        raise HTTPException(status_code=400, detail="Operator approval is required")
+
+    pending = agent.pending_emails.pop(request.approval_id, None)
+    if pending is None:
+        raise HTTPException(status_code=404, detail="Email draft not found or expired")
+    if pending["expiresAt"] <= time.time():
+        raise HTTPException(status_code=410, detail="Email draft expired")
+    try:
+        result = await gas.call(
+            "gmail_send_email",
+            {
+                "to": pending["to"],
+                "subject": pending["subject"],
+                "body": pending["body"],
+                "approved": True,
+            },
+        )
+    except (RuntimeError, httpx.HTTPError) as error:
+        category = (
+            "service_outage"
+            if isinstance(error, httpx.HTTPError)
+            else "critical_operation_blocked"
+        )
+        await agent.notify_upper_mind(category, "GAS")
+        raise HTTPException(status_code=502, detail=f"GAS email send failed: {error}") from error
+    agent.audit("gmail_send", {"to": pending["to"], "subject": pending["subject"]})
+    return result
+

@@ -1,0 +1,115 @@
+# Kurumsal Hibrit AI Ajan MVP
+
+Bu proje FastAPI, Gemini API, MCP ve Google Apps Script üzerinden Google Workspace erişimi sağlar. Kullanıcı e-postaları yalnızca `@dafneconstruction.com` alıcılarına, operatör onayıyla gönderilir. Kritik sistem bildirimleri ise yalnızca kişi defterindeki Yusuf Akçakaya'ya otomatik gönderilebilir.
+
+## 1) Python ortamı
+
+Windows PowerShell:
+
+```powershell
+cd .\kurumsal-ajan-mvp
+py -m venv venv
+.\venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+Copy-Item .env.example .env
+```
+
+## 2) Yerel sunucu ve hatırlatma kuyruğu
+
+```powershell
+cd server
+uvicorn main:app --host 0.0.0.0 --port 8000
+```
+
+Tarayıcı: `http://localhost:8000`
+
+Hatırlatmalar ajan makinesindeki `workspace\reminders.sqlite3` dosyasına transaction ile kaydedilir. Tek worker vade zamanına kadar bekler; polling ya da GAS trigger'ı çalıştırmaz. Hatırlatma e-postası vadesinde GAS üzerinden gönderilir. Bilgisayar/sunucu kapalıysa kayıt kalır ve sunucu açılınca gecikmiş görev gönderilmeye çalışılır.
+
+Gönderim sırasındaki bağlantı kesintisinde e-postanın ulaşıp ulaşmadığı bilinmeyebilir. Yinelenen gönderimi önlemek için bu görev `NEEDS_REVIEW` durumuna alınır ve otomatik tekrar edilmez. GAS'ın açıkça kota/geçici hata döndürdüğü durumlarda en fazla üç gecikmeli tekrar yapılır. `GET /api/status` yerel scheduler durum sayılarını gösterir.
+
+Sunucuyu Windows kullanıcısı oturum açtığında otomatik başlatmak ve hata sonrası üç kez yeniden denetmek için (isteğe bağlı) PowerShell'de bir kez çalıştırın:
+
+```powershell
+.\server\install_startup_task.ps1
+```
+
+Görev etkileşimli kullanıcı oturumu açıkken çalışır; makine kapalıyken veya kullanıcı oturumu kapalıyken vaktinde e-posta gönderemez.
+
+## 3) GAS
+
+Google Apps Script dosyalarını `gas_project/src` klasöründen ilgili Apps Script projesine `clasp push` ile yükleyin.
+
+### Windows'ta sabit Web App adresine dağıtım
+
+`gas_project\deploy.ps1`, önce yerel GAS dosyalarını `clasp push` ile yükler, ardından mevcut Web App deployment'ını günceller. Kimliği sabit kaldığı için deployment'a bağlı `/exec` adresi de aynı kalır. Betik, yalnızca `.clasp.json` içindeki script ID beklenen projeyle eşleşirse devam eder.
+
+Windows sunucusunda Node.js ve clasp kurulu, ilgili Google hesabı için `clasp login` tamamlanmış olmalıdır. PowerShell betiği sunucudan `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ...` ile çağrılır; makinenin genel execution policy ayarı değiştirilmez.
+
+Sunucunun `/api/clasp/deploy` uç noktasını açmak için `.env` içine güçlü ve benzersiz bir `CLASP_DEPLOY_TOKEN` ekleyin. Bu uç nokta token ve açık operatör onayı olmadan dağıtım yapmaz:
+
+```powershell
+$token = Read-Host "CLASP_DEPLOY_TOKEN"
+Invoke-RestMethod -Uri "http://localhost:8000/api/clasp/deploy" `
+  -Method Post `
+  -Headers @{ "X-Clasp-Deploy-Token" = $token } `
+  -ContentType "application/json" `
+  -Body '{"approved":true}'
+```
+
+Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Sunucu Windows dışında çalışıyorsa bu PowerShell uç noktası kullanılabilir olmaz.
+
+## Güvenlik
+
+- Mevcut Sheets, Drive ve Gmail içeriği yalnızca okunur.
+- E-posta gönderimi yalnızca `@dafneconstruction.com` adreslerine açıktır. Gemini taslağı oluşturur; operatör Komuta Merkezi'nde alıcıyı ve içeriği inceleyip `GMAIL_SEND_APPROVAL_TOKEN` ile açıkça onaylamadan gönderim yapılmaz. CC, BCC ve ek desteklenmez.
+- Kritik sistem uyarıları, `directives\ESCALATION_PROTOCOL.md` içindeki tetikleyicilerde yalnızca kişi defterindeki Yusuf Akçakaya'ya otomatik gönderilir; mesajda kullanıcı içeriği veya ham hata logları bulunmaz.
+- Kullanmak için kök `.env` dosyasına güçlü ve benzersiz `GMAIL_SEND_APPROVAL_TOKEN` değeri ekleyin. Token'ı Komuta Merkezi'nde yalnızca gönderim onayı sırasında girin; sohbet mesajlarına yazmayın.
+- Alıcılar `workspace\contacts.sqlite3` yerel kişi defterinde tutulur. Başlangıç kaydı `Yusuf Akçakaya` olarak eklenir; kişi adı veya e-posta adresi defterde doğrulanmadan taslak oluşturulmaz. Kayıt bulunmazsa adres tahmin edilmez; aynı ada birden fazla kişi eşleşirse kullanıcıdan numaralı seçim istenir.
+- Kullanıcının açıkça istediği hatırlatmalar kişi defterinde doğrulanmış kurumsal adrese, yerel SQLite kuyruğundan vadesinde gönderilir. GAS yalnızca gerçek e-posta teslimi başına çağrılır; periyodik GAS scheduler trigger'ı kullanılmaz.
+- GAS manifestine `gmail.send` kapsamı eklendiğinden, değişikliği `clasp push` ve mevcut deployment'ı güncelleyerek yayınlayın; Google'ın istediği yeni OAuth iznini proje sahibi hesabıyla onaylayın.
+- Drive ana dizininde yalnızca `KASA_LBY_SHAHAT` ve `PROCUREMENT_DATA` Sheet dosyalarının içeriği okunabilir.
+- Diğer dizinlerdeki dosyalar yalnızca dosya adıyla listelenebilir.
+- Dış alıcıya mail gönderilemez.
+- Yeni yazma ve dinamik özellikler operatör onayı ile ilerler.
+- Komuta Merkezi `/api/gemini/models` uç noktası veya MCP'deki `list_gemini_models` araçlarıyla API anahtarına uygun Gemini modellerini listeler.
+
+## Gemini model yönlendirme ve kotalar
+
+- Kısa selamlaşma ve basit işler küçük Flash-Lite modellerinden başlar; standart sorgular `GEMINI_MODEL` ile tercih edilen modelden, çok adımlı analizler Gemini 4 Hydrogen / 3.8 Flash / 3.6 Flash sırasından yararlanır.
+- Model yalnızca API anahtarının model listesinde görünüyorsa ve yapılandırılmış RPM, TPM, RPD limitleri pozitifse seçilir. Mevcut limit profili, operatörün sağladığı kota tablosuna göre tanımlanmıştır; `0/0/0` olan modeller otomatik çağrılmaz.
+- `workspace\gemini_model_usage.sqlite3` ajan isteklerini kalıcı izler. TPM için istek öncesi muhafazakâr token tahmini, yanıt geldikten sonra API'nin gerçek token sayısı kullanılır; RPD koruması kayan 24 saat penceresidir.
+- Kota kullanım panelindeki sayaçlar yalnızca bu ajan örneğinin yerel çağrılarını sayar; AI Studio'daki diğer uygulama/istemci kullanımları bu sayaçlarda görünmez. Gerçek Gemini kota yanıtı modeli geçici olarak durdurur ve sıradaki uygun modele geçer.
+- Canlı ortamda 1-3 modelle sınırlamak için `.env` içine `GEMINI_ENABLED_MODELS=gemini-3.5-flash-lite,gemini-3.8-flash` gibi virgülle ayrılmış liste ekleyin. `GEMINI_MODEL` tercih edilen modeli belirler. Kota profili `GEMINI_MODEL_QUOTAS_JSON` ile model başına `rpm`, `tpm`, `rpd` alanları kullanılarak güncellenebilir.
+
+## Git iş akışı
+
+- Repo `main` dalında tutulur; `.env`, sanal ortam, kişi veritabanı, hatırlatma kuyruğu, kullanım sayaçları ve audit log Git dışında kalır.
+- `.githooks/post-commit`, commit'ten sonra upstream branch varsa `git push` çalıştırır. Uzak repo ve upstream tanımlanmadan önce commit yalnızca yerelde kalır.
+- Yeni GitHub remote'u bağladıktan sonra ilk push/upstream ayarı operatörle birlikte ayrıca yapılır. İlk push'tan sonra her commit otomatik push edilir; başarısız push commit'i geri almaz ve hatayı Git hook çıktısında gösterir.
+
+## Operatör Kurulum Kontrol Listesi
+
+1. **Google AI Studio API anahtarı**
+   - Google AI Studio'dan ücretsiz `GEMINI_API_KEY` oluşturun.
+   - `kurumsal-ajan-mvp/.env.example` dosyasını `.env` olarak kopyalayın.
+   - `.env` içine `GEMINI_API_KEY`, `GAS_WEBAPP_URL` ve `GAS_SECRET_KEY` değerlerini girin.
+2. **Kurumsal ajan hesabı ve clasp**
+   - Tarayıcıda `ajan@firmaniz.com` hesabıyla oturum açın.
+   - Terminalde `npm install -g @google/clasp` komutunu çalıştırın.
+   - `clasp login` ve ardından `clasp create --type standalone --title "Kurumsal Ajan MVP" --rootDir ./src` komutunu `kurumsal-ajan-mvp/gas_project` altında çalıştırın.
+   - Oluşan `.clasp.json` dosyasında `rootDir` değerinin `./src` olduğundan emin olun.
+   - `clasp push` komutuyla GAS dosyalarını yükleyin.
+3. **Google Apps Script ayarları**
+   - Apps Script projesinde Project Settings > Script Properties bölümüne `GAS_SECRET_KEY` anahtarı ve güçlü bir gizli değer ekleyin.
+   - Yerel `.env` içindeki `GAS_SECRET_KEY` ile Apps Script Script Properties içindeki `GAS_SECRET_KEY` aynı olmalıdır. Gizli değeri kaynak koda veya sohbete koymayın.
+   - Hatırlatmalar GAS Scheduler Sheet/trigger'ı kullanmaz; yerel SQLite kuyruğuna yazılır. Eski `AGENT_SCHEDULER` sekmesi tarihçe için korunur.
+   - Apps Script projesinde eski `runMasterScheduler` trigger'ı devre dışı bırakılmıştır; GAS yalnızca gerçek e-posta teslimi çağrılarında kullanılır.
+   - Deploy > New deployment > Web app; Execute as: Me, Who has access: Anyone, including anonymous olarak yayınlayın. Manifest'teki `webapp.access` değeri `ANYONE_ANONYMOUS` olmalıdır; her istekte `GAS_SECRET_KEY` ayrıca doğrulanır.
+   - Üretilen Web App URL'ini `.env` içindeki `GAS_WEBAPP_URL` değerine yazın.
+4. **FastAPI sunucusu ve güvenlik duvarı**
+   - `kurumsal-ajan-mvp` dizininde sanal ortamı oluşturup etkinleştirin.
+   - `pip install -r requirements.txt` çalıştırın.
+   - `cd server` ve `uvicorn main:app --host 0.0.0.0 --port 8000` komutuyla başlatın.
+   - Windows Güvenlik Duvarı'nda TCP 8000 portuna yalnızca ofis/lokal ağ izni verin.
+   - Sunucu adresini `http://<bilgisayar-ip>:8000` olarak açın.
