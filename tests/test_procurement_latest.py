@@ -95,16 +95,25 @@ class ProcurementLatestAgentTests(unittest.TestCase):
                     "agent_engine.gas.call",
                     new_callable=AsyncMock,
                     return_value={
-                        "latestDate": "2026-12-11",
-                        "isFutureDate": True,
-                        "records": [
-                            {
-                                "requestNo": "ST-M0098",
-                                "item": "BRİKET - ADET",
-                                "amountExcludingVat": 4500,
-                                "currency": "LYD",
-                            }
-                        ],
+                        "asOfDate": "2026-11-27",
+                        "latestByDateType": {
+                            "request": {
+                                "latest": {
+                                    "date": "2026-12-11",
+                                    "isFutureDate": True,
+                                    "records": [
+                                        {
+                                            "requestNo": "ST-M0098",
+                                            "item": "BRİKET - ADET",
+                                            "amountExcludingVat": 4500,
+                                            "currency": "LYD",
+                                        }
+                                    ],
+                                }
+                            },
+                            "delivery": {"latest": None, "latestNotFuture": None},
+                            "invoice": {"latest": None, "latestNotFuture": None},
+                        },
                     },
                 ) as gas_call,
             ):

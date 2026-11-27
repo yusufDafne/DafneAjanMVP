@@ -102,7 +102,6 @@ function procurementGetLatest() {
   const headers = values[0].map(normalizeProcurementHeader);
   const expectedHeaders = {
     requestNo: 'TALEP NO',
-    date: 'TALEP TARİHİ',
     item: 'ENVANTER',
     unit: 'BİRİM',
     description: 'AÇIKLAMA',
@@ -112,7 +111,9 @@ function procurementGetLatest() {
     unitPrice: 'BİRİM FİYAT',
     currency: 'PARA BİRİMİ',
     amountExcludingVat: 'TUTAR (KDV HARİÇ)',
-    amountIncludingVat: 'TUTAR (KDV DAHİL)'
+    amountIncludingVat: 'TUTAR (KDV DAHİL)',
+    receivedQuantity: 'TESLİM ALINAN MİKTAR',
+    remainingQuantity: 'KALAN MİKTAR'
   };
   const columns = {};
   const missingHeaders = [];
@@ -124,52 +125,140 @@ function procurementGetLatest() {
     throw new Error('Data_Proc başlıkları eksik: ' + missingHeaders.join(', '));
   }
 
+  const dateTypes = [
+    { key: 'request', header: 'TALEP TARİHİ', recordField: 'requestDate' },
+    { key: 'delivery', header: 'İRSALİYE TARİHİ', recordField: 'deliveryNoteDate' },
+    { key: 'invoice', header: 'FATURA TARİHİ', recordField: 'invoiceDate' }
+  ];
+  dateTypes.forEach(function(dateType) {
+    dateType.column = headers.indexOf(normalizeProcurementHeader(dateType.header));
+  });
+  if (dateTypes.every(function(dateType) { return dateType.column === -1; })) {
+    throw new Error('Data_Proc içinde desteklenen tarih kolonu bulunamadı');
+  }
+
   const timeZone = Session.getScriptTimeZone();
   const today = Utilities.formatDate(new Date(), timeZone, 'yyyy-MM-dd');
-  let latestDate = '';
-  let latestRows = [];
-  for (let index = 1; index < values.length; index++) {
-    const row = values[index];
-    const requestNo = row[columns.requestNo];
-    const date = procurementDateToIso(row[columns.date], timeZone);
-    if (!requestNo || !date) continue;
-
-    if (date > latestDate) {
-      latestDate = date;
-      latestRows = [{ row: row, sheetRow: index + 1 }];
-    } else if (date === latestDate) {
-      latestRows.push({ row: row, sheetRow: index + 1 });
-    }
-  }
-  if (!latestRows.length) {
-    throw new Error('Data_Proc içinde geçerli tarihli satın alma kaydı bulunamadı');
-  }
+  const latestByDateType = {};
+  dateTypes.forEach(function(dateType) {
+    latestByDateType[dateType.key] = latestProcurementDateGroup(
+      values,
+      columns,
+      dateType,
+      dateTypes,
+      today,
+      timeZone
+    );
+  });
 
   return {
     sourceSheet: 'Data_Proc',
-    orderingField: 'TALEP TARİHİ',
     asOfDate: today,
-    latestDate: latestDate,
-    isFutureDate: latestDate > today,
-    records: latestRows.map(function(entry) {
-      const row = entry.row;
-      return {
-        sheetRow: entry.sheetRow,
-        requestNo: row[columns.requestNo],
-        date: latestDate,
-        item: row[columns.item],
-        unit: row[columns.unit],
-        description: row[columns.description],
-        quantity: row[columns.quantity],
-        status: row[columns.status],
-        supplier: row[columns.supplier],
-        unitPrice: row[columns.unitPrice],
-        currency: row[columns.currency],
-        amountExcludingVat: row[columns.amountExcludingVat],
-        amountIncludingVat: row[columns.amountIncludingVat]
-      };
-    })
+    latestByDateType: latestByDateType
   };
+}
+
+function latestProcurementDateGroup(values, columns, dateType, dateTypes, today, timeZone) {
+  if (dateType.column === -1) {
+    return {
+      column: dateType.header,
+      available: false,
+      latest: null,
+      latestNotFuture: null,
+      futureDateRecordCount: 0,
+      invalidDateCount: 0
+    };
+  }
+
+  let latestDate = '';
+  let latestRows = [];
+  let latestNotFutureDate = '';
+  let latestNotFutureRows = [];
+  let futureDateRecordCount = 0;
+  let invalidDateCount = 0;
+  for (let index = 1; index < values.length; index++) {
+    const row = values[index];
+    const requestNo = row[columns.requestNo];
+    if (requestNo === null || String(requestNo).trim() === '') continue;
+
+    const rawDate = row[dateType.column];
+    if (
+      rawDate === null ||
+      typeof rawDate === 'undefined' ||
+      (typeof rawDate === 'string' && rawDate.trim() === '')
+    ) {
+      continue;
+    }
+    const date = procurementDateToIso(rawDate, timeZone);
+    if (!date) {
+      invalidDateCount++;
+      continue;
+    }
+    const entry = {
+      date: date,
+      record: buildProcurementRecord(row, index + 1, columns, dateTypes, timeZone)
+    };
+    if (date > today) futureDateRecordCount++;
+
+    if (date > latestDate) {
+      latestDate = date;
+      latestRows = [entry];
+    } else if (date === latestDate) {
+      latestRows.push(entry);
+    }
+
+    if (date <= today && date > latestNotFutureDate) {
+      latestNotFutureDate = date;
+      latestNotFutureRows = [entry];
+    } else if (date === latestNotFutureDate) {
+      latestNotFutureRows.push(entry);
+    }
+  }
+
+  return {
+    column: dateType.header,
+    available: true,
+    latest: latestDate
+      ? {
+          date: latestDate,
+          isFutureDate: latestDate > today,
+          records: latestRows.map(function(entry) { return entry.record; })
+        }
+      : null,
+    latestNotFuture: latestNotFutureDate
+      ? {
+          date: latestNotFutureDate,
+          records: latestNotFutureRows.map(function(entry) { return entry.record; })
+        }
+      : null,
+    futureDateRecordCount: futureDateRecordCount,
+    invalidDateCount: invalidDateCount
+  };
+}
+
+function buildProcurementRecord(row, sheetRow, columns, dateTypes, timeZone) {
+  const result = {
+    sheetRow: sheetRow,
+    requestNo: row[columns.requestNo],
+    item: row[columns.item],
+    unit: row[columns.unit],
+    description: row[columns.description],
+    quantity: row[columns.quantity],
+    status: row[columns.status],
+    supplier: row[columns.supplier],
+    unitPrice: row[columns.unitPrice],
+    currency: row[columns.currency],
+    amountExcludingVat: row[columns.amountExcludingVat],
+    amountIncludingVat: row[columns.amountIncludingVat],
+    receivedQuantity: row[columns.receivedQuantity],
+    remainingQuantity: row[columns.remainingQuantity]
+  };
+  dateTypes.forEach(function(dateType) {
+    result[dateType.recordField] = dateType.column === -1
+      ? null
+      : procurementDateToIso(row[dateType.column], timeZone) || null;
+  });
+  return result;
 }
 
 function getAllowedRootSpreadsheetByName(name) {
@@ -204,7 +293,9 @@ function procurementDateToIso(value, timeZone) {
   }
 
   if (typeof value === 'number' && isFinite(value)) {
+    if (value < 1 || value > 2958465) return '';
     const date = new Date(Date.UTC(1899, 11, 30) + Math.floor(value) * 86400000);
+    if (isNaN(date.getTime())) return '';
     return Utilities.formatDate(date, 'UTC', 'yyyy-MM-dd');
   }
 

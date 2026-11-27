@@ -70,9 +70,13 @@ const headers = [
   "PARA BİRİMİ",
   "TUTAR (KDV HARİÇ)",
   "TUTAR (KDV DAHİL)",
+  "İRSALİYE TARİHİ",
+  "FATURA TARİHİ",
+  "TESLİM ALINAN MİKTAR",
+  "KALAN MİKTAR",
 ];
 
-function record(requestNo, date, item, amount) {
+function record(requestNo, date, item, amount, eventDates = {}) {
   return [
     requestNo,
     date,
@@ -86,6 +90,10 @@ function record(requestNo, date, item, amount) {
     "LYD",
     amount,
     amount,
+    eventDates.deliveryDate || "",
+    eventDates.invoiceDate || "",
+    eventDates.receivedQuantity || 0,
+    eventDates.remainingQuantity || 0,
   ];
 }
 
@@ -98,12 +106,14 @@ test("latest procurement is selected by date, not the last sheet row", () => {
   ]);
 
   const result = tools.procurementGetLatest();
+  const group = result.latestByDateType.request;
 
-  assert.equal(result.latestDate, "2099-12-11");
-  assert.equal(result.isFutureDate, true);
-  assert.equal(result.records.length, 1);
-  assert.equal(result.records[0].requestNo, "ST-NEW");
-  assert.equal(result.records[0].amountExcludingVat, 4500);
+  assert.equal(group.latest.date, "2099-12-11");
+  assert.equal(group.latest.isFutureDate, true);
+  assert.equal(group.latest.records.length, 1);
+  assert.equal(group.latest.records[0].requestNo, "ST-NEW");
+  assert.equal(group.latest.records[0].amountExcludingVat, 4500);
+  assert.equal(group.latestNotFuture.records[0].requestNo, "ST-OLD");
 });
 
 test("authenticated GAS gateway dispatches procurement latest action", () => {
@@ -139,7 +149,10 @@ test("authenticated GAS gateway dispatches procurement latest action", () => {
 
   const payload = JSON.parse(response.text);
   assert.equal(payload.status, "ok", JSON.stringify(payload));
-  assert.equal(payload.data.records[0].requestNo, "ST-NEW");
+  assert.equal(
+    payload.data.latestByDateType.request.latest.records[0].requestNo,
+    "ST-NEW",
+  );
 });
 
 test("latest result includes all records on the newest date and skips invalid dates", () => {
@@ -148,16 +161,64 @@ test("latest result includes all records on the newest date and skips invalid da
     record("ST-1", new Date("2020-05-13T00:00:00Z"), "First", 20),
     record("ST-2", new Date("2020-05-13T00:00:00Z"), "Second", 30),
     record("ST-BAD", "not a date", "Invalid", 40),
+    record("ST-EMPTY", "  ", "Blank", 10),
   ]);
 
   const result = tools.procurementGetLatest();
 
-  assert.equal(result.records.length, 2);
+  assert.equal(result.latestByDateType.request.latest.records.length, 2);
   assert.deepEqual(
-    Array.from(result.records, (item) => item.requestNo),
+    Array.from(
+      result.latestByDateType.request.latest.records,
+      (item) => item.requestNo,
+    ),
     ["ST-1", "ST-2"],
   );
-  assert.equal(result.isFutureDate, false);
+  assert.equal(result.latestByDateType.request.latest.isFutureDate, false);
+  assert.equal(result.latestByDateType.request.invalidDateCount, 1);
+});
+
+test("request, delivery, and invoice dates are resolved independently", () => {
+  const tools = loadTools([
+    headers,
+    record("ST-DELIVERED", new Date("2026-05-01T00:00:00Z"), "Delivered", 20, {
+      deliveryDate: new Date("2026-06-02T00:00:00Z"),
+      invoiceDate: new Date("2026-06-03T00:00:00Z"),
+      receivedQuantity: 1,
+    }),
+    record("ST-REQUESTED", new Date("2026-06-10T00:00:00Z"), "Requested", 30, {
+      invoiceDate: new Date("2026-06-04T00:00:00Z"),
+    }),
+  ]);
+
+  const result = tools.procurementGetLatest().latestByDateType;
+
+  assert.equal(result.request.latest.records[0].requestNo, "ST-REQUESTED");
+  assert.equal(result.delivery.latest.records[0].requestNo, "ST-DELIVERED");
+  assert.equal(result.delivery.latest.records[0].receivedQuantity, 1);
+  assert.equal(result.invoice.latest.records[0].requestNo, "ST-REQUESTED");
+});
+
+test("future and malformed date values are reported without replacing date meanings", () => {
+  const tools = loadTools([
+    headers,
+    record("ST-PAST", new Date("2026-05-01T00:00:00Z"), "Past", 20, {
+      deliveryDate: new Date("2026-06-02T00:00:00Z"),
+      invoiceDate: new Date("2026-06-03T00:00:00Z"),
+      receivedQuantity: 1,
+    }),
+    record("ST-FUTURE", new Date("2999-12-11T00:00:00Z"), "Future", 30, {
+      deliveryDate: new Date("2999-12-12T00:00:00Z"),
+      invoiceDate: 6707777,
+    }),
+  ]);
+
+  const result = tools.procurementGetLatest().latestByDateType;
+
+  assert.equal(result.delivery.latest.isFutureDate, true);
+  assert.equal(result.delivery.latestNotFuture.date, "2026-06-02");
+  assert.equal(result.delivery.futureDateRecordCount, 1);
+  assert.equal(result.invoice.invalidDateCount, 1);
 });
 
 test("localized and spreadsheet serial dates are normalized", () => {

@@ -138,13 +138,30 @@ class AgentEngine:
             "bir netleştirme sorusu sor; bilgi uydurma."
         )
         parts.append(
+            "# Tablo ve Veri Yorumlama\n"
+            "Herhangi bir tabloyu analiz etmeden önce kolon başlıklarını incele ve "
+            "sorudaki iş kavramlarını ilgili kolonlarla eşleştir; yalnızca satır "
+            "sırasından veya rapor görünümünden anlam çıkarma. Benzer görünen tarihleri "
+            "birbirinin yerine kullanma: talep tarihi talebin açıldığı zamanı, fatura "
+            "tarihi faturalamayı, irsaliye/teslim tarihi ise çoğunlukla malın teslimini "
+            "gösterir. Teslim yorumunu durum ve teslim alınan miktar gibi kolonlarla "
+            "doğrula. 'En son talep', 'son fatura' ve 'son teslim alınan ürün' farklı "
+            "sorulardır; yanıtında kullandığın tarih kolonunu belirt. Tarihler "
+            "çelişiyor, gelecekte görünüyor veya anlamsız bir değere sahipse bunu "
+            "veri tutarsızlığı olarak açıkla; sessizce başka bir tarih kolonuna "
+            "geçme. Tutar kolonlarında KDV dahil/hariç anlamını da başlıktan doğrula."
+        )
+        parts.append(
             "# Satın Alma Son Kayıtları\n"
-            "'En son ne aldık', 'son alım' veya en son alımın tutarı sorulduğunda "
-            "PROC_REPORT özetini ya da tablo satır sırasını tahmin ederek kullanma; "
-            "procurement_get_latest aracını çağır. Bu araç Data_Proc sekmesindeki "
-            "TALEP TARİHİ alanına göre en yeni tarihli kaydı belirler. "
-            "isFutureDate true ise kaynağın tarihi bugünden ileri olduğunu açıkça "
-            "belirt; bunu geçmişte gerçekleşmiş alım gibi sunma."
+            "'En son ne aldık' veya en son alımın tutarı sorulduğunda PROC_REPORT "
+            "özetini ya da tablo satır sırasını kullanma; procurement_get_latest "
+            "aracını çağır. `latestByDateType` içindeki talep, irsaliye/teslim ve "
+            "fatura gruplarından kullanıcının sorduğu olayı seç. Gerçekten teslim "
+            "alınan ürün için irsaliye/teslim tarihini ve teslim durum/miktarını "
+            "önceliklendir; talep tarihini satın alma tarihi diye sunma. "
+            "İlgili grubun `latest.isFutureDate` değeri doğruysa gelecekteki kaydı "
+            "gerçekleşmiş alım gibi anlatma; varsa `latestNotFuture` kaydını ayrıca "
+            "bugüne kadarki son kayıt olarak tanımla ve tarih tutarsızlığını belirt."
         )
         return "\n\n".join(parts)
 
@@ -512,9 +529,9 @@ class AgentEngine:
                         types.FunctionDeclaration(
                             name="procurement_get_latest",
                             description=(
-                                "Son satın alma kaydını kesin olarak bul. PROC_REPORT veya "
-                                "satır sırasını kullanma; Data_Proc sekmesindeki TALEP TARİHİ "
-                                "alanının en yüksek değerini seçer. Son alım sorularında kullan."
+                                "Data_Proc başlıklarına göre en yeni talep, irsaliye/teslim ve "
+                                "fatura kayıtlarını ayrı ayrı getirir. Son alım sorularında "
+                                "PROC_REPORT veya satır sırası yerine bu aracı kullan."
                             ),
                             parameters={
                                 "type": "object",
