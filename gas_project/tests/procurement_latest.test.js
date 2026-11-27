@@ -228,6 +228,62 @@ test("localized and spreadsheet serial dates are normalized", () => {
   assert.equal(tools.procurementDateToIso(46367, "UTC"), "2026-12-11");
 });
 
+test("quality summary returns date counters without procurement records", () => {
+  const tools = loadTools([
+    headers,
+    record("ST-FUTURE", new Date("2099-12-11T00:00:00Z"), "Future", 30),
+    record("ST-BAD", "not a date", "Invalid", 40),
+  ]);
+
+  const summary = tools.procurementQualitySummary();
+
+  assert.equal(summary.sourceSheet, "Data_Proc");
+  assert.equal(summary.latestByDateType.request.futureDateRecordCount, 1);
+  assert.equal(summary.latestByDateType.request.invalidDateCount, 1);
+  assert.equal("latest" in summary.latestByDateType.request, false);
+  assert.equal("latestNotFuture" in summary.latestByDateType.request, false);
+});
+
+test("authenticated GAS gateway dispatches procurement quality summary", () => {
+  const tools = loadTools([
+    headers,
+    record("ST-PAST", new Date("2020-05-13T00:00:00Z"), "Past", 20),
+  ]);
+  tools.PropertiesService = {
+    getScriptProperties: () => ({ getProperty: () => "expected-secret" }),
+  };
+  tools.initSystemSheets = () => ({ initialized: true });
+  tools.disableMasterSchedulerTrigger = () => ({ disabled: true });
+  tools.ContentService = {
+    MimeType: { JSON: "application/json" },
+    createTextOutput: (text) => ({
+      text,
+      setMimeType() {
+        return this;
+      },
+    }),
+  };
+  vm.runInNewContext(gatewaySource, tools);
+
+  const response = tools.doPost({
+    postData: {
+      contents: JSON.stringify({
+        secret: "expected-secret",
+        action: "procurement_quality_summary",
+        params: {},
+      }),
+    },
+  });
+
+  const payload = JSON.parse(response.text);
+  assert.equal(payload.status, "ok", JSON.stringify(payload));
+  assert.equal(
+    payload.data.latestByDateType.request.futureDateRecordCount,
+    0,
+  );
+  assert.equal("latest" in payload.data.latestByDateType.request, false);
+});
+
 test("latest procurement cannot read a sheet outside the allowed Drive root", () => {
   const outsideFile = {
     getId: () => "outside-sheet-id",

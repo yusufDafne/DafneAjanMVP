@@ -8,6 +8,7 @@ Kritik olaylarda kişi defterindeki Yusuf Akçakaya'ya otomatik e-posta bildirim
 - Gemini kota/API/araç kapasitesi sınırına ulaşırsa.
 - GAS veya Gemini servisine erişim başarısız olursa.
 - E-posta işlemi kişi defteri veya alıcı güvenlik politikası nedeniyle engellenirse.
+- İzinli `PROCUREMENT_DATA` tablosunda ileri tarihli veya geçersiz tarih kolonları saptanırsa; bildirim satır içeriği veya ham tablo verisi içermez.
 
 Bildirim yalnızca olay kategorisi, kaynak, UTC zaman damgası ve kısa sabit özet içerir. Kullanıcı mesajı, e-posta gövdesi, tam hata logu, kimlik bilgisi veya gizli veri eklenmez. Aynı kategori ve kaynak için 30 dakika içinde en fazla bir bildirim gönderilir.
 

@@ -236,6 +236,25 @@ function latestProcurementDateGroup(values, columns, dateType, dateTypes, today,
   };
 }
 
+function procurementQualitySummary() {
+  const latest = procurementGetLatest();
+  const latestByDateType = {};
+  Object.keys(latest.latestByDateType).forEach(function(key) {
+    const group = latest.latestByDateType[key];
+    latestByDateType[key] = {
+      column: group.column,
+      available: group.available,
+      futureDateRecordCount: group.futureDateRecordCount,
+      invalidDateCount: group.invalidDateCount
+    };
+  });
+  return {
+    sourceSheet: latest.sourceSheet,
+    asOfDate: latest.asOfDate,
+    latestByDateType: latestByDateType
+  };
+}
+
 function buildProcurementRecord(row, sheetRow, columns, dateTypes, timeZone) {
   const result = {
     sheetRow: sheetRow,

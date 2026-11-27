@@ -15,6 +15,7 @@ function doPost(e) {
       sheet_get_metadata: sheetGetMetadata,
       sheet_read_range: sheetReadRange,
       procurement_get_latest: procurementGetLatest,
+      procurement_quality_summary: procurementQualitySummary,
       sheet_export_csv: sheetExportCsv,
       gmail_search_threads: gmailSearchThreads,
       gmail_send_email: gmailSendEmail,

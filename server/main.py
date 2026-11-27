@@ -13,6 +13,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from agent_engine import AgentEngine
+from autonomous_jobs import NightlyImprovementWorker, ProactiveDataQualityMonitor
 from contact_store import initialize_contact_store
 from mcp_bridge import gas, list_gemini_models_impl
 from clasp_manager import deploy_with_approval
@@ -29,20 +30,44 @@ set_reminder_scheduler(reminder_scheduler)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    worker = asyncio.create_task(
+    reminder_task = asyncio.create_task(
         reminder_scheduler.run(),
         name="local-reminder-scheduler",
+    )
+    nightly_task = asyncio.create_task(
+        nightly_improvement_worker.run(),
+        name="nightly-improvement-review",
+    )
+    monitor_task = asyncio.create_task(
+        data_quality_monitor.run(),
+        name="proactive-data-quality-monitor",
     )
     try:
         yield
     finally:
+        await nightly_improvement_worker.stop()
+        await data_quality_monitor.stop()
         await reminder_scheduler.stop()
-        await worker
+        await asyncio.gather(
+            reminder_task,
+            nightly_task,
+            monitor_task,
+            return_exceptions=True,
+        )
 
 
 app = FastAPI(title="Kurumsal Ajan MVP", lifespan=lifespan)
 agent = AgentEngine()
 initialize_contact_store()
+development_ideas = agent.development_ideas
+nightly_improvement_worker = NightlyImprovementWorker(
+    development_ideas,
+    agent.review_development_ideas,
+)
+data_quality_monitor = ProactiveDataQualityMonitor(
+    gas,
+    agent.notify_upper_mind,
+)
 
 STATIC = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
@@ -76,6 +101,7 @@ async def chat(request: ChatRequest):
 async def status():
     ping = None
     upper_mind_notification = None
+    latest_review = development_ideas.latest_review()
     try:
         ping = await gas.call("ping")
     except Exception as error:
@@ -95,7 +121,34 @@ async def status():
             "workerRunning": reminder_scheduler.running,
             "pendingByStatus": reminder_store.status_counts(),
         },
+        "nightlyReview": {
+            "workerRunning": nightly_improvement_worker.running,
+            "openIdeaCount": development_ideas.open_count(),
+            "latest": (
+                {
+                    key: latest_review[key]
+                    for key in (
+                        "run_date",
+                        "status",
+                        "model_name",
+                        "idea_count",
+                        "completed_at",
+                    )
+                }
+                if latest_review
+                else None
+            ),
+        },
+        "dataQualityMonitor": data_quality_monitor.status(),
         "upperMindNotification": upper_mind_notification,
+    }
+
+
+@app.get("/api/development-ideas")
+async def development_idea_status():
+    return {
+        "openIdeas": development_ideas.open_ideas(limit=10),
+        "latestReview": development_ideas.latest_review(),
     }
 
 

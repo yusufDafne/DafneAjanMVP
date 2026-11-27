@@ -54,6 +54,26 @@ class CriticalNotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["sent"])
         gas_call.assert_not_awaited()
 
+    async def test_data_quality_alert_uses_fixed_safe_summary_and_registered_contact(self):
+        agent = AgentEngine()
+        agent.audit = Mock()
+        gas_call = AsyncMock(return_value={"sent": True})
+
+        with (
+            patch("agent_engine.resolve_recipient", return_value=YUSUF),
+            patch("agent_engine.gas.call", gas_call),
+        ):
+            result = await agent.notify_upper_mind(
+                "data_quality_review",
+                "PROCUREMENT_DATA",
+            )
+
+        self.assertTrue(result["sent"])
+        _, params = gas_call.await_args.args
+        self.assertEqual(params["to"], YUSUF["email"])
+        self.assertIn("ileri tarihli veya geçersiz tarih", params["body"])
+        self.assertNotIn("ST-", params["body"])
+
     def test_error_categories_cover_limits_outages_and_repeats(self):
         agent = AgentEngine()
         self.assertEqual(

@@ -1,6 +1,6 @@
 # Kurumsal Hibrit AI Ajan MVP
 
-Bu proje FastAPI, Gemini API, MCP ve Google Apps Script üzerinden Google Workspace erişimi sağlar. Kullanıcı e-postaları yalnızca `@dafneconstruction.com` alıcılarına, operatör onayıyla gönderilir. Kritik sistem bildirimleri ise yalnızca kişi defterindeki Yusuf Akçakaya'ya otomatik gönderilebilir.
+Bu proje FastAPI, Gemini API, MCP ve Google Apps Script üzerinden Google Workspace erişimi sağlar. Kullanıcı e-postaları yalnızca `@dafneconstruction.com` alıcılarına, operatör onayıyla gönderilir. Kritik sistem ve izinli tablolardaki veri kalitesi bildirimleri yalnızca kişi defterindeki Yusuf Akçakaya'ya otomatik gönderilebilir.
 
 ## 1) Python ortamı
 
@@ -122,3 +122,10 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
    - `cd server` ve `uvicorn main:app --host 0.0.0.0 --port 8000` komutuyla başlatın.
    - Windows Güvenlik Duvarı'nda TCP 8000 portuna yalnızca ofis/lokal ağ izni verin.
    - Sunucu adresini `http://<bilgisayar-ip>:8000` olarak açın.
+
+## Arka plan iyileştirme ve izleme
+
+- Gece 02:30'da açık geliştirme fikirleri mevcut kota-duyarlı model yönlendiricisiyle incelenir ve kısa rapor `workspace\development_ideas.sqlite3` içinde tutulur. Kuyruk boşsa Gemini çağrısı yapılmadan oturum atlanır. Worker kod değiştirmez, komut çalıştırmaz, commit/push veya dağıtım yapmaz.
+- Açık fikirler ve son değerlendirme raporu yerel Komuta Merkezi API'sinde `GET /api/development-ideas` üzerinden görülebilir; bu rapor otomatik dağıtım izni değildir.
+- Gündüz kontrolü yaklaşık 2-4 saatlik rastgele aralıklarla çalışır; mevcut sürüm yalnızca izinli `PROCUREMENT_DATA` için kolon adları ve tarih kalite sayaçlarını döndüren dar GAS action'ını okur. Kayıt/satır içeriği yerel izleme servisine aktarılmaz. Geçersiz/gelecek tarih bulguları `workspace\data_quality_monitor.sqlite3` içinde saklanır ve yinelenen bildirim engellenir.
+- Veri kalite bildirimi yalnızca kişi defterindeki Yusuf'a gider; bu genel Drive taraması ya da ilgili kullanıcıyı tahmin etme değildir. Gelen e-postaları otomatik izleme/yanıtlama, polling ile Gmail Pub/Sub tercihi netleşene kadar kapalıdır.

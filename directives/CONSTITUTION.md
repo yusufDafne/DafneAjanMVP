@@ -4,6 +4,7 @@
 - Faz 1, aşağıdaki onaylı kurum içi e-posta gönderimi dışında salt-okunur modda çalışır.
 - Mevcut Google Sheets, Drive dosyaları ve Gmail içeriği değiştirilemez. Kullanıcı e-postaları yalnızca izinli alana, taslağın operatör tarafından gözden geçirilip açıkça onaylanmasından sonra gönderilebilir. `ESCALATION_PROTOCOL.md` içinde sayılan kritik sistem uyarıları, yalnızca kişi defterindeki Yusuf Akçakaya'ya kısa ve hassas veri içermeyen içerikle otomatik gönderilebilir.
 - Kullanıcının açıkça istediği zamanlanmış hatırlatma, kişi defterindeki tekil olarak doğrulanmış `@dafneconstruction.com` alıcısına belirtilen zamanda otomatik gönderilebilir. Başka e-postalar mevcut taslak ve operatör onayı akışını kullanır.
+- Gündüz veri kalitesi izleyicisi yalnızca izinli tabloları salt okunur inceler. Doğrulanabilir tarih anomalileri için otomatik bildirim yalnızca kişi defterindeki Yusuf Akçakaya'ya gönderilebilir; ilgili kullanıcı/alıcı eşlemesi yoksa başka kişiye alıcı tahmin edilmez.
 - Google Drive erişim kapsamı kesin olarak aşağıdaki ana dizin tablolarıyla sınırlıdır:
   - `KASA_LBY_SHAHAT`: Libya Shahat projesine ait kasa hareketleri.
   - `PROCUREMENT_DATA`: Libya Shahat projesine ait satın alma verileri.
