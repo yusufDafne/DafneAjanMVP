@@ -58,6 +58,7 @@
 
 12. **Ajan kimliği ve kişi profili — tamamlandı**
     - Değiştirilebilir ajan adı `workspace/agent_profile.json` ile ayarlanır; varsayılan ad Nora'dır. E-posta şablonu Outlook uyumlu tablo/inline CSS, SVG kaynak ve PNG/CID avatar kullanır.
+    - Normal kullanıcı arayüzünde 200×200 sabit kutu içinde Nora paletli piksel maskot bulunur; masaüstü ve mobil boyutları ayrı, yatay yürüyüş ve el sallama animasyonları azaltılmış hareket tercihini gözetir.
     - Kişi defterine düşük etkili uzmanlık/sorumluluk/ilgi/karakteristik alanları eklendi. Yusuf'un ERP, backend ve yazılım uzmanlığı ile Dafne Mühendislik sistem geliştirme sorumluluğu başlangıç profiline yazıldı. Gerçek oturum kullanıcısı doğrulanmadığı için bu profil herkese uygulanmaz.
 
 ## Açık Fazlar
