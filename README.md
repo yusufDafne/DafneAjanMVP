@@ -77,6 +77,7 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 - Kullanıcının açıkça istediği hatırlatmalar kişi defterinde doğrulanmış kurumsal adrese, yerel SQLite kuyruğundan vadesinde gönderilir. GAS yalnızca gerçek e-posta teslimi başına çağrılır; periyodik GAS scheduler trigger'ı kullanılmaz.
 - GAS manifestine `gmail.send` kapsamı eklendiğinden, değişikliği `clasp push` ve mevcut deployment'ı güncelleyerek yayınlayın; Google'ın istediği yeni OAuth iznini proje sahibi hesabıyla onaylayın.
 - Drive ana dizininde yalnızca `KASA_LBY_SHAHAT` ve `PROCUREMENT_DATA` Sheet dosyalarının içeriği okunabilir.
+- “En son alım” soruları, `PROCUREMENT_DATA` içindeki `Data_Proc` kaynak sekmesinin `TALEP TARİHİ` alanına göre deterministik biçimde bulunur; rapor sekmesinin görünüm/satır sırası kullanılmaz. Kaynaktaki en yeni tarih bugünden ilerideyse yanıt bunu açıkça belirtir.
 - Diğer dizinlerdeki dosyalar yalnızca dosya adıyla listelenebilir.
 - Dış alıcıya mail gönderilemez.
 - Yeni yazma ve dinamik özellikler operatör onayı ile ilerler.

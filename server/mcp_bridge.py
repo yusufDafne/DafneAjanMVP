@@ -96,6 +96,11 @@ if FastMCP:
         )
 
     @mcp.tool()
+    async def procurement_get_latest() -> dict:
+        """Get the latest dated procurement records from the Data_Proc source tab."""
+        return await gas.call("procurement_get_latest")
+
+    @mcp.tool()
     async def sheet_analyze_large_csv(spreadsheetId: str, sheetName: str) -> dict:
         import pandas as pd
         import io

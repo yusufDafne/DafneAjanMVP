@@ -137,6 +137,15 @@ class AgentEngine:
             "düzenleyip taslak oluştur. Gerekli bilgi bağlamda gerçekten yoksa kısa "
             "bir netleştirme sorusu sor; bilgi uydurma."
         )
+        parts.append(
+            "# Satın Alma Son Kayıtları\n"
+            "'En son ne aldık', 'son alım' veya en son alımın tutarı sorulduğunda "
+            "PROC_REPORT özetini ya da tablo satır sırasını tahmin ederek kullanma; "
+            "procurement_get_latest aracını çağır. Bu araç Data_Proc sekmesindeki "
+            "TALEP TARİHİ alanına göre en yeni tarihli kaydı belirler. "
+            "isFutureDate true ise kaynağın tarihi bugünden ileri olduğunu açıkça "
+            "belirt; bunu geçmişte gerçekleşmiş alım gibi sunma."
+        )
         return "\n\n".join(parts)
 
     def audit(self, kind: str, data):
@@ -501,6 +510,18 @@ class AgentEngine:
                             },
                         ),
                         types.FunctionDeclaration(
+                            name="procurement_get_latest",
+                            description=(
+                                "Son satın alma kaydını kesin olarak bul. PROC_REPORT veya "
+                                "satır sırasını kullanma; Data_Proc sekmesindeki TALEP TARİHİ "
+                                "alanının en yüksek değerini seçer. Son alım sorularında kullan."
+                            ),
+                            parameters={
+                                "type": "object",
+                                "properties": {},
+                            },
+                        ),
+                        types.FunctionDeclaration(
                             name="gmail_search_threads",
                             description="Gmail yazismalarinda salt-okunur arama",
                             parameters={
@@ -629,6 +650,10 @@ class AgentEngine:
                         elif name == "sheet_read_range":
                             current_service = "GAS"
                             result = await gas.call("sheet_read_range", args)
+                            current_service = "Gemini"
+                        elif name == "procurement_get_latest":
+                            current_service = "GAS"
+                            result = await gas.call("procurement_get_latest")
                             current_service = "Gemini"
                         elif name == "gmail_search_threads":
                             current_service = "GAS"

@@ -1,0 +1,120 @@
+import asyncio
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+
+from agent_engine import AgentEngine
+from conversation_store import ConversationStore
+
+
+class FakeGenaiTypes:
+    @staticmethod
+    def Content(**kwargs):
+        return SimpleNamespace(**kwargs)
+
+    @staticmethod
+    def Part(**kwargs):
+        return SimpleNamespace(**kwargs)
+
+    @staticmethod
+    def FunctionResponse(**kwargs):
+        return SimpleNamespace(**kwargs)
+
+    @staticmethod
+    def FunctionDeclaration(**kwargs):
+        return SimpleNamespace(**kwargs)
+
+    @staticmethod
+    def Tool(**kwargs):
+        return SimpleNamespace(**kwargs)
+
+    @staticmethod
+    def GenerateContentConfig(**kwargs):
+        return SimpleNamespace(**kwargs)
+
+
+class ProcurementLatestAgentTests(unittest.TestCase):
+    def test_latest_purchase_question_calls_deterministic_source_tool(self):
+        function_call = SimpleNamespace(
+            name="procurement_get_latest",
+            args={},
+        )
+        tool_response = SimpleNamespace(
+            candidates=[
+                SimpleNamespace(
+                    content=SimpleNamespace(
+                        parts=[SimpleNamespace(function_call=function_call)]
+                    )
+                )
+            ]
+        )
+        text_response = SimpleNamespace(
+            candidates=[
+                SimpleNamespace(
+                    content=SimpleNamespace(
+                        parts=[
+                            SimpleNamespace(
+                                text="Son kayıt ST-M0098, tutar 4.500 LYD.",
+                                function_call=None,
+                            )
+                        ]
+                    )
+                )
+            ]
+        )
+        google_package = ModuleType("google")
+        google_package.__path__ = []
+        genai_module = ModuleType("google.genai")
+        genai_module.Client = Mock(return_value=object())
+        genai_module.types = FakeGenaiTypes
+        google_package.genai = genai_module
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            agent = AgentEngine()
+            agent.api_key = "test-key"
+            agent.audit = Mock()
+            agent.conversation_store = ConversationStore(
+                Path(temp_dir) / "conversation.sqlite3"
+            )
+            agent._available_model_names = AsyncMock(return_value=set())
+            agent._generate_content = Mock(
+                side_effect=[tool_response, text_response]
+            )
+
+            with (
+                patch.dict(
+                    sys.modules,
+                    {"google": google_package, "google.genai": genai_module},
+                ),
+                patch(
+                    "agent_engine.gas.call",
+                    new_callable=AsyncMock,
+                    return_value={
+                        "latestDate": "2026-12-11",
+                        "isFutureDate": True,
+                        "records": [
+                            {
+                                "requestNo": "ST-M0098",
+                                "item": "BRİKET - ADET",
+                                "amountExcludingVat": 4500,
+                                "currency": "LYD",
+                            }
+                        ],
+                    },
+                ) as gas_call,
+            ):
+                result = asyncio.run(
+                    agent.chat("En son alım ne, kaç para?", "browser-session")
+                )
+
+        gas_call.assert_awaited_once_with("procurement_get_latest")
+        self.assertIn("ST-M0098", result["answer"])
+
+
+if __name__ == "__main__":
+    unittest.main()

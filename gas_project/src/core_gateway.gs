@@ -14,6 +14,7 @@ function doPost(e) {
       drive_search_files: driveSearchFiles,
       sheet_get_metadata: sheetGetMetadata,
       sheet_read_range: sheetReadRange,
+      procurement_get_latest: procurementGetLatest,
       sheet_export_csv: sheetExportCsv,
       gmail_search_threads: gmailSearchThreads,
       gmail_send_email: gmailSendEmail,

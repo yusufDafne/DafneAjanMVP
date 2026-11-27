@@ -31,4 +31,5 @@
 - Drive ana dizinindeki onaylı iki Sheet dışında hiçbir dosyanın içeriği okunmaz.
 - Diğer dizinlerdeki dosyalar için sonuç yalnızca dosya adıyla sınırlandırılır.
 - ID veya isimle Sheet okuma çağrıları, önce dosyanın ana dizinde ve izin verilen adlardan biri olduğunu doğrular.
+- "En son alım" ve en yeni satın alma tutarı sorularında `procurement_get_latest` aracını kullan. Araç, izinli `PROCUREMENT_DATA` dosyasındaki `Data_Proc` sekmesini `TALEP TARİHİ` alanına göre sıralar; `PROC_REPORT` görünümündeki satır sırasını veya son dolu satırı kaynak kabul etme. `isFutureDate` doğruysa ileri tarihli kaydı geçmişte olmuş gibi anlatma, kaynak tarihinin bugünden ileride olduğunu açıkça belirt.
 
