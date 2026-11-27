@@ -24,6 +24,14 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 
 Tarayıcı: `http://localhost:8000`
 
+Sohbet oturumu, tarayıcının sakladığı `session_id` ile ayrılır. Ajan, yalnızca
+"bunu gönder", "önceki yanıt" veya "kaç para?" gibi önceki mesaja atıf yapan
+takip isteklerinde son iki konuşma turunu en fazla 5.000 karakterle Gemini'ye
+aktarır; bağımsız isteklerde geçmiş gönderilmez. Yerel geçmiş
+`workspace\conversation_context.sqlite3` içinde tutulur, 30 günden eski kayıtlar
+temizlenir ve son 10 tur dışındaki kayıtlar oturum başına silinir. Bu dosya Git'e
+eklenmez.
+
 Hatırlatmalar ajan makinesindeki `workspace\reminders.sqlite3` dosyasına transaction ile kaydedilir. Tek worker vade zamanına kadar bekler; polling ya da GAS trigger'ı çalıştırmaz. Hatırlatma e-postası vadesinde GAS üzerinden gönderilir. Bilgisayar/sunucu kapalıysa kayıt kalır ve sunucu açılınca gecikmiş görev gönderilmeye çalışılır.
 
 Gönderim sırasındaki bağlantı kesintisinde e-postanın ulaşıp ulaşmadığı bilinmeyebilir. Yinelenen gönderimi önlemek için bu görev `NEEDS_REVIEW` durumuna alınır ve otomatik tekrar edilmez. GAS'ın açıkça kota/geçici hata döndürdüğü durumlarda en fazla üç gecikmeli tekrar yapılır. `GET /api/status` yerel scheduler durum sayılarını gösterir.

@@ -7,10 +7,12 @@ import sqlite3
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import httpx
 from dotenv import load_dotenv
 from contact_store import resolve_recipient
+from conversation_store import ConversationStore
 from email_policy import validate_email_content, validate_internal_email
 from mcp_bridge import gas
 from mcp_bridge import list_gemini_models_impl
@@ -29,6 +31,25 @@ load_dotenv(ROOT / ".env")
 LOGGER = logging.getLogger(__name__)
 
 
+def build_gemini_contents(
+    types: Any,
+    prior_context: list[dict[str, str]],
+    message: str,
+) -> list[Any]:
+    contents = [
+        types.Content(
+            role=item["role"],
+            parts=[types.Part(text=item["content"])],
+        )
+        for item in prior_context
+    ]
+    contents.append(types.Content(
+        role="user",
+        parts=[types.Part(text=message)],
+    ))
+    return contents
+
+
 class AgentEngine:
     def __init__(self):
         self.model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
@@ -37,6 +58,7 @@ class AgentEngine:
         self._remote_model_names: set[str] | None = None
         self._remote_models_expires_at = 0.0
         self.api_key = os.getenv("GEMINI_API_KEY", "")
+        self.conversation_store = ConversationStore()
         self.last_trace = []
         self.pending_emails = {}
         self.pending_contact_choices = {}
@@ -105,6 +127,16 @@ class AgentEngine:
         memory = ROOT / "workspace" / "MEMORY_LOG.md"
         if memory.exists():
             parts.append("# Bellek\n" + memory.read_text(encoding="utf-8"))
+        parts.append(
+            "# Oturum Bağlamı\n"
+            "Kısa takip istekleri önceki konuşmadaki belirli bir yanıtı veya veriyi "
+            "kastedebilir. İstek 'bunu/şunu gönder, ilet, özetle, kaç para?' gibi "
+            "atıf içeriyorsa önceki ilgili kullanıcı isteği ve asistan yanıtını kullan. "
+            "Bağlamda istenen içerik varsa kullanıcıdan tekrar isteme ve kendi önceki "
+            "yanıtını e-posta içeriği diye göndermek yerine, ilgili asıl bilgileri "
+            "düzenleyip taslak oluştur. Gerekli bilgi bağlamda gerçekten yoksa kısa "
+            "bir netleştirme sorusu sor; bilgi uydurma."
+        )
         return "\n\n".join(parts)
 
     def audit(self, kind: str, data):
@@ -266,6 +298,7 @@ class AgentEngine:
         answer: str,
         session_id: str,
         pending_emails: list[dict],
+        user_message: str | None = None,
     ) -> dict:
         self.last_trace.append({"step": "answer", "detail": answer})
         pending_choice = self.pending_contact_choices.get(session_id)
@@ -275,6 +308,19 @@ class AgentEngine:
             else answer
         )
         self.audit("chat_response", {"answer": audit_answer})
+        if user_message is not None:
+            context_answer = answer
+            if pending_emails:
+                context_answer += "\n\nTaslak e-posta:"
+                for draft in pending_emails:
+                    context_answer += (
+                        f"\nKonu: {draft['subject']}\nGövde:\n{draft['body']}"
+                    )
+            self.conversation_store.add_turn(
+                session_id,
+                user_message,
+                context_answer,
+            )
 
         choices = None
         if pending_choice:
@@ -303,6 +349,7 @@ class AgentEngine:
         self.last_trace = [{"step": "received", "message": message}]
         self.audit("chat_request", {"message": message})
         pending_emails = []
+        prior_context = self.conversation_store.recent_context(session_id, message)
 
         pending_choice = self.pending_contact_choices.get(session_id)
         if pending_choice:
@@ -312,6 +359,7 @@ class AgentEngine:
                     "Kişi seçiminin süresi doldu; lütfen isteği yeniden belirtin.",
                     session_id,
                     pending_emails,
+                    message,
                 )
             reply = message.strip()
             if reply.isdigit() and len(reply) <= 3:
@@ -322,6 +370,7 @@ class AgentEngine:
                         f"Lütfen listeden 1 ile {len(options)} arasında bir numara seçin.",
                         session_id,
                         pending_emails,
+                        message,
                     )
                 selected = options[choice_number - 1]
                 self.pending_contact_choices.pop(session_id, None)
@@ -344,6 +393,7 @@ class AgentEngine:
                             f"Hatırlatma kurulamadı: {error}",
                             session_id,
                             pending_emails,
+                            message,
                         )
                     if scheduled.get("status") != "scheduled":
                         await self.notify_upper_mind(
@@ -355,6 +405,7 @@ class AgentEngine:
                             "hatırlatma kurulmadı.",
                             session_id,
                             pending_emails,
+                            message,
                         )
                     self.last_trace.append({
                         "step": "reminder_scheduled",
@@ -374,6 +425,7 @@ class AgentEngine:
                         f"{scheduled['runAtIso']} zamanına kuruldu.",
                         session_id,
                         pending_emails,
+                        message,
                     )
                 preview = self.create_pending_email(
                     selected["email"],
@@ -390,6 +442,7 @@ class AgentEngine:
                     f"{selected['displayName']} seçildi. Taslak gönderim onayınızı bekliyor.",
                     session_id,
                     pending_emails,
+                    message,
                 )
             if reply.casefold() in {"iptal", "vazgeç", "vazgec", "cancel"}:
                 self.pending_contact_choices.pop(session_id, None)
@@ -397,6 +450,7 @@ class AgentEngine:
                     "Kişi seçimi ve e-posta isteği iptal edildi.",
                     session_id,
                     pending_emails,
+                    message,
                 )
             self.pending_contact_choices.pop(session_id, None)
 
@@ -518,10 +572,7 @@ class AgentEngine:
                         ),
                     ])
                 ]
-                contents = [types.Content(
-                    role="user",
-                    parts=[types.Part(text=message)],
-                )]
+                contents = build_gemini_contents(types, prior_context, message)
                 complexity = classify_request(message)
                 available_models = await self._available_model_names()
                 config = types.GenerateContentConfig(
@@ -760,5 +811,5 @@ class AgentEngine:
                 if category:
                     await self.notify_upper_mind(category, current_service)
 
-        return self.response(answer, session_id, pending_emails)
+        return self.response(answer, session_id, pending_emails, message)
 
