@@ -63,6 +63,25 @@ class AdminRegistryStoreTests(unittest.TestCase):
 
         self.assertEqual(sheet["displayName"], detected_name.strip())
 
+    def test_sheets_can_be_listed_newest_first_with_a_small_limit(self):
+        with patch(
+            "nora.modules.administration.admin_registry.time.time",
+            side_effect=range(100, 106),
+        ):
+            for index in range(6):
+                self.store.register_sheet(
+                    f"sheet-identifier-{index:012d}",
+                    f"Sheet {index}",
+                    "Test",
+                )
+
+        recent = self.store.list_sheets(limit=5, newest_first=True)
+
+        self.assertEqual(
+            [sheet["displayName"] for sheet in recent],
+            ["Sheet 5", "Sheet 4", "Sheet 3", "Sheet 2", "Sheet 1"],
+        )
+
     def test_invalid_sheet_id_and_empty_plan_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "Spreadsheet ID"):
             self.store.register_sheet("short", "Test", "Amaç")

@@ -61,27 +61,27 @@ class ClientUsageStore:
                     (str(address), incoming, outgoing, timestamp),
                 )
 
-    def summary(self, limit: int = 10) -> dict[str, list[dict]]:
-        bounded_limit = max(1, min(int(limit), 50))
+    def summary(self, limit: int | None = 10) -> dict[str, list[dict]]:
+        bounded_limit = None if limit is None else max(1, min(int(limit), 50))
+        limit_clause = "" if bounded_limit is None else " LIMIT ?"
+        query_parameters = () if bounded_limit is None else (bounded_limit,)
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             connection.row_factory = sqlite3.Row
             recent = connection.execute(
-                """
+                f"""
                 SELECT client_ip, request_count, input_chars, output_chars, last_seen
                 FROM client_usage
-                ORDER BY last_seen DESC
-                LIMIT ?
+                ORDER BY last_seen DESC{limit_clause}
                 """,
-                (bounded_limit,),
+                query_parameters,
             ).fetchall()
             frequent = connection.execute(
-                """
+                f"""
                 SELECT client_ip, request_count, input_chars, output_chars, last_seen
                 FROM client_usage
-                ORDER BY request_count DESC, last_seen DESC
-                LIMIT ?
+                ORDER BY request_count DESC, last_seen DESC{limit_clause}
                 """,
-                (bounded_limit,),
+                query_parameters,
             ).fetchall()
         return {
             "recent": [self._format(row) for row in recent],

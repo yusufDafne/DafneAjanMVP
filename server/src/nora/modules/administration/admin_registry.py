@@ -188,15 +188,25 @@ class AdminRegistryStore:
                 ).fetchone()
         return self._sheet_from_row(row)
 
-    def list_sheets(self, limit: int = 50) -> list[dict]:
+    def list_sheets(
+        self,
+        limit: int = 50,
+        *,
+        newest_first: bool = False,
+    ) -> list[dict]:
         bounded_limit = max(1, min(int(limit), 100))
+        ordering = (
+            "created_at DESC, spreadsheet_id"
+            if newest_first
+            else "display_name COLLATE NOCASE, spreadsheet_id"
+        )
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
-                """
+                f"""
                 SELECT spreadsheet_id, display_name, description, created_at, updated_at
                 FROM spreadsheet_sources
-                ORDER BY display_name COLLATE NOCASE, spreadsheet_id
+                ORDER BY {ordering}
                 LIMIT ?
                 """,
                 (bounded_limit,),

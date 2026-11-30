@@ -21,6 +21,7 @@ from nora.api.schemas.requests import (
     DirectiveUpdateRequest,
 )
 from nora.api.services import AppServices
+from nora.modules.administration.admin_access import ADMIN_IP
 from nora.modules.contacts.contact_store import (
     list_internal_contacts,
     register_internal_contacts,
@@ -40,6 +41,12 @@ async def status(services: AppServices = Depends(get_services)):
     ping = None
     upper_mind_notification = None
     latest_review = services.agent.development_ideas.latest_review()
+    client_usage = services.client_usage_store.summary(limit=None)
+    admin_ip = str(ADMIN_IP)
+    for ranking in ("recent", "mostActive"):
+        client_usage[ranking] = [
+            item for item in client_usage[ranking] if item["ip"] != admin_ip
+        ]
     try:
         ping = await gas.call("ping")
     except Exception as error:
@@ -93,7 +100,7 @@ async def status(services: AppServices = Depends(get_services)):
             "geminiByIpLast24Hours": (
                 services.agent.model_router.usage_by_client_ip()
             ),
-            "chatByIp": services.client_usage_store.summary(),
+            "chatByIp": client_usage,
         },
         "upperMindNotification": upper_mind_notification,
     }
@@ -183,7 +190,12 @@ async def add_admin_idea(
 
 @router.get("/admin/sheets", dependencies=[Depends(require_admin)])
 async def list_admin_sheets(services: AppServices = Depends(get_services)):
-    return {"sheets": services.agent.admin_registry.list_sheets()}
+    return {
+        "sheets": services.agent.admin_registry.list_sheets(
+            limit=5,
+            newest_first=True,
+        )
+    }
 
 
 @router.post("/admin/sheets", dependencies=[Depends(require_admin)])

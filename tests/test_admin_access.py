@@ -162,13 +162,29 @@ class AdminAccessTests(unittest.TestCase):
         self.assertIn("id=\"scanMailNow\"", page.text)
         self.assertIn('id="adminPlanForm"', page.text)
         self.assertIn('id="adminSheetForm"', page.text)
-        with patch.object(admin_routes.gas, "call", new=AsyncMock(return_value={"ok": True})):
+        client_usage = {
+            "recent": [{"ip": "192.168.1.54"}, {"ip": "192.168.1.55"}],
+            "mostActive": [{"ip": "192.168.1.54"}, {"ip": "192.168.1.55"}],
+            "retention": "IP usage only",
+        }
+        with (
+            patch.object(admin_routes.gas, "call", new=AsyncMock(return_value={"ok": True})),
+            patch.object(
+                self.services.client_usage_store,
+                "summary",
+                return_value=client_usage,
+            ),
+        ):
             response = client.get("/api/v1/status")
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["gas"]["ok"])
         self.assertIn("usage", response.json())
         self.assertIn("geminiLast24Hours", response.json()["usage"])
         self.assertIn("chatByIp", response.json()["usage"])
+        self.assertEqual(
+            [item["ip"] for item in response.json()["usage"]["chatByIp"]["recent"]],
+            ["192.168.1.55"],
+        )
 
     def test_admin_can_request_manual_mail_scan(self):
         client = self.client_for("192.168.1.54")
@@ -188,6 +204,30 @@ class AdminAccessTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), result)
         scan.assert_awaited_once()
+
+    def test_admin_sheet_directory_returns_only_the_five_most_recent_entries(self):
+        client = self.client_for("192.168.1.54")
+        with tempfile.TemporaryDirectory() as temporary:
+            registry = AdminRegistryStore(Path(temporary) / "registry.sqlite3")
+            with patch(
+                "nora.modules.administration.admin_registry.time.time",
+                side_effect=range(100, 106),
+            ):
+                for index in range(6):
+                    registry.register_sheet(
+                        f"sheet-identifier-{index:012d}",
+                        f"Sheet {index}",
+                        "Test",
+                    )
+
+            with patch.object(self.services.agent, "admin_registry", registry):
+                response = client.get("/api/v1/admin/sheets")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [sheet["displayName"] for sheet in response.json()["sheets"]],
+            ["Sheet 5", "Sheet 4", "Sheet 3", "Sheet 2", "Sheet 1"],
+        )
 
     def test_non_admin_chat_response_does_not_include_internal_trace(self):
         client = self.client_for("192.168.1.55")

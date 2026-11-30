@@ -196,6 +196,14 @@
     .management-entry { padding:9px; border:1px solid var(--line); border-radius:8px; overflow-wrap:anywhere; }
     .management-entry p { margin:5px 0; color:var(--muted); }
     .management-entry button { margin-top:5px; }
+    .list-disclosure { display:block; }
+    .list-disclosure > summary { width:100%; justify-content:space-between; }
+    .list-disclosure > summary span { color:var(--muted); font-weight:400; }
+    .compact-entry { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+    .compact-entry-main { display:grid; gap:3px; min-width:0; }
+    .compact-entry-main strong, .compact-entry-main small { overflow-wrap:anywhere; }
+    .compact-entry-main small { color:var(--muted); font-size:11px; }
+    .compact-entry .compact-remove { flex:0 0 auto; margin:0; padding:6px 9px; font-size:11px; }
     .management-state { min-height:1.5em; color:var(--secondary); }
     .welcome { color:var(--muted); }
     .agent-progress {
@@ -446,8 +454,12 @@
         <div id="tokenUsage">Kullanım ölçümleri yükleniyor...</div>
       </div>
       <div class="card">
-        <h3>IP Kullanımı</h3>
-        <div id="clientUsage">IP kullanım ölçümleri yükleniyor...</div>
+        <h3>Kullanıcı erişimleri</h3>
+        <details class="management-disclosure list-disclosure" id="clientUsageDisclosure">
+          <summary>Tüm ziyaretçi kayıtları (IP) <span id="clientUserCount"></span></summary>
+          <p class="usage-note">Liste kişi adı/e-posta içermez; her kayıt istemci IP'sini temsil eder.</p>
+          <div id="clientUsage">IP kullanım ölçümleri yükleniyor...</div>
+        </details>
       </div>
       <div class="card">
         <h3>Gelen posta kontrolü</h3>
@@ -471,7 +483,10 @@
       </div>
       <div class="card">
         <h3>Gece Geliştirme Planları</h3>
-        <div id="agenticPlans">Plan yükleniyor...</div>
+        <details class="management-disclosure list-disclosure">
+          <summary>Plan listesini göster <span id="agenticPlanCount"></span></summary>
+          <div id="agenticPlans" class="management-list">Plan yükleniyor...</div>
+        </details>
       </div>
       <div class="card">
         <h3>Nora'yı Besle</h3>
@@ -487,7 +502,10 @@
             <div id="adminPlanState" class="management-state" role="status"></div>
           </form>
         </details>
-        <div id="adminPlans" class="management-list">Atamalar yükleniyor...</div>
+        <details class="management-disclosure list-disclosure">
+          <summary>Atanan planları göster <span id="adminPlanCount"></span></summary>
+          <div id="adminPlans" class="management-list">Atamalar yükleniyor...</div>
+        </details>
 
         <details class="management-disclosure">
           <summary>Geliştirme fikri ekle</summary>
@@ -510,7 +528,10 @@
             <div id="adminSheetState" class="management-state" role="status"></div>
           </form>
         </details>
-        <div id="adminSheets" class="management-list">Kaynaklar yükleniyor...</div>
+        <details class="management-disclosure list-disclosure">
+          <summary>Son eklenen 5 Sheet <span id="adminSheetCount"></span></summary>
+          <div id="adminSheets" class="management-list">Kaynaklar yükleniyor...</div>
+        </details>
 
         <details class="management-disclosure">
           <summary>Kurum içi kişileri ekle</summary>
@@ -521,7 +542,10 @@
             <div id="adminContactState" class="management-state" role="status"></div>
           </form>
         </details>
-        <div id="adminContacts" class="management-list">Kişiler yükleniyor...</div>
+        <details class="management-disclosure list-disclosure">
+          <summary>Kurum içi kişiler <span id="adminContactCount"></span></summary>
+          <div id="adminContacts" class="management-list">Kişiler yükleniyor...</div>
+        </details>
       </div>
       <div class="card">
         <h3>Üst Akıl İnceleme Raporları</h3>
@@ -735,6 +759,9 @@
       const target = document.querySelector('#clientUsage');
       target.replaceChildren();
       const clients = usage?.chatByIp || {};
+      const clientCount = clients.recent?.length || 0;
+      document.querySelector('#clientUserCount').textContent =
+        `(${clientCount} kayıt)`;
       const present = entries => entries.map(item => [
         item.ip,
         Number(item.requestCount).toLocaleString(),
@@ -986,6 +1013,8 @@
         const response = await fetch('/api/v1/agentic-plans');
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || 'Planlar alınamadı.');
+        document.querySelector('#agenticPlanCount').textContent =
+          `(${data.length})`;
         target.textContent = data.length
           ? data.map(item => `${item.name}\n${item.content}`).join('\n\n---\n\n')
           : 'İncelenecek agentic plan yok.';
@@ -1135,6 +1164,8 @@
       try {
         const data = await adminRequest('/api/v1/admin/plans');
         target.replaceChildren();
+        document.querySelector('#adminPlanCount').textContent =
+          `(${data.plans.length})`;
         if (!data.plans?.length) {
           target.textContent = 'Atanmış plan yok.';
           return;
@@ -1203,20 +1234,28 @@
       try {
         const data = await adminRequest('/api/v1/admin/sheets');
         target.replaceChildren();
+        document.querySelector('#adminSheetCount').textContent =
+          `(${data.sheets.length})`;
         if (!data.sheets?.length) {
           target.textContent = 'Kayıtlı Sheet kaynağı yok.';
           return;
         }
         for (const sheet of data.sheets) {
           const entry = document.createElement('article');
-          entry.className = 'management-entry';
+          entry.className = 'management-entry compact-entry';
+          const details = document.createElement('div');
+          details.className = 'compact-entry-main';
           const title = document.createElement('strong');
           title.textContent = sheet.displayName;
-          const description = document.createElement('p');
-          description.textContent =
-            `${sheet.description}\nID: ${sheet.spreadsheetId} · Erişim: yönetici`;
+          const id = document.createElement('small');
+          id.textContent = `SSID: ${sheet.spreadsheetId.slice(0, 15)}…`;
+          const added = document.createElement('small');
+          added.textContent =
+            `Dizine eklendi: ${new Date(Number(sheet.createdAt) * 1000).toLocaleDateString('tr-TR')}`;
+          details.append(title, id, added);
           const remove = document.createElement('button');
           remove.type = 'button';
+          remove.className = 'compact-remove';
           remove.textContent = 'Kaydı kaldır';
           remove.addEventListener('click', async () => {
             const state = document.querySelector('#adminSheetState');
@@ -1231,7 +1270,7 @@
               state.textContent = `Sheet kaldırılamadı: ${error.message}`;
             }
           });
-          entry.append(title, description, remove);
+          entry.append(details, remove);
           target.appendChild(entry);
         }
       } catch (error) {
@@ -1244,14 +1283,23 @@
       try {
         const data = await adminRequest('/api/v1/admin/contacts');
         target.replaceChildren();
+        document.querySelector('#adminContactCount').textContent =
+          `(${data.contacts.length})`;
         if (!data.contacts?.length) {
           target.textContent = 'Kayıtlı kişi yok.';
           return;
         }
         for (const contact of data.contacts) {
-          const entry = document.createElement('div');
-          entry.className = 'management-entry';
-          entry.textContent = `${contact.displayName} · ${contact.email}`;
+          const entry = document.createElement('article');
+          entry.className = 'management-entry compact-entry';
+          const details = document.createElement('div');
+          details.className = 'compact-entry-main';
+          const name = document.createElement('strong');
+          name.textContent = contact.displayName;
+          const email = document.createElement('small');
+          email.textContent = contact.email;
+          details.append(name, email);
+          entry.appendChild(details);
           target.appendChild(entry);
         }
       } catch (error) {

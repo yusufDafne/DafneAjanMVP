@@ -28,6 +28,19 @@ class ClientUsageStoreTests(unittest.TestCase):
             self.assertEqual(summary["mostActive"][0]["ip"], "192.168.1.54")
             self.assertIn("no message text", summary["retention"])
 
+    def test_unbounded_summary_lists_every_recorded_ip(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = ClientUsageStore(Path(temporary) / "usage.sqlite3")
+            for last_octet in range(1, 13):
+                store.record(f"198.51.100.{last_octet}", 1, 1)
+
+            limited = store.summary()
+            complete = store.summary(limit=None)
+
+            self.assertEqual(len(limited["recent"]), 10)
+            self.assertEqual(len(complete["recent"]), 12)
+            self.assertEqual(len(complete["mostActive"]), 12)
+
 
 if __name__ == "__main__":
     unittest.main()
