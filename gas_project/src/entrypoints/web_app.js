@@ -43,7 +43,10 @@ function doPost(e) {
       'gmail.messages.get': gmailGetMessages,
       'gmail.email.send': gmailSendEmail,
       'scheduler.system_sheets.initialize': initSystemSheets,
-      'scheduler.master.disable': disableMasterSchedulerTrigger
+      'scheduler.master.disable': disableMasterSchedulerTrigger,
+      'scheduler.sheet_alert.create': createSheetRowAlert,
+      'scheduler.sheet_alert.list': listSheetRowAlerts,
+      'scheduler.sheet_alert.cancel': cancelSheetRowAlert
     };
 
     const handler = handlers[String(body.action || '')];

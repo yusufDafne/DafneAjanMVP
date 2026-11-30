@@ -21,10 +21,6 @@ def create_app(services: AppServices | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        reminder_task = asyncio.create_task(
-            app_services.reminder_scheduler.run(),
-            name="local-reminder-scheduler",
-        )
         nightly_task = asyncio.create_task(
             app_services.nightly_improvement_worker.run(),
             name="nightly-improvement-review",
@@ -43,9 +39,7 @@ def create_app(services: AppServices | None = None) -> FastAPI:
             await app_services.nightly_improvement_worker.stop()
             await app_services.data_quality_monitor.stop()
             await app_services.morning_mail_worker.stop()
-            await app_services.reminder_scheduler.stop()
             await asyncio.gather(
-                reminder_task,
                 nightly_task,
                 monitor_task,
                 morning_mail_task,

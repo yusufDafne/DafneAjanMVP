@@ -63,7 +63,7 @@ async def status(services: AppServices = Depends(get_services)):
         "enabledModels": services.agent.model_router.enabled_models,
         "reminders": {
             "scheduler": "local",
-            "workerRunning": services.reminder_scheduler.running,
+            "workerRunning": services.reminder_store.is_worker_running(),
             "pendingByStatus": services.reminder_store.status_counts(),
         },
         "nightlyReview": {

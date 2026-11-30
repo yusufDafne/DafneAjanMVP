@@ -65,9 +65,37 @@ class ReminderSchedulerTests(unittest.TestCase):
                 delivered.set()
                 return {"sent": True}
 
-            scheduler = LocalReminderScheduler(sender, self.store)
+            scheduler = LocalReminderScheduler(sender, self.store, poll_seconds=0.02)
             worker = asyncio.create_task(scheduler.run())
             try:
+                await asyncio.wait_for(delivered.wait(), timeout=2)
+                self.assertTrue(self.store.is_worker_running())
+            finally:
+                await scheduler.stop()
+                await asyncio.wait_for(worker, timeout=2)
+
+            self.assertEqual(self.store.status_counts(), {"SENT": 1})
+            self.assertFalse(self.store.is_worker_running())
+
+        asyncio.run(verify())
+
+    def test_worker_discovers_reminder_enqueued_by_another_process(self):
+        async def verify():
+            delivered = asyncio.Event()
+
+            async def sender(task):
+                delivered.set()
+                return {"sent": True}
+
+            scheduler = LocalReminderScheduler(
+                sender,
+                self.store,
+                poll_seconds=0.02,
+            )
+            worker = asyncio.create_task(scheduler.run())
+            try:
+                await asyncio.sleep(0.05)
+                self.enqueue(run_at=time.time() - 1)
                 await asyncio.wait_for(delivered.wait(), timeout=2)
             finally:
                 await scheduler.stop()
@@ -76,6 +104,10 @@ class ReminderSchedulerTests(unittest.TestCase):
             self.assertEqual(self.store.status_counts(), {"SENT": 1})
 
         asyncio.run(verify())
+
+    def test_worker_rejects_nonpositive_poll_interval(self):
+        with self.assertRaisesRegex(ValueError, "greater than zero"):
+            LocalReminderScheduler(lambda _: None, self.store, poll_seconds=0)
 
 
 if __name__ == "__main__":

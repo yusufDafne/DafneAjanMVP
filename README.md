@@ -17,6 +17,58 @@ Copy-Item .env.example .env
 
 ## 2) Yerel sunucu ve arka plan işleri
 
+Normal kullanım komutları proje kök dizininden çalıştırılır. Görevler henüz
+kurulmadıysa aşağıdaki komutu bir kez çalıştırın:
+
+```powershell
+.\server\install_startup_task.ps1
+```
+
+`start_agent.ps1` ve `stop_agent.ps1` Windows Görev Zamanlayıcısı görevlerini
+yönetir. İkisini birlikte başlatmak için:
+
+```powershell
+.\server\start_agent.ps1
+```
+
+İkisini birlikte durdurmak için:
+
+```powershell
+.\server\stop_agent.ps1
+```
+
+Yalnızca API'yi başlatmak veya durdurmak için:
+
+```powershell
+.\server\start_agent.ps1 -Component api
+```
+
+```powershell
+.\server\stop_agent.ps1 -Component api
+```
+
+Yalnızca worker'ı başlatmak veya durdurmak için:
+
+```powershell
+.\server\start_agent.ps1 -Component worker
+```
+
+```powershell
+.\server\stop_agent.ps1 -Component worker
+```
+
+Betikler görevlerin durumunu kontrol edip başlatma/durdurma sonucunu doğrular.
+Görevleri **Task Scheduler > Task Scheduler Library** altında
+`KurumsalAjanFastAPI` ve `KurumsalAjanWorker` adlarıyla izleyebilirsiniz.
+Komutları elle çalışan bir `uvicorn` veya `nora.worker` konsol süreciyle
+karıştırmayın; elle başlatılan süreçleri durdurmak için o konsolda `Ctrl+C`
+kullanın. Worker'ı durdurmak kuyruk işlerini silmez; işleme yeniden başlayana
+kadar bekler.
+
+Elle başlatma/arıza ayıklama gerektiğinde aşağıdaki komut yalnızca FastAPI
+sunucusunu çalıştırır; `nora.worker`'ı başlatmaz ve konsol penceresini açık
+tutmanız gerekir:
+
 ```powershell
 .\venv\Scripts\python.exe -m uvicorn nora.api.app:app --app-dir .\server\src --host 0.0.0.0 --port 7000
 ```
@@ -69,18 +121,21 @@ dökülmez. Gelecekte kullanıcı adı kimliği eklendiğinde aynı IP hafızas�
 edebilir.
 
 Uygulama durumu ve kalıcı iş kuyruğu `workspace\nora.sqlite3` içinde tutulur.
-Hatırlatmalar vade zamanına kadar yerel scheduler'da bekler; polling ya da GAS
-trigger'ı çalıştırmaz. Yönetici geliştirme incelemesi işleri `/api/v1` altındaki
-iş kuyruğu API'sinden kaydedilir ve ayrı worker sürecinde yürütülür:
+Hatırlatmalar vade zamanına kadar Python reminder worker'ında bekler; GAS trigger'ı
+veya periyodik GAS polling'i kullanılmaz. Yönetici geliştirme incelemesi işleri
+`/api/v1` altındaki iş kuyruğu API'sinden kaydedilir ve aynı ayrı worker sürecinde
+yürütülür. Normal kullanımda `start_agent.ps1` worker'ı da başlatır; aşağıdaki
+komut yalnızca ön planda ayrı test/arıza ayıklama içindir:
 
 ```powershell
 .\venv\Scripts\python.exe -m nora.worker
 ```
 
 Worker yeniden başlatıldığında kuyruktaki işler saklı kalır; lease'i zaman aşımına
-uğrayan işler tekrar denenir. Hatırlatma e-postası vadesinde GAS üzerinden
-gönderilir. Bilgisayar/sunucu kapalıysa kayıt kalır ve sunucu açılınca gecikmiş
-görev gönderilmeye çalışılır.
+uğrayan işler tekrar denenir. Hatırlatma kuyruğu API ve worker arasında SQLite
+üzerinden paylaşılır; worker yeni kayıtları kısa aralıkta görür. Hatırlatma
+e-postası vadesinde GAS üzerinden gönderilir. Bilgisayar/sunucu kapalıysa kayıt
+kalır ve sunucu açılınca gecikmiş görev gönderilmeye çalışılır.
 
 Yönetici geliştirme incelemesini `POST /api/v1/admin/work-items/development-review`
 ile kuyruğa ekleyebilir; durum, iptal ve onay uçları aynı `/api/v1/admin/work-items`
@@ -138,6 +193,8 @@ Kullanıcı açıkça istediğinde Nora, mevcut Drive dosyalarına dokunmadan, s
 
 Windows sunucusunda Node.js ve clasp kurulu, ilgili Google hesabı için `clasp login` tamamlanmış olmalıdır. PowerShell betiği sunucudan `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ...` ile çağrılır; makinenin genel execution policy ayarı değiştirilmez.
 
+Bu cihazdaki clasp oturumu yaklaşık her 24 saatte bir yenilenmelidir. Süre dolduğunda `clasp login` komutunu çalıştırıp tarayıcıda doğru Google hesabıyla tekrar oturum açın, ardından başarısız kalan clasp işlemini yeniden deneyin. Şimdilik kalıcı/otomatik bir kimlik doğrulama çözümü yok; bu sınırlama için ayrı bir çözüm planlanacaktır. Oturum geçerliyse `clasp push`/deploy çalışmaya devam eder.
+
 Sunucunun `/api/v1/clasp/deploy` uç noktasını açmak için `.env` içine güçlü ve benzersiz bir `CLASP_DEPLOY_TOKEN` ekleyin. Bu uç nokta token ve açık operatör onayı olmadan dağıtım yapmaz:
 
 ```powershell
@@ -167,7 +224,8 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 - Yönetici panelindeki **Nora'yı Besle** alanı kalıcı plan ataması, geliştirme fikri, Sheet kaydı ve toplu kurum içi kişi ekleme sağlar. Planlar yalnızca yönetici sohbetlerine bağlam olarak eklenir; kendiliğinden kod değiştirme veya dağıtım başlatmaz. Sheet kaydı için Spreadsheet ID ve açıklama yeterlidir; GAS Web App'i dağıtan Google hesabı yalnızca o ID'yi açıp erişimi, dosya adını ve sekme metadata'sını doğrular. Bu Google hesabına görüntüleme izni verilmiş olmalıdır. İçerik kayıt sırasında okunmaz. Kaydedilen dosyalar varsayılan olarak sadece admin sohbetinde ve talep üzerine kullanılabilir. Kayıtlar `workspace\nora.sqlite3` içinde tutulur.
 - Kayıtlı Sheet'lerin GAS tarafından açılabilmesi için `gas_project\src\modules\sheets\sheet_tools.js` değişikliğini mevcut `gas_project\deploy.ps1` betiğiyle yükleyip Web App deployment'ını güncelleyin. Uygulama yalnızca admin kayıt defterinde bulunan tam ID'yi tekil onay olarak GAS'a iletir; kayıt silinince Sheet artık ajan araçlarına açılmaz.
 - Yönetici erişim ağı/kimlik doğrulama ayrıntıları modele aktarılmaz ve sohbet API'sinden dönen yanıtlarda, izlerde ve e-posta taslaklarında filtrelenir.
-- Kullanıcının açıkça istediği hatırlatmalar kişi defterinde doğrulanmış kurumsal adrese, yerel SQLite kuyruğundan vadesinde gönderilir. GAS yalnızca gerçek e-posta teslimi başına çağrılır; periyodik GAS scheduler trigger'ı kullanılmaz.
+- Kullanıcının açıkça istediği hatırlatmalar kişi defterinde doğrulanmış kurumsal adrese, yerel SQLite kuyruğundan vadesinde gönderilir. GAS zamanlamayı değil teslimatı yapar; periyodik GAS scheduler trigger'ı kullanılmaz.
+- Kullanıcının açıkça istediği tek seferlik tablo satırı uyarıları, izinli Sheet'te tek paylaşılan GAS `onEdit` trigger'ı ile yapılabilir. Başlıkta tamamlanma kolonu doğrulanır; satır içeriği bildirime konmaz; bildirimden sonra abonelik ve kullanılmayan trigger temizlenir. Bu olaylar Python zamanlayıcısına veya Drive geneli taramaya dönüşmez; script/API kaynaklı değişiklikleri kapsamaz.
 - GAS manifestindeki `drive`, `documents` ve diğer yeni kapsamları `clasp push` ve mevcut deployment güncellemesiyle yayınlayın; Google'ın istediği OAuth izinlerini proje sahibi hesabıyla onaylayın. Dağıtım öncesi `clasp run authorizeNoraCapabilities` ile izinleri tek seferde onaylayıp oluşturma erişimini sınayın.
 - Normal kullanıcı araçları yalnızca Drive ana dizinindeki `KASA_LBY_SHAHAT` ve `PROCUREMENT_DATA` Sheet dosyalarının satır/hücre içeriğini okuyabilir. Admin, kendisine görüntüleme erişimi verilmiş başka bir Sheet'i tam ID ile ayrıca kaydedebilir; bu kaynaklar yalnızca admin sohbetinde talep üzerine açılır. Genel Drive/paylaşılan dosya araması ve envanteri yapılmaz. Ayrı salt-okunur izleyici yalnızca iki izinli kök Sheet'te metadata ve seyrek başlık satırı kontrol eder; ek admin kayıtlarını otomatik izlemez.
 - “En son alım” soruları, `PROCUREMENT_DATA` içindeki `Data_Proc` kaynak sekmesinin kolon başlıklarına göre değerlendirilir. Talep, irsaliye/teslim ve fatura tarihleri ayrı tutulur; rapor sekmesinin görünüm/satır sırası kullanılmaz. Malın teslim alınmasını soran isteklerde irsaliye/teslim tarihi, durum ve teslim miktarı birlikte yorumlanır; ileri tarihli kayıtlar açıkça işaretlenir.
@@ -203,11 +261,12 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
    - `clasp login` ve ardından `clasp create --type standalone --title "Kurumsal Ajan MVP" --rootDir ./src` komutunu `kurumsal-ajan-mvp/gas_project` altında çalıştırın.
    - Oluşan `.clasp.json` dosyasında `rootDir` değerinin `./src` olduğundan emin olun.
    - `clasp push` komutuyla GAS dosyalarını yükleyin.
+   - Bu cihazda clasp oturumunun yaklaşık 24 saatte bir sona erebileceğini ve gerektiğinde tarayıcıda yeniden `clasp login` yapılması gerektiğini hesaba katın.
 3. **Google Apps Script ayarları**
    - Apps Script projesinde Project Settings > Script Properties bölümüne `GAS_SECRET_KEY` anahtarı ve güçlü bir gizli değer ekleyin.
    - Yerel `.env` içindeki `GAS_SECRET_KEY` ile Apps Script Script Properties içindeki `GAS_SECRET_KEY` aynı olmalıdır. Gizli değeri kaynak koda veya sohbete koymayın.
-   - Hatırlatmalar GAS Scheduler Sheet/trigger'ı kullanmaz; yerel SQLite kuyruğuna yazılır. Eski `AGENT_SCHEDULER` sekmesi tarihçe için korunur.
-   - Apps Script projesinde eski `runMasterScheduler` trigger'ı devre dışı bırakılmıştır; GAS yalnızca gerçek e-posta teslimi çağrılarında kullanılır.
+   - Zamanlı hatırlatmalar Python SQLite kuyruğunda saklanır; eski `AGENT_SCHEDULER` zamanlayıcısı kullanılmaz.
+   - `runMasterScheduler` gibi eski periyodik trigger'lar kapalıdır. Yalnızca kullanıcı açıkça talep ettiği tek seferlik Sheet satır uyarıları için paylaşılan `onEdit` trigger'ı kurulur ve ilk bildirimden sonra temizlenir.
    - Deploy > New deployment > Web app; Execute as: Me, Who has access: Anyone, including anonymous olarak yayınlayın. Manifest'teki `webapp.access` değeri `ANYONE_ANONYMOUS` olmalıdır; her istekte `GAS_SECRET_KEY` ayrıca doğrulanır.
    - Üretilen Web App URL'ini `.env` içindeki `GAS_WEBAPP_URL` değerine yazın.
 4. **FastAPI sunucusu ve güvenlik duvarı**

@@ -31,6 +31,11 @@ from nora.modules.conversations.conversation_store import ConversationStore
 from nora.modules.mail.email_policy import validate_email_content, validate_internal_email
 from nora.modules.planning.development_backlog import DevelopmentIdeaStore
 from nora.modules.work.reminders import schedule_reminder
+from nora.modules.work.sheet_event_alerts import (
+    cancel_sheet_row_alert,
+    list_sheet_row_alerts,
+    register_sheet_row_alert,
+)
 from nora.platform.config import DIRECTIVES_DIR, PROJECT_ROOT, WORKSPACE_DIR, settings
 
 
@@ -240,6 +245,24 @@ class AgentEngine:
             "çelişiyor, gelecekte görünüyor veya anlamsız bir değere sahipse bunu "
             "veri tutarsızlığı olarak açıkla; sessizce başka bir tarih kolonuna "
             "geçme. Tutar kolonlarında KDV dahil/hariç anlamını da başlıktan doğrula."
+        )
+        parts.append(
+            "# Zamanlama, Tetikleyiciler ve Yetkinliklerin Gelişimi\n"
+            "Tek seferlik zamanlı hatırlatmalar kalıcı Python kuyruğuna yazılır; "
+            "bunlar için GAS trigger'ı kurma. GAS spreadsheet onEdit trigger'ı "
+            "yalnızca kullanıcı açıkça belirli bir izinli tabloya yeni satır "
+            "eklendiğinde bir defalık bildirim isterse kullanılabilir. Önce "
+            "sekme başlıklarını incele; satırın tamamlandığını gösteren kolonu "
+            "ve kişi defterinde doğrulanmış kurum içi alıcıyı netleştir. Bu "
+            "trigger yalnızca kullanıcı tarafından yapılan düzenlemelerde, "
+            "izleme başlangıcından sonra eklenen satırlarda çalışır; Apps Script "
+            "veya API ile yapılan değişiklikleri algıladığı varsayılmaz. İlk "
+            "başarılı bildirimden sonra abonelik ve artık gereksiz trigger "
+            "temizlenir. Periyodik/gizli izleme, rastgele GAS trigger'ı, "
+            "allowlist dışı Sheet veya keyfi kod oluşturma yapma. Mevcut "
+            "araçlarla mümkün olmayan yeni bir yetenek istenirse sınırı açıkla, "
+            "gerekirse uygulanabilir geliştirme fikri kaydet; kendi kodunu "
+            "çalışma anında değiştirdiğini veya dağıttığını iddia etme."
         )
         parts.append(
             "# Satın Alma Son Kayıtları\n"
@@ -928,8 +951,7 @@ class AgentEngine:
                 from google.genai import types
 
                 client = genai.Client(api_key=self.api_key)
-                tools = [
-                    types.Tool(function_declarations=[
+                function_declarations = [
                         types.FunctionDeclaration(
                             name="drive_search_files",
                             description=(
@@ -1141,9 +1163,9 @@ class AgentEngine:
                             name="schedule_reminder",
                             description=(
                                 "Kullanıcı açıkça ileri tarihli bir hatırlatma istediğinde "
-                                "kişi defterinde kayıtlı alıcıya e-posta hatırlatması kur. "
-                                "Alıcıyı sunucu doğrular; yalnızca status=scheduled dönerse "
-                                "hatırlatmanın kurulduğunu söyle. Belirsiz kişi için seçim iste."
+                                "kişi defterinde kayıtlı alıcıya Python kuyruğunda zamanlı "
+                                "hatırlatma kur. Bu GAS trigger'ı değildir. Alıcıyı sunucu "
+                                "doğrular; yalnızca status=scheduled dönerse kurulduğunu söyle."
                             ),
                             parameters={
                                 "type": "object",
@@ -1190,8 +1212,81 @@ class AgentEngine:
                                 "properties": {},
                             },
                         ),
-                    ])
                 ]
+                function_declarations.append(
+                    types.FunctionDeclaration(
+                        name="create_sheet_row_alert",
+                        description=(
+                            "Yalnızca kullanıcı açıkça tek seferlik tablo bildirimi "
+                            "istediğinde, izinli bir Sheet'te kullanıcı düzenlemesiyle "
+                            "eklenen yeni satır için onEdit trigger'ı kur. Normal "
+                            "kullanıcılar yalnızca izinli ana dizin Sheet'lerini, "
+                            "yönetici ise ayrıca kayıtlı ID'leri izleyebilir. Önce "
+                            "başlıkları incele; tamamlanma kolonu ve kişi defterinde "
+                            "doğrulanmış kurum içi alıcı net değilse sor. Satır içeriği "
+                            "e-postaya eklenmez; ilk başarılı bildirimden sonra trigger "
+                            "temizlenir. Script/API değişikliklerini izlediğini söyleme."
+                        ),
+                        parameters={
+                            "type": "object",
+                            "properties": {
+                                "spreadsheetId": {"type": "string"},
+                                "sheetName": {"type": "string"},
+                                "headerRow": {"type": "integer"},
+                                "completionHeader": {
+                                    "type": "string",
+                                    "description": (
+                                        "Yeni satırın tamamlandığını gösteren "
+                                        "benzersiz kolon başlığı"
+                                    ),
+                                },
+                                "recipientName": {
+                                    "type": "string",
+                                    "description": (
+                                        "Kişi defterinde doğrulanacak kurum içi alıcı"
+                                    ),
+                                },
+                            },
+                            "required": [
+                                "spreadsheetId",
+                                "sheetName",
+                                "headerRow",
+                                "completionHeader",
+                                "recipientName",
+                            ],
+                        },
+                    )
+                )
+                if not public_user:
+                    function_declarations.extend([
+                        types.FunctionDeclaration(
+                            name="list_sheet_row_alerts",
+                            description=(
+                                "Yönetici için etkin veya inceleme bekleyen tek seferlik "
+                                "Sheet satır bildirimlerini listele."
+                            ),
+                            parameters={
+                                "type": "object",
+                                "properties": {},
+                            },
+                        ),
+                        types.FunctionDeclaration(
+                            name="cancel_sheet_row_alert",
+                            description=(
+                                "Yönetici açıkça iptal etmek istediğinde bir tek seferlik "
+                                "Sheet satır bildirimi aboneliğini ve artık kullanılmayan "
+                                "onEdit trigger'ını temizle."
+                            ),
+                            parameters={
+                                "type": "object",
+                                "properties": {
+                                    "subscriptionId": {"type": "string"},
+                                },
+                                "required": ["subscriptionId"],
+                            },
+                        ),
+                    ])
+                tools = [types.Tool(function_declarations=function_declarations)]
                 contents = build_gemini_contents(types, prior_context, message)
                 complexity = classify_request(message)
                 available_models = await self._available_model_names()
@@ -1228,6 +1323,11 @@ class AgentEngine:
                                 "message": "[redacted]",
                             }
                         elif name in {
+                            "create_sheet_row_alert",
+                            "cancel_sheet_row_alert",
+                        }:
+                            trace_args = {"redacted": True}
+                        elif name in {
                             "create_analysis_spreadsheet",
                             "create_analysis_document",
                         }:
@@ -1254,6 +1354,8 @@ class AgentEngine:
                                 "get_contact_profile",
                                 "create_analysis_spreadsheet",
                                 "create_analysis_document",
+                                "create_sheet_row_alert",
+                                "cancel_sheet_row_alert",
                             }
                             else args
                         )
@@ -1467,6 +1569,116 @@ class AgentEngine:
                                 if isinstance(error, (RuntimeError, httpx.HTTPError)):
                                     current_service = "GAS"
                                     await self.notify_upper_mind("service_outage", "GAS")
+                        elif name == "create_sheet_row_alert":
+                            spreadsheet_id = str(
+                                args.get("spreadsheetId", "")
+                            ).strip()
+                            approved_args = self._authorized_sheet_call_args(
+                                {"spreadsheetId": spreadsheet_id},
+                                public_user,
+                            )
+                            if approved_args is None:
+                                result = {
+                                    "error": (
+                                        "Bu Sheet kaynağı yalnızca yönetici "
+                                        "erişimine açıktır."
+                                    )
+                                }
+                            else:
+                                try:
+                                    result = await register_sheet_row_alert(
+                                        spreadsheet_id=spreadsheet_id,
+                                        approved_spreadsheet_ids=approved_args.get(
+                                            "approvedSpreadsheetIds",
+                                            [],
+                                        ),
+                                        sheet_name=args.get("sheetName"),
+                                        header_row=args.get("headerRow"),
+                                        completion_header=args.get(
+                                            "completionHeader"
+                                        ),
+                                        recipient_name=args.get("recipientName"),
+                                        subscription_id=hashlib.sha256(
+                                            (
+                                                session_id
+                                                + "\n"
+                                                + message
+                                                + "\n"
+                                                + json.dumps(
+                                                    args,
+                                                    sort_keys=True,
+                                                    ensure_ascii=False,
+                                                )
+                                            ).encode("utf-8")
+                                        ).hexdigest(),
+                                    )
+                                    if result.get("status") == "not_found":
+                                        result = {
+                                            **result,
+                                            "error": (
+                                                "Alıcı kişi defterinde bulunamadı."
+                                            ),
+                                        }
+                                    elif result.get("status") == "ACTIVE":
+                                        self.audit(
+                                            "sheet_row_alert_registered",
+                                            {"subscriptionId": result["subscriptionId"]},
+                                        )
+                                except (
+                                    RuntimeError,
+                                    ValueError,
+                                    httpx.HTTPError,
+                                ) as error:
+                                    result = {"error": str(error)}
+                                    if isinstance(error, (RuntimeError, httpx.HTTPError)):
+                                        current_service = "GAS"
+                                        await self.notify_upper_mind(
+                                            "service_outage",
+                                            "GAS",
+                                        )
+                        elif name == "list_sheet_row_alerts":
+                            if public_user:
+                                result = {
+                                    "error": (
+                                        "Tablo olay trigger'ları yalnızca yönetici "
+                                        "oturumunda görüntülenebilir."
+                                    )
+                                }
+                            else:
+                                try:
+                                    result = await list_sheet_row_alerts()
+                                except (RuntimeError, httpx.HTTPError) as error:
+                                    result = {"error": str(error)}
+                                    current_service = "GAS"
+                                    await self.notify_upper_mind(
+                                        "service_outage",
+                                        "GAS",
+                                    )
+                        elif name == "cancel_sheet_row_alert":
+                            if public_user:
+                                result = {
+                                    "error": (
+                                        "Tablo olay trigger'ları yalnızca yönetici "
+                                        "oturumunda iptal edilebilir."
+                                    )
+                                }
+                            else:
+                                try:
+                                    result = await cancel_sheet_row_alert(
+                                        str(args.get("subscriptionId", ""))
+                                    )
+                                except (
+                                    RuntimeError,
+                                    ValueError,
+                                    httpx.HTTPError,
+                                ) as error:
+                                    result = {"error": str(error)}
+                                    if isinstance(error, (RuntimeError, httpx.HTTPError)):
+                                        current_service = "GAS"
+                                        await self.notify_upper_mind(
+                                            "service_outage",
+                                            "GAS",
+                                        )
                         elif name == "list_gemini_models":
                             from nora.adapters.google_apps_script.mcp_bridge import (
                                 list_gemini_models_impl,

@@ -54,6 +54,23 @@ class ReminderStore:
                 )
                 connection.execute(
                     """
+                    CREATE TABLE IF NOT EXISTS reminder_worker_state (
+                        id INTEGER PRIMARY KEY CHECK (id = 1),
+                        is_running INTEGER NOT NULL DEFAULT 0,
+                        heartbeat_at REAL NOT NULL
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO reminder_worker_state (
+                        id, is_running, heartbeat_at
+                    ) VALUES (1, 0, ?)
+                    """,
+                    (time.time(),),
+                )
+                connection.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS reminder_events (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         reminder_id TEXT NOT NULL,
@@ -64,6 +81,33 @@ class ReminderStore:
                     )
                     """
                 )
+
+    def set_worker_running(self, is_running: bool) -> None:
+        with closing(sqlite3.connect(self.db_path, timeout=15)) as connection:
+            with connection:
+                connection.execute(
+                    """
+                    UPDATE reminder_worker_state
+                    SET is_running = ?, heartbeat_at = ?
+                    WHERE id = 1
+                    """,
+                    (int(is_running), time.time()),
+                )
+
+    def is_worker_running(self, max_age_seconds: float = 15) -> bool:
+        with closing(sqlite3.connect(self.db_path, timeout=15)) as connection:
+            row = connection.execute(
+                """
+                SELECT is_running, heartbeat_at
+                FROM reminder_worker_state
+                WHERE id = 1
+                """
+            ).fetchone()
+        return bool(
+            row
+            and row[0]
+            and time.time() - row[1] <= max_age_seconds
+        )
 
     def enqueue(
         self,
@@ -317,22 +361,26 @@ class LocalReminderScheduler:
         self,
         sender: Callable[[dict], Awaitable[dict]],
         store: ReminderStore | None = None,
+        *,
+        poll_seconds: float = 1,
     ):
+        if poll_seconds <= 0:
+            raise ValueError("poll_seconds must be greater than zero")
         self.store = store or ReminderStore()
         self.sender = sender
+        self.poll_seconds = poll_seconds
         self._wake_event = asyncio.Event()
         self._stop_event = asyncio.Event()
         self.running = False
-
-    def notify_new_task(self) -> None:
-        self._wake_event.set()
 
     async def run(self) -> None:
         lock_handle = self._acquire_process_lock()
         try:
             self.running = True
+            self.store.set_worker_running(True)
             self.store.recover_interrupted()
             while not self._stop_event.is_set():
+                self.store.set_worker_running(True)
                 try:
                     task = self.store.claim_due()
                 except Exception:
@@ -356,7 +404,10 @@ class LocalReminderScheduler:
                     await asyncio.sleep(5)
         finally:
             self.running = False
-            self._release_process_lock(lock_handle)
+            try:
+                self.store.set_worker_running(False)
+            finally:
+                self._release_process_lock(lock_handle)
 
     async def stop(self) -> None:
         self._stop_event.set()
@@ -413,9 +464,9 @@ class LocalReminderScheduler:
         self._wake_event.clear()
         due_at = self.store.next_due_at()
         if due_at is None:
-            timeout = None
+            timeout = self.poll_seconds
         else:
-            timeout = max(0.0, due_at - time.time())
+            timeout = max(0.0, min(due_at - time.time(), self.poll_seconds))
 
         waiters = [
             asyncio.create_task(self._wake_event.wait()),

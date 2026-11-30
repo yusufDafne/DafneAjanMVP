@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from nora.modules.contacts.contact_store import resolve_recipient
 from nora.modules.mail.email_policy import validate_internal_email
-from nora.modules.work.reminder_scheduler import LocalReminderScheduler, ReminderStore
+from nora.modules.work.reminder_scheduler import ReminderStore
 
 
 MIN_DELAY_MINUTES = 1
@@ -12,12 +12,6 @@ MAX_DELAY_MINUTES = 525600
 MAX_REMINDER_LENGTH = 2000
 
 reminder_store = ReminderStore()
-reminder_scheduler: LocalReminderScheduler | None = None
-
-
-def set_reminder_scheduler(scheduler: LocalReminderScheduler) -> None:
-    global reminder_scheduler
-    reminder_scheduler = scheduler
 
 
 async def schedule_reminder(
@@ -64,9 +58,6 @@ async def schedule_reminder(
         subject=email["subject"],
         body=email["body"],
     )
-    if reminder_scheduler:
-        reminder_scheduler.notify_new_task()
-
     return {
         "status": "scheduled",
         "recipient": recipient["displayName"],

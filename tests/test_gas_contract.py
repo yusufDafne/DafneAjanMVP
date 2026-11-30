@@ -130,6 +130,46 @@ class GasContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unsupported GAS action"):
             asyncio.run(GasClient().call("unregistered_action"))
 
+    def test_sheet_event_alert_action_uses_namespaced_gateway_action(self):
+        client = FakeAsyncClient(
+            FakeResponse({
+                "version": 1,
+                "requestId": "request-2",
+                "status": "ok",
+                "data": {"status": "ACTIVE"},
+            })
+        )
+        with (
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.GAS_WEBAPP_URL",
+                "https://gas.example/exec",
+            ),
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.GAS_SECRET_KEY",
+                "secret",
+            ),
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.uuid.uuid4",
+                return_value=SimpleNamespace(hex="request-2"),
+            ),
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.httpx.AsyncClient",
+                return_value=client,
+            ),
+        ):
+            result = asyncio.run(
+                GasClient().call(
+                    "sheet_event_alert_create",
+                    {"subscriptionId": "subscription-1"},
+                )
+            )
+
+        self.assertEqual(result, {"status": "ACTIVE"})
+        self.assertEqual(
+            client.request["json"]["action"],
+            "scheduler.sheet_alert.create",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

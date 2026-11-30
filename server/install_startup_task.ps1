@@ -36,7 +36,7 @@ Register-ScheduledTask `
     -Trigger $Trigger `
     -Principal $Principal `
     -Settings $Settings `
-    -Description 'Starts the local agent and its persistent reminder scheduler at user logon.' `
+    -Description 'Starts the local agent at user logon.' `
     -Force | Out-Null
 Register-ScheduledTask `
     -TaskName $WorkerTaskName `
@@ -44,7 +44,7 @@ Register-ScheduledTask `
     -Trigger $Trigger `
     -Principal $Principal `
     -Settings $Settings `
-    -Description 'Starts the persistent background work queue worker at user logon.' `
+    -Description 'Starts the persistent reminder and background work queue workers at user logon.' `
     -Force | Out-Null
 
 Write-Host "Registered $ApiTaskName and $WorkerTaskName to start at logon for $CurrentUser."

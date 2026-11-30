@@ -47,6 +47,9 @@ GAS_ACTION_NAMES = {
     "gmail_send_email": "gmail.email.send",
     "init_system_sheets": "scheduler.system_sheets.initialize",
     "disable_master_scheduler": "scheduler.master.disable",
+    "sheet_event_alert_create": "scheduler.sheet_alert.create",
+    "sheet_event_alert_list": "scheduler.sheet_alert.list",
+    "sheet_event_alert_cancel": "scheduler.sheet_alert.cancel",
 }
 
 
