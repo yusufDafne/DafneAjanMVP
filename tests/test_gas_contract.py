@@ -1,0 +1,135 @@
+import asyncio
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from nora.adapters.google_apps_script.mcp_bridge import GasClient
+
+
+class FakeResponse:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self.payload
+
+
+class FakeAsyncClient:
+    def __init__(self, response):
+        self.response = response
+        self.request = None
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc_value, traceback):
+        return False
+
+    async def post(self, url, *, json):
+        self.request = {"url": url, "json": json}
+        return self.response
+
+
+class GasContractTests(unittest.TestCase):
+    def test_request_uses_versioned_namespaced_envelope(self):
+        client = FakeAsyncClient(
+            FakeResponse({
+                "version": 1,
+                "requestId": "request-1",
+                "status": "ok",
+                "data": {"result": True},
+            })
+        )
+        with (
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.GAS_WEBAPP_URL",
+                "https://gas.example/exec",
+            ),
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.GAS_SECRET_KEY",
+                "secret",
+            ),
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.uuid.uuid4",
+                return_value=SimpleNamespace(hex="request-1"),
+            ),
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.httpx.AsyncClient",
+                return_value=client,
+            ),
+        ):
+            result = asyncio.run(
+                GasClient().call("procurement_get_latest", {"limit": 1})
+            )
+
+        self.assertEqual(result, {"result": True})
+        self.assertEqual(
+            client.request["json"],
+            {
+                "version": 1,
+                "action": "sheets.procurement.latest",
+                "requestId": "request-1",
+                "params": {"limit": 1},
+                "secret": "secret",
+            },
+        )
+
+    def test_rejects_mismatched_response_and_structured_gas_error(self):
+        client = FakeAsyncClient(
+            FakeResponse({
+                "version": 1,
+                "requestId": "wrong-id",
+                "status": "ok",
+                "data": {},
+            })
+        )
+        with (
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.GAS_WEBAPP_URL",
+                "https://gas.example/exec",
+            ),
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.uuid.uuid4",
+                return_value=SimpleNamespace(hex="expected-id"),
+            ),
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.httpx.AsyncClient",
+                return_value=client,
+            ),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "does not match"):
+                asyncio.run(GasClient().call("ping"))
+
+        client.response = FakeResponse({
+            "version": 1,
+            "requestId": "expected-id",
+            "status": "error",
+            "error": {"code": "unknown_action", "message": "Unknown action"},
+        })
+        with (
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.GAS_WEBAPP_URL",
+                "https://gas.example/exec",
+            ),
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.uuid.uuid4",
+                return_value=SimpleNamespace(hex="expected-id"),
+            ),
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.httpx.AsyncClient",
+                return_value=client,
+            ),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Unknown action"):
+                asyncio.run(GasClient().call("ping"))
+
+    def test_unknown_local_action_is_rejected_before_network_call(self):
+        with self.assertRaisesRegex(ValueError, "Unsupported GAS action"):
+            asyncio.run(GasClient().call("unregistered_action"))
+
+
+if __name__ == "__main__":
+    unittest.main()

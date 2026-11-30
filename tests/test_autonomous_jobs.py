@@ -2,9 +2,9 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
-from autonomous_jobs import detect_procurement_data_quality_findings
+from nora.modules.planning.autonomous_jobs import detect_procurement_data_quality_findings
 
 
 def report(future=0, invalid=0):

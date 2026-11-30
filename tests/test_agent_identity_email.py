@@ -4,11 +4,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
-from agent_identity import load_agent_identity
-from agent_engine import AgentEngine
-from email_templates import render_agent_email
+from nora.modules.conversations.agent_identity import load_agent_identity
+from nora.modules.conversations.agent_engine import AgentEngine
+from nora.modules.mail.email_templates import render_agent_email
 
 
 class AgentIdentityEmailTests(unittest.TestCase):
@@ -17,7 +17,15 @@ class AgentIdentityEmailTests(unittest.TestCase):
 
         self.assertEqual(identity["displayName"], "Nora")
         self.assertTrue(
-            (Path(__file__).resolve().parents[1] / "server" / "static" / "agent-avatar.svg").is_file()
+            (
+                Path(__file__).resolve().parents[1]
+                / "server"
+                / "src"
+                / "nora"
+                / "web"
+                / "static"
+                / "agent-avatar.svg"
+            ).is_file()
         )
 
     def test_outlook_mail_template_escapes_body_and_embeds_cid_avatar(self):
@@ -37,6 +45,9 @@ class AgentIdentityEmailTests(unittest.TestCase):
         avatar = (
             Path(__file__).resolve().parents[1]
             / "server"
+            / "src"
+            / "nora"
+            / "web"
             / "static"
             / "agent-avatar.png"
         )
@@ -47,7 +58,7 @@ class AgentIdentityEmailTests(unittest.TestCase):
 
     def test_system_instruction_keeps_personalization_subtle_and_does_not_assume_identity(self):
         with patch(
-            "agent_engine.get_contact_profile",
+            "nora.modules.conversations.agent_engine.get_contact_profile",
             return_value={"status": "not_found"},
         ):
             instruction = AgentEngine().load_system_instruction()

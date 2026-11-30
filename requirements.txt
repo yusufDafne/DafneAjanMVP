@@ -1,9 +1,2 @@
-fastapi
-uvicorn[standard]
-google-genai
-mcp
-httpx
-pydantic
-python-dotenv
-pandas
+-e .
 

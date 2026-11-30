@@ -4,10 +4,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
-from server.admin_registry import AdminRegistryStore
-from server.agent_engine import AgentEngine
+from nora.modules.administration.admin_registry import AdminRegistryStore
+from nora.modules.conversations.agent_engine import AgentEngine
 
 
 class AdminRegistryStoreTests(unittest.TestCase):
@@ -122,16 +122,20 @@ class AdminRegistryStoreTests(unittest.TestCase):
         test_root = Path(self.temp_dir.name) / "empty-root"
 
         with (
-            patch("agent_engine.ROOT", test_root),
+            patch("nora.modules.conversations.agent_engine.WORKSPACE_DIR", test_root / "workspace"),
+            patch("nora.modules.conversations.agent_engine.DIRECTIVES_DIR", test_root / "directives"),
             patch(
-                "agent_engine.load_agent_identity",
+                "nora.modules.conversations.agent_engine.load_agent_identity",
                 return_value={
                     "displayName": "Nora",
                     "role": "Ajan",
                     "persona": "Açık",
                 },
             ),
-            patch("agent_engine.get_contact_profile", return_value=empty_profile),
+            patch(
+                "nora.modules.conversations.agent_engine.get_contact_profile",
+                return_value=empty_profile,
+            ),
         ):
             admin_prompt = engine.load_system_instruction(public_user=False)
             public_prompt = engine.load_system_instruction(public_user=True)

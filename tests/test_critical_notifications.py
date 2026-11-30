@@ -3,9 +3,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
-from agent_engine import AgentEngine
+from nora.modules.conversations.agent_engine import AgentEngine
 
 
 YUSUF = {
@@ -22,8 +22,8 @@ class CriticalNotificationTests(unittest.IsolatedAsyncioTestCase):
         gas_call = AsyncMock(return_value={"sent": True})
 
         with (
-            patch("agent_engine.resolve_recipient", return_value=YUSUF),
-            patch("agent_engine.gas.call", gas_call),
+            patch("nora.modules.conversations.agent_engine.resolve_recipient", return_value=YUSUF),
+            patch("nora.modules.conversations.agent_engine.gas.call", gas_call),
         ):
             result = await agent.notify_upper_mind("service_outage", "GAS")
             repeated_result = await agent.notify_upper_mind("service_outage", "GAS")
@@ -44,10 +44,10 @@ class CriticalNotificationTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "agent_engine.resolve_recipient",
+                "nora.modules.conversations.agent_engine.resolve_recipient",
                 return_value={"status": "ambiguous"},
             ),
-            patch("agent_engine.gas.call", gas_call),
+            patch("nora.modules.conversations.agent_engine.gas.call", gas_call),
         ):
             result = await agent.notify_upper_mind("critical_operation_blocked")
 
@@ -60,8 +60,8 @@ class CriticalNotificationTests(unittest.IsolatedAsyncioTestCase):
         gas_call = AsyncMock(return_value={"sent": True})
 
         with (
-            patch("agent_engine.resolve_recipient", return_value=YUSUF),
-            patch("agent_engine.gas.call", gas_call),
+            patch("nora.modules.conversations.agent_engine.resolve_recipient", return_value=YUSUF),
+            patch("nora.modules.conversations.agent_engine.gas.call", gas_call),
         ):
             result = await agent.notify_upper_mind(
                 "data_quality_review",
@@ -80,8 +80,8 @@ class CriticalNotificationTests(unittest.IsolatedAsyncioTestCase):
         gas_call = AsyncMock(return_value={"sent": True})
 
         with (
-            patch("agent_engine.resolve_recipient", return_value=YUSUF),
-            patch("agent_engine.gas.call", gas_call),
+            patch("nora.modules.conversations.agent_engine.resolve_recipient", return_value=YUSUF),
+            patch("nora.modules.conversations.agent_engine.gas.call", gas_call),
         ):
             result = await agent.notify_upper_mind(
                 "data_quality_review",
@@ -100,8 +100,8 @@ class CriticalNotificationTests(unittest.IsolatedAsyncioTestCase):
         gas_call = AsyncMock(return_value={"sent": True})
 
         with (
-            patch("agent_engine.resolve_recipient", return_value=YUSUF),
-            patch("agent_engine.gas.call", gas_call),
+            patch("nora.modules.conversations.agent_engine.resolve_recipient", return_value=YUSUF),
+            patch("nora.modules.conversations.agent_engine.gas.call", gas_call),
         ):
             result = await agent.notify_upper_mind(
                 "nightly_review_complete",
@@ -119,7 +119,7 @@ class CriticalNotificationTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "agent_engine.find_contact_for_interests",
+                "nora.modules.conversations.agent_engine.find_contact_for_interests",
                 return_value={
                     "status": "resolved",
                     "contact": {
@@ -145,7 +145,7 @@ class CriticalNotificationTests(unittest.IsolatedAsyncioTestCase):
         notify.reset_mock()
         with (
             patch(
-                "agent_engine.find_contact_for_interests",
+                "nora.modules.conversations.agent_engine.find_contact_for_interests",
                 return_value={"status": "not_found"},
             ),
             patch.object(agent, "notify_upper_mind", notify),

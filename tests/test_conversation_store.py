@@ -3,10 +3,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
-from conversation_store import ConversationStore
-from agent_engine import build_gemini_contents, sanitize_public_answer
+from nora.modules.conversations.conversation_store import ConversationStore
+from nora.modules.conversations.agent_engine import build_gemini_contents, sanitize_public_answer
 
 
 class ConversationStoreTests(unittest.TestCase):

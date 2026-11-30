@@ -1,16 +1,17 @@
 import json
-import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
-from model_router import GeminiModelRouter, classify_request
-from request_context import client_ip_context
+from nora.adapters.gemini.model_router import GeminiModelRouter, classify_request
+from nora.platform.auth.request_context import client_ip_context
+from nora.platform.config import settings
 
 
 MODEL_A = "gemini-3.5-flash-lite"
@@ -19,11 +20,12 @@ MODEL_B = "gemini-3.1-flash-lite"
 
 class ModelRouterTests(unittest.TestCase):
     def make_router(self, db_path, enabled_models, quotas=None, preferred=MODEL_A):
-        environment = {
-            "GEMINI_ENABLED_MODELS": ",".join(enabled_models),
-            "GEMINI_MODEL_QUOTAS_JSON": json.dumps(quotas or {}),
-        }
-        with patch.dict(os.environ, environment, clear=False):
+        test_settings = replace(
+            settings,
+            gemini_enabled_models=",".join(enabled_models),
+            gemini_model_quotas_json=json.dumps(quotas or {}),
+        )
+        with patch("nora.adapters.gemini.model_router.settings", test_settings):
             return GeminiModelRouter(preferred, db_path)
 
     def test_classifies_short_chats_and_complex_analysis(self):

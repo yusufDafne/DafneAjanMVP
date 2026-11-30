@@ -4,6 +4,7 @@
 .venv/
 venv/
 __pycache__/
+*.egg-info/
 *.py[cod]
 .pytest_cache/
 workspace/escalations/*.md
@@ -19,6 +20,7 @@ workspace/data_quality_monitor.sqlite3*
 workspace/scheduled_mail.sqlite3*
 workspace/client_usage.sqlite3*
 workspace/maintenance_mode.sqlite3*
+workspace/nora.sqlite3
 workspace/agentic_reviews/
 workspace/agentic_plans/
 

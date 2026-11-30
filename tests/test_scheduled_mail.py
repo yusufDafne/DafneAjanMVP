@@ -8,10 +8,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
-from scheduled_mail import MorningMailWorker, ScheduledMailStore
-from development_backlog import DevelopmentIdeaStore
+from nora.modules.mail.scheduled_mail import MorningMailWorker, ScheduledMailStore
+from nora.modules.planning.development_backlog import DevelopmentIdeaStore
 
 
 class ScheduledMailStoreTests(unittest.TestCase):
@@ -198,7 +198,7 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
             gas.call = AsyncMock(return_value=[])
             worker = MorningMailWorker(gas, store, AsyncMock())
 
-            with patch("scheduled_mail.random.randint", return_value=7 * 60):
+            with patch("nora.modules.mail.scheduled_mail.random.randint", return_value=7 * 60):
                 await worker.scan_inbox()
 
             state = store.scan_state()
@@ -219,7 +219,7 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
             gas.call = AsyncMock(return_value=[])
             worker = MorningMailWorker(gas, store, AsyncMock())
 
-            with patch("scheduled_mail.random.randint", return_value=0):
+            with patch("nora.modules.mail.scheduled_mail.random.randint", return_value=0):
                 await worker.scan_inbox()
 
             state = store.scan_state()
@@ -248,7 +248,7 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
             gas.call = AsyncMock(side_effect=blocked_gas_call)
             worker = MorningMailWorker(gas, store, AsyncMock())
 
-            with patch("scheduled_mail.random.randint", return_value=23 * 60):
+            with patch("nora.modules.mail.scheduled_mail.random.randint", return_value=23 * 60):
                 task = asyncio.create_task(worker.run())
                 try:
                     await asyncio.wait_for(scan_started.wait(), timeout=1)

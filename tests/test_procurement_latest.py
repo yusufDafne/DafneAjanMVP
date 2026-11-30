@@ -6,10 +6,10 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
-from agent_engine import AgentEngine
-from conversation_store import ConversationStore
+from nora.modules.conversations.agent_engine import AgentEngine
+from nora.modules.conversations.conversation_store import ConversationStore
 
 
 class FakeGenaiTypes:
@@ -94,7 +94,7 @@ class ProcurementLatestAgentTests(unittest.TestCase):
                     {"google": google_package, "google.genai": genai_module},
                 ),
                 patch(
-                    "agent_engine.resolve_recipient",
+                    "nora.modules.conversations.agent_engine.resolve_recipient",
                     return_value={
                         "status": "resolved",
                         "displayName": "Yusuf Akçakaya",
@@ -102,7 +102,7 @@ class ProcurementLatestAgentTests(unittest.TestCase):
                     },
                 ),
                 patch(
-                    "agent_engine.gas.call",
+                    "nora.modules.conversations.agent_engine.gas.call",
                     new_callable=AsyncMock,
                     return_value={
                         "type": "document",
@@ -182,7 +182,7 @@ class ProcurementLatestAgentTests(unittest.TestCase):
                     {"google": google_package, "google.genai": genai_module},
                 ),
                 patch(
-                    "agent_engine.gas.call",
+                    "nora.modules.conversations.agent_engine.gas.call",
                     new_callable=AsyncMock,
                     return_value={
                         "asOfDate": "2026-11-27",

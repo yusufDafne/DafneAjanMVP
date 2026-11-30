@@ -1,13 +1,6 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const test = require("node:test");
-const vm = require("node:vm");
-
-const sourcePath = path.join(__dirname, "..", "src", "core_drive_outputs.js");
-const gatewayPath = path.join(__dirname, "..", "src", "core_gateway.js");
-const source = fs.readFileSync(sourcePath, "utf8");
-const gatewaySource = fs.readFileSync(gatewayPath, "utf8");
+const {loadGasSources} = require("./helpers/load_gas_sources");
 
 function iterator(items) {
   let index = 0;
@@ -192,7 +185,7 @@ function createHarness() {
     },
   };
 
-  vm.runInNewContext(source, context);
+  loadGasSources(context);
   return { context, files, folders, root };
 }
 
@@ -329,19 +322,22 @@ test("gateway routes the new document creation action", () => {
   ].forEach((name) => {
     context[name] = () => ({ stub: true });
   });
-  vm.runInNewContext(gatewaySource, context);
 
   const response = context.doPost({
     postData: {
       contents: JSON.stringify({
+        version: 1,
+        requestId: "document-request",
         secret: "test-secret",
-        action: "create_analysis_document",
+        action: "drive.analysis_document.create",
         params: { title: "Gateway output", content: "Created through gateway" },
       }),
     },
   });
   const payload = JSON.parse(response.text);
 
+  assert.equal(payload.version, 1);
+  assert.equal(payload.requestId, "document-request");
   assert.equal(payload.status, "ok");
   assert.equal(payload.data.type, "document");
   assert.equal([...files.values()].filter((file) => file.type === "document").length, 1);
@@ -349,8 +345,10 @@ test("gateway routes the new document creation action", () => {
   const sheetResponse = context.doPost({
     postData: {
       contents: JSON.stringify({
+        version: 1,
+        requestId: "sheet-request",
         secret: "test-secret",
-        action: "sheet_inspect_by_id",
+        action: "sheets.inspect_by_id",
         params: {
           spreadsheetId: "shared-sheet-id",
           approvedSpreadsheetIds: ["shared-sheet-id"],
@@ -364,10 +362,35 @@ test("gateway routes the new document creation action", () => {
   const authorizationRoute = context.doPost({
     postData: {
       contents: JSON.stringify({
+        version: 1,
+        requestId: "authorization-request",
         secret: "test-secret",
-        action: "authorizeNoraCapabilities",
+        action: "scheduler.authorize_capabilities",
+        params: {},
       }),
     },
   });
-  assert.equal(JSON.parse(authorizationRoute.text).status, "error");
+  const authorizationPayload = JSON.parse(authorizationRoute.text);
+  assert.equal(authorizationPayload.status, "error");
+  assert.equal(authorizationPayload.error.code, "unknown_action");
+  assert.equal("data" in authorizationPayload, false);
+});
+
+test("gateway rejects unversioned requests with a structured error", () => {
+  const {context} = createHarness();
+  const response = context.doPost({
+    postData: {
+      contents: JSON.stringify({
+        secret: "test-secret",
+        action: "system.ping",
+        params: {},
+      }),
+    },
+  });
+  const payload = JSON.parse(response.text);
+
+  assert.equal(payload.version, 1);
+  assert.equal(payload.status, "error");
+  assert.equal(payload.error.code, "invalid_request");
+  assert.equal("data" in payload, false);
 });

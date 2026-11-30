@@ -4,9 +4,9 @@ import time
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
-from client_usage import ClientUsageStore
+from nora.modules.administration.client_usage import ClientUsageStore
 
 
 class ClientUsageStoreTests(unittest.TestCase):

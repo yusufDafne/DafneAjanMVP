@@ -1,15 +1,6 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const test = require("node:test");
-const vm = require("node:vm");
-
-const sourcePath = path.join(__dirname, "..", "src", "core_tools.js");
-const outputSourcePath = path.join(__dirname, "..", "src", "core_drive_outputs.js");
-const gatewayPath = path.join(__dirname, "..", "src", "core_gateway.js");
-const source = fs.readFileSync(sourcePath, "utf8");
-const outputSource = fs.readFileSync(outputSourcePath, "utf8");
-const gatewaySource = fs.readFileSync(gatewayPath, "utf8");
+const {loadGasSources} = require("./helpers/load_gas_sources");
 
 function iterator(items) {
   let index = 0;
@@ -93,8 +84,7 @@ function loadTools(rows, files = null) {
       getScriptProperties: () => ({ getProperty: () => null }),
     },
   };
-  vm.runInNewContext(source, context);
-  vm.runInNewContext(outputSource, context);
+  loadGasSources(context);
   context.searchQueries = searchQueries;
   return context;
 }
@@ -177,13 +167,14 @@ test("authenticated GAS gateway dispatches procurement latest action", () => {
       },
     }),
   };
-  vm.runInNewContext(gatewaySource, tools);
 
   const response = tools.doPost({
     postData: {
       contents: JSON.stringify({
+        version: 1,
+        requestId: "procurement-latest",
         secret: "expected-secret",
-        action: "procurement_get_latest",
+        action: "sheets.procurement.latest",
         params: {},
       }),
     },
@@ -305,13 +296,14 @@ test("authenticated GAS gateway dispatches procurement quality summary", () => {
       },
     }),
   };
-  vm.runInNewContext(gatewaySource, tools);
 
   const response = tools.doPost({
     postData: {
       contents: JSON.stringify({
+        version: 1,
+        requestId: "procurement-quality",
         secret: "expected-secret",
-        action: "procurement_quality_summary",
+        action: "sheets.procurement.quality_summary",
         params: {},
       }),
     },
@@ -426,13 +418,14 @@ test("authenticated GAS gateway dispatches monitor scope inventory", () => {
       },
     }),
   };
-  vm.runInNewContext(gatewaySource, tools);
 
   const response = tools.doPost({
     postData: {
       contents: JSON.stringify({
+        version: 1,
+        requestId: "monitor-list",
         secret: "expected-secret",
-        action: "monitor_list_spreadsheets",
+        action: "monitor.spreadsheets.list",
         params: {},
       }),
     },

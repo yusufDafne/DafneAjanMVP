@@ -15,13 +15,14 @@ pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-## 2) Yerel sunucu ve hatırlatma kuyruğu
+## 2) Yerel sunucu ve arka plan işleri
 
 ```powershell
-.\venv\Scripts\python.exe -m uvicorn main:app --app-dir .\server --host 0.0.0.0 --port 7000
+.\venv\Scripts\python.exe -m uvicorn nora.api.app:app --app-dir .\server\src --host 0.0.0.0 --port 7000
 ```
 
-Komut proje kök dizininde çalıştırılır. `0.0.0.0` sunucuyu tüm ağ arayüzlerinde
+Komut proje kök dizininde çalıştırılır; `pip install -r requirements.txt` paketi
+editable olarak kurar. `0.0.0.0` sunucuyu tüm ağ arayüzlerinde
 dinletir; ofis ağındaki cihazlar `http://<sunucu-lan-ip>:7000` adresinden
 bağlanabilir. Yönetici paneli yalnızca statik `192.168.1.54` IP adresinden
 görüntülenir; yönetici cihazında `http://192.168.1.54:7000` adresini kullanın.
@@ -29,6 +30,12 @@ görüntülenir; yönetici cihazında `http://192.168.1.54:7000` adresini kullan
 kullanır; sistem durumu, metrikler, planlanmış posta taslakları ve yönetim API'leri
 sunucu tarafında da bu IP ile korunur. İstemcinin gönderdiği
 `X-Forwarded-For` başlığına güvenilmez.
+
+Uygulama endpoint'leri `/api/v1/` altında sürümlenir; her yanıt `X-Request-ID`
+başlığı taşır. HTTP exception ve doğrulama hataları `error.code`,
+`error.message` ve `requestId` alanlı ortak bir zarf kullanır. Bakım modundaki
+sohbet `503` yanıtı kullanıcı arayüzü için ayrı, açık bakım durum formatıdır.
+Eski, sürümsüz API yolları korunmaz.
 
 Windows Güvenlik Duvarı'nda yalnızca özel ağ ve yerel alt ağ için TCP 7000 izni
 gerekiyorsa, önce `Get-NetConnectionProfile` ile ağ türünü kontrol edin. Güvenilir
@@ -49,7 +56,7 @@ Sohbet oturumu, tarayıcının sakladığı `session_id` ile ayrılır. Ajan, ya
 "bunu gönder", "önceki yanıt" veya "kaç para?" gibi önceki mesaja atıf yapan
 takip isteklerinde son iki konuşma turunu en fazla 5.000 karakterle Gemini'ye
 aktarır; bağımsız isteklerde geçmiş gönderilmez. Yerel geçmiş
-`workspace\conversation_context.sqlite3` içinde tutulur, 30 günden eski kayıtlar
+`workspace\nora.sqlite3` içinde tutulur, 30 günden eski kayıtlar
 temizlenir ve son 10 tur dışındaki kayıtlar oturum başına silinir. Bu dosya Git'e
 eklenmez.
 
@@ -61,11 +68,30 @@ kayıtlıdır; `.env`, iç dizin, repo/dosya adı veya gizli trace normal kullan
 dökülmez. Gelecekte kullanıcı adı kimliği eklendiğinde aynı IP hafızasıyla devam
 edebilir.
 
-Hatırlatmalar ajan makinesindeki `workspace\reminders.sqlite3` dosyasına transaction ile kaydedilir. Tek worker vade zamanına kadar bekler; polling ya da GAS trigger'ı çalıştırmaz. Hatırlatma e-postası vadesinde GAS üzerinden gönderilir. Bilgisayar/sunucu kapalıysa kayıt kalır ve sunucu açılınca gecikmiş görev gönderilmeye çalışılır.
+Uygulama durumu ve kalıcı iş kuyruğu `workspace\nora.sqlite3` içinde tutulur.
+Hatırlatmalar vade zamanına kadar yerel scheduler'da bekler; polling ya da GAS
+trigger'ı çalıştırmaz. Yönetici geliştirme incelemesi işleri `/api/v1` altındaki
+iş kuyruğu API'sinden kaydedilir ve ayrı worker sürecinde yürütülür:
 
-Gönderim sırasındaki bağlantı kesintisinde e-postanın ulaşıp ulaşmadığı bilinmeyebilir. Yinelenen gönderimi önlemek için bu görev `NEEDS_REVIEW` durumuna alınır ve otomatik tekrar edilmez. GAS'ın açıkça kota/geçici hata döndürdüğü durumlarda en fazla üç gecikmeli tekrar yapılır. `GET /api/status` yerel scheduler durum sayılarını gösterir.
+```powershell
+.\venv\Scripts\python.exe -m nora.worker
+```
 
-Sunucuyu Windows kullanıcısı oturum açtığında otomatik başlatmak ve hata sonrası üç kez yeniden denetmek için (isteğe bağlı) PowerShell'de bir kez çalıştırın:
+Worker yeniden başlatıldığında kuyruktaki işler saklı kalır; lease'i zaman aşımına
+uğrayan işler tekrar denenir. Hatırlatma e-postası vadesinde GAS üzerinden
+gönderilir. Bilgisayar/sunucu kapalıysa kayıt kalır ve sunucu açılınca gecikmiş
+görev gönderilmeye çalışılır.
+
+Yönetici geliştirme incelemesini `POST /api/v1/admin/work-items/development-review`
+ile kuyruğa ekleyebilir; durum, iptal ve onay uçları aynı `/api/v1/admin/work-items`
+alanındadır. Bu API de diğer yönetim API'leri gibi yalnızca admin kaynak IP'sine
+açıktır.
+
+Gönderim sırasındaki bağlantı kesintisinde e-postanın ulaşıp ulaşmadığı bilinmeyebilir. Yinelenen gönderimi önlemek için bu görev `NEEDS_REVIEW` durumuna alınır ve otomatik tekrar edilmez. GAS'ın açıkça kota/geçici hata döndürdüğü durumlarda en fazla üç gecikmeli tekrar yapılır. `GET /api/v1/status` yerel scheduler durum sayılarını gösterir.
+
+API'yi ve ayrı kalıcı iş worker'ını Windows kullanıcısı oturum açtığında otomatik
+başlatmak ve hata sonrası üç kez yeniden denetmek için (isteğe bağlı) PowerShell'de
+bir kez çalıştırın:
 
 ```powershell
 .\server\install_startup_task.ps1
@@ -82,11 +108,11 @@ korunur. Normal kullanıcılar bakım sırasında sohbet yanıtı olarak bakım 
 alır; yönetici cihazı (`192.168.1.54`) sohbeti ve yönetim panelini kullanmaya
 devam edebilir. Planlı pencereler başlamadan önce iptal edilebilir.
 
-`GET /api/maintenance/status` herkese yalnızca etkinlik ve mesajı verir; bakım
+`GET /api/v1/maintenance/status` herkese yalnızca etkinlik ve mesajı verir; bakım
 ayarları, pencereler ve üst akıl değerlendirme geçmişi yönetici IP'siyle
 sınırlandırılmıştır. Gece değerlendirmeleri `workspace\agentic_reviews\` içine
 özet/plan içeren yerel inceleme paketi yazar; yönetici panelinde ve
-`GET /api/development-reviews` üzerinden görülebilir. Kaynak kodu harici modele
+`GET /api/v1/development-reviews` üzerinden görülebilir. Kaynak kodu harici modele
 gönderilmez; mevcut worker kod değiştirmez, komut çalıştırmaz veya commit/push/
 deploy yapmaz.
 
@@ -95,7 +121,7 @@ başına girdi/çıktı karakter sayılarını gösterir; mesaj metni tutulmaz. 
 token kullanımı model yanıtında gerçek token sayısı geldiyse onu, aksi halde
 yerel tahmini kullanır. Sistem ve IP bazlı model tokenları son 24 saat içindir;
 sohbet sayısı/karakter toplamları IP başına birikimli tutulur. IP ve bu özetler
-yalnızca admin API'sinde görünür ve `workspace\client_usage.sqlite3` Git dışıdır.
+yalnızca admin API'sinde görünür ve `workspace\nora.sqlite3` Git dışıdır.
 IP başına gerçek AI token eşlemesi yalnızca yeni çağrılarda yapılır; önceden
 kaydedilmiş model çağrılarında IP bilgisi bulunmadığından bunlar yalnızca sistem
 toplamına dahildir.
@@ -112,11 +138,11 @@ Kullanıcı açıkça istediğinde Nora, mevcut Drive dosyalarına dokunmadan, s
 
 Windows sunucusunda Node.js ve clasp kurulu, ilgili Google hesabı için `clasp login` tamamlanmış olmalıdır. PowerShell betiği sunucudan `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ...` ile çağrılır; makinenin genel execution policy ayarı değiştirilmez.
 
-Sunucunun `/api/clasp/deploy` uç noktasını açmak için `.env` içine güçlü ve benzersiz bir `CLASP_DEPLOY_TOKEN` ekleyin. Bu uç nokta token ve açık operatör onayı olmadan dağıtım yapmaz:
+Sunucunun `/api/v1/clasp/deploy` uç noktasını açmak için `.env` içine güçlü ve benzersiz bir `CLASP_DEPLOY_TOKEN` ekleyin. Bu uç nokta token ve açık operatör onayı olmadan dağıtım yapmaz:
 
 ```powershell
 $token = Read-Host "CLASP_DEPLOY_TOKEN"
-Invoke-RestMethod -Uri "http://192.168.1.54:7000/api/clasp/deploy" `
+Invoke-RestMethod -Uri "http://192.168.1.54:7000/api/v1/clasp/deploy" `
   -Method Post `
   -Headers @{ "X-Clasp-Deploy-Token" = $token } `
   -ContentType "application/json" `
@@ -133,13 +159,13 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 - Kritik sistem uyarıları, `directives\ESCALATION_PROTOCOL.md` içindeki tetikleyicilerde yalnızca kişi defterindeki Yusuf Akçakaya'ya otomatik gönderilir; mesajda kullanıcı içeriği veya ham hata logları bulunmaz.
 - Veri kalitesi bildirimi yalnızca kişi profili alanlarıyla tekil eşleşen kurum içi kişiye yönelir; eşleşme yoksa Yusuf'a daha genel bir bildirim gider. Satır/hücre içeriği otomatik e-postaya eklenmez.
 - Gece geliştirme incelemesi 19:00'da çalışır; büyük işler için agentic oturum planı oluşturup Yusuf'u bilgilendirebilir, ancak kendi kendine kod değiştirmez, commit/push ya da GAS dağıtımı yapmaz.
-- Yönetici, panelden kalıcı manuel bakım modu açabilir veya başlangıç/bitiş zamanlı bakım planlayabilir. Bakımda normal sohbet istekleri mesaj içeren `503` yanıtı alır; yönetici erişimi korunur. Durum/pencere kayıtları `workspace\maintenance_mode.sqlite3` içinde tutulur.
+- Yönetici, panelden kalıcı manuel bakım modu açabilir veya başlangıç/bitiş zamanlı bakım planlayabilir. Bakımda normal sohbet istekleri mesaj içeren `503` yanıtı alır; yönetici erişimi korunur. Durum/pencere kayıtları `workspace\nora.sqlite3` içinde tutulur.
 - Her gece değerlendirmesi (açık fikir olmasa veya model başarısız olsa bile) `workspace\agentic_reviews\` altına inceleme paketi bırakır. Üst akıl bildirimleri yalnızca sınırlı özet ve yerel dosya adını içerir; admin paneli son değerlendirme geçmişini gösterir. Bu akış kaynak dosyaları modele göndermez ve kod çalıştırmaz.
 - Ajanın değiştirilebilir adı ve varsayılan diyalog profili `workspace\agent_profile.json` içindedir. Outlook uyumlu e-posta şablonu SVG kaynak avatarı PNG/CID olarak ekler.
 - Kullanmak için kök `.env` dosyasına güçlü ve benzersiz `GMAIL_SEND_APPROVAL_TOKEN` değeri ekleyin. Token'ı Komuta Merkezi'nde yalnızca gönderim onayı sırasında girin; sohbet mesajlarına yazmayın.
-- Alıcılar `workspace\contacts.sqlite3` yerel kişi defterinde tutulur. Başlangıç kaydı `Yusuf Akçakaya` olarak eklenir; kişi adı veya e-posta adresi defterde doğrulanmadan taslak oluşturulmaz. Kayıt bulunmazsa adres tahmin edilmez; aynı ada birden fazla kişi eşleşirse kullanıcıdan numaralı seçim istenir.
-- Yönetici panelindeki **Nora'yı Besle** alanı kalıcı plan ataması, geliştirme fikri, Sheet kaydı ve toplu kurum içi kişi ekleme sağlar. Planlar yalnızca yönetici sohbetlerine bağlam olarak eklenir; kendiliğinden kod değiştirme veya dağıtım başlatmaz. Sheet kaydı için Spreadsheet ID ve açıklama yeterlidir; GAS Web App'i dağıtan Google hesabı yalnızca o ID'yi açıp erişimi, dosya adını ve sekme metadata'sını doğrular. Bu Google hesabına görüntüleme izni verilmiş olmalıdır. İçerik kayıt sırasında okunmaz. Kaydedilen dosyalar varsayılan olarak sadece admin sohbetinde ve talep üzerine kullanılabilir. Kayıtlar `workspace\admin_registry.sqlite3` içinde tutulur.
-- Kayıtlı Sheet'lerin GAS tarafından açılabilmesi için `gas_project\src\core_tools.js` değişikliğini mevcut `gas_project\deploy.ps1` betiğiyle yükleyip Web App deployment'ını güncelleyin. Uygulama yalnızca admin kayıt defterinde bulunan tam ID'yi tekil onay olarak GAS'a iletir; kayıt silinince Sheet artık ajan araçlarına açılmaz.
+- Alıcılar `workspace\nora.sqlite3` yerel kişi defterinde tutulur. Başlangıç kaydı `Yusuf Akçakaya` olarak eklenir; kişi adı veya e-posta adresi defterde doğrulanmadan taslak oluşturulmaz. Kayıt bulunmazsa adres tahmin edilmez; aynı ada birden fazla kişi eşleşirse kullanıcıdan numaralı seçim istenir.
+- Yönetici panelindeki **Nora'yı Besle** alanı kalıcı plan ataması, geliştirme fikri, Sheet kaydı ve toplu kurum içi kişi ekleme sağlar. Planlar yalnızca yönetici sohbetlerine bağlam olarak eklenir; kendiliğinden kod değiştirme veya dağıtım başlatmaz. Sheet kaydı için Spreadsheet ID ve açıklama yeterlidir; GAS Web App'i dağıtan Google hesabı yalnızca o ID'yi açıp erişimi, dosya adını ve sekme metadata'sını doğrular. Bu Google hesabına görüntüleme izni verilmiş olmalıdır. İçerik kayıt sırasında okunmaz. Kaydedilen dosyalar varsayılan olarak sadece admin sohbetinde ve talep üzerine kullanılabilir. Kayıtlar `workspace\nora.sqlite3` içinde tutulur.
+- Kayıtlı Sheet'lerin GAS tarafından açılabilmesi için `gas_project\src\modules\sheets\sheet_tools.js` değişikliğini mevcut `gas_project\deploy.ps1` betiğiyle yükleyip Web App deployment'ını güncelleyin. Uygulama yalnızca admin kayıt defterinde bulunan tam ID'yi tekil onay olarak GAS'a iletir; kayıt silinince Sheet artık ajan araçlarına açılmaz.
 - Yönetici erişim ağı/kimlik doğrulama ayrıntıları modele aktarılmaz ve sohbet API'sinden dönen yanıtlarda, izlerde ve e-posta taslaklarında filtrelenir.
 - Kullanıcının açıkça istediği hatırlatmalar kişi defterinde doğrulanmış kurumsal adrese, yerel SQLite kuyruğundan vadesinde gönderilir. GAS yalnızca gerçek e-posta teslimi başına çağrılır; periyodik GAS scheduler trigger'ı kullanılmaz.
 - GAS manifestindeki `drive`, `documents` ve diğer yeni kapsamları `clasp push` ve mevcut deployment güncellemesiyle yayınlayın; Google'ın istediği OAuth izinlerini proje sahibi hesabıyla onaylayın. Dağıtım öncesi `clasp run authorizeNoraCapabilities` ile izinleri tek seferde onaylayıp oluşturma erişimini sınayın.
@@ -148,13 +174,13 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 - Gelecekte tüm görüntüleme erişimi olan dosyaları keşfetme ihtiyacı çıkarsa ayrı yapılandırma, kapsam/maliyet sınırları ve açık admin onayıyla planlanacaktır; bu özellik şu an etkin değildir.
 - Dış alıcıya mail gönderilemez.
 - Yeni yazma ve dinamik özellikler operatör onayı ile ilerler.
-- Komuta Merkezi `/api/gemini/models` uç noktası veya MCP'deki `list_gemini_models` araçlarıyla API anahtarına uygun Gemini modellerini listeler.
+- Komuta Merkezi `/api/v1/gemini/models` uç noktası veya MCP'deki `list_gemini_models` araçlarıyla API anahtarına uygun Gemini modellerini listeler.
 
 ## Gemini model yönlendirme ve kotalar
 
 - Kısa selamlaşma ve basit işler küçük Flash-Lite modellerinden başlar; standart sorgular `GEMINI_MODEL` ile tercih edilen modelden, çok adımlı analizler Gemini 4 Hydrogen / 3.8 Flash / 3.6 Flash sırasından yararlanır.
 - Model yalnızca API anahtarının model listesinde görünüyorsa ve yapılandırılmış RPM, TPM, RPD limitleri pozitifse seçilir. Mevcut limit profili, operatörün sağladığı kota tablosuna göre tanımlanmıştır; `0/0/0` olan modeller otomatik çağrılmaz.
-- `workspace\gemini_model_usage.sqlite3` model çağrılarını ve son 24 saatlik kota kullanımını tutar. TPM için istek öncesi muhafazakâr token tahmini, yanıt geldikten sonra API'nin gerçek token sayısı kullanılır; RPD koruması kayan 24 saat penceresidir. Yönetici panelinde sistem geneli ve IP başına model çağrısı/token özeti görünür.
+- `workspace\nora.sqlite3` model çağrılarını ve son 24 saatlik kota kullanımını tutar. TPM için istek öncesi muhafazakâr token tahmini, yanıt geldikten sonra API'nin gerçek token sayısı kullanılır; RPD koruması kayan 24 saat penceresidir. Yönetici panelinde sistem geneli ve IP başına model çağrısı/token özeti görünür.
 - Kota kullanım panelindeki sayaçlar yalnızca bu ajan örneğinin yerel çağrılarını sayar; AI Studio'daki diğer uygulama/istemci kullanımları bu sayaçlarda görünmez. Gerçek Gemini kota yanıtı modeli geçici olarak durdurur ve sıradaki uygun modele geçer.
 - Canlı ortamda 1-3 modelle sınırlamak için `.env` içine `GEMINI_ENABLED_MODELS=gemini-3.5-flash-lite,gemini-3.8-flash` gibi virgülle ayrılmış liste ekleyin. `GEMINI_MODEL` tercih edilen modeli belirler. Kota profili `GEMINI_MODEL_QUOTAS_JSON` ile model başına `rpm`, `tpm`, `rpd` alanları kullanılarak güncellenebilir.
 
@@ -187,16 +213,16 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 4. **FastAPI sunucusu ve güvenlik duvarı**
    - `kurumsal-ajan-mvp` dizininde sanal ortamı oluşturup etkinleştirin.
    - `pip install -r requirements.txt` çalıştırın.
-   - `.\venv\Scripts\python.exe -m uvicorn main:app --app-dir .\server --host 0.0.0.0 --port 7000` komutuyla başlatın.
+   - `.\venv\Scripts\python.exe -m uvicorn nora.api.app:app --app-dir .\server\src --host 0.0.0.0 --port 7000` komutuyla başlatın.
    - Windows Güvenlik Duvarı'nda TCP 7000 portuna yalnızca `Private` profil ve `LocalSubnet` için izin verin.
    - İstemciler sunucuyu `http://<bilgisayar-ip>:7000` adresinden açar; yönetici paneli sadece `192.168.1.54` kaynak IP'sine açıktır.
 
 ## Arka plan iyileştirme ve izleme
 
 - İç analiz/arka plan işlerinin kaynak kataloğu, kanıt kaydı ve yük yönetimi ilkeleri [`directives\INTERNAL_ANALYSIS.md`](directives/INTERNAL_ANALYSIS.md) içindedir. Gizli düşünce zinciri saklanmaz; yalnızca denetlenebilir özet ve kanıtlar kaydedilir.
-- Gece 19:00'da açık geliştirme fikirleri mevcut kota-duyarlı model yönlendiricisiyle değerlendirilir ve sonuç `workspace\development_ideas.sqlite3` içinde tutulur. Ajanın henüz sahip olmadığı yeni bir yetenek kullanıcı tarafından istendiğinde kısa bir geliştirme fikri otomatik kaydedilir; normal tek seferlik işler kaydedilmez. Kuyruk boşsa Gemini çağrısı yapılmadan oturum atlanır. Worker fikirleri değerlendirip büyük işler için plan oluşturabilir; kaynak kodu düzenlemez, komut çalıştırmaz, commit/push veya GAS dağıtımı yapmaz. Gece oturumunun çalışması için FastAPI sunucusu 19:00-07:00 aralığında açık olmalıdır.
-- Açık fikirler ve son değerlendirme raporu yerel Komuta Merkezi API'sinde `GET /api/development-ideas` üzerinden görülebilir; bu rapor otomatik dağıtım izni değildir.
+- Gece 19:00'da açık geliştirme fikirleri mevcut kota-duyarlı model yönlendiricisiyle değerlendirilir ve sonuç `workspace\nora.sqlite3` içinde tutulur. Ajanın henüz sahip olmadığı yeni bir yetenek kullanıcı tarafından istendiğinde kısa bir geliştirme fikri otomatik kaydedilir; normal tek seferlik işler kaydedilmez. Kuyruk boşsa Gemini çağrısı yapılmadan oturum atlanır. Worker fikirleri değerlendirip büyük işler için plan oluşturabilir; kaynak kodu düzenlemez, komut çalıştırmaz, commit/push veya GAS dağıtımı yapmaz. Gece oturumunun çalışması için FastAPI sunucusu 19:00-07:00 aralığında açık olmalıdır.
+- Açık fikirler ve son değerlendirme raporu yerel Komuta Merkezi API'sinde `GET /api/v1/development-ideas` üzerinden görülebilir; bu rapor otomatik dağıtım izni değildir.
 - Gündüz izleme Drive genelinde dosya adı envanteri yapmaz; yalnızca ana dizindeki `KASA_LBY_SHAHAT` ve `PROCUREMENT_DATA` Sheets'lerini kontrol eder. Bu iki dosyanın sekme keşifleri 30-90 saniye arayla, tek sekme kontrolleri 2-5 dakika arayla ve her döngüde tek iş olacak şekilde yayılır; henüz görülmemiş ve en uzun süredir kontrol edilmemiş izinli scope'lar öne alınır. Adminin ID ile eklediği dosyalar otomatik taranmaz.
 - Sekmeler başlangıçta dört saat sonra yeniden kontrol edilir. Satır artışı aralığı 30 dakika, 1 saat veya 2 saate indirir; satır sayısı sabitken dosya değişiklik zamanı güncellenirse 2 saat uygulanır. Değişmeyen sekmelerde aralık 8/16/24 saate kadar açılır. Dosya değişiklik zamanı çalışma kitabı düzeyinde olduğundan çok sekmeli dosyalarda yaklaşık bir aktivite göstergesidir. Worker yalnızca 09:00-18:00 yerel saatlerinde çalışır. Başlık satırları ilk kontrolde ve sonra 14 günde bir okunur; başlık değişikliği ve yinelenen başlıklar SQLite'ta izlenir.
-- Genel kontroller izinli iki Sheet için dosya/sekme metadata'sı ve seyrek başlık satırı alır; başka Drive dosyaları aranmaz. `PROCUREMENT_DATA` içindeki izinli `Data_Proc` sekmesi için mevcut tarih kalite özeti ayrıca çalışır. Bulgular `workspace\data_quality_monitor.sqlite3` içinde scope bazında tutulur, tekrarlı bildirim engellenir ve otomatik uyarı yalnızca doğrulanmış Yusuf'a gider.
+- Genel kontroller izinli iki Sheet için dosya/sekme metadata'sı ve seyrek başlık satırı alır; başka Drive dosyaları aranmaz. `PROCUREMENT_DATA` içindeki izinli `Data_Proc` sekmesi için mevcut tarih kalite özeti ayrıca çalışır. Bulgular `workspace\nora.sqlite3` içinde scope bazında tutulur, tekrarlı bildirim engellenir ve otomatik uyarı yalnızca doğrulanmış Yusuf'a gider.
 - Tüm görüntüleme erişimi olan Drive dosyalarını keşfetme, ileride ayrı bir admin yapılandırması, maliyet/kota sınırları ve izin politikasıyla planlanacaktır; şimdilik yalnızca adminin verdiği tam ID'ler eklenir. Gelen e-posta taraması yerel worker ve admin'in üst bilgi taraması talebiyle yapılır; Pub/Sub/webhook entegrasyonu kapsam dışıdır.

@@ -1,15 +1,6 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const test = require("node:test");
-const vm = require("node:vm");
-
-const sourceRoot = path.join(__dirname, "..", "gas_project", "src");
-const toolsSource = fs.readFileSync(path.join(sourceRoot, "core_tools.js"), "utf8");
-const schedulerSource = fs.readFileSync(
-  path.join(sourceRoot, "core_scheduler.js"),
-  "utf8",
-);
+const {loadGasSources} = require("../gas_project/tests/helpers/load_gas_sources");
 
 function createContext(overrides = {}) {
   const properties = new Map(overrides.properties || []);
@@ -28,9 +19,8 @@ function createContext(overrides = {}) {
     },
     ...overrides.services,
   };
-  const context = vm.createContext(services);
-  vm.runInContext(toolsSource, context);
-  vm.runInContext(schedulerSource, context);
+  const context = services;
+  loadGasSources(context);
   return { context, properties };
 }
 

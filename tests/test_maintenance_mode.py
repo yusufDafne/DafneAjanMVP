@@ -5,12 +5,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
 from fastapi.testclient import TestClient
 
-import main
-from maintenance_mode import MaintenanceStore
+import nora.api.app as main
+from nora.modules.administration.maintenance_mode import MaintenanceStore
 
 
 class MaintenanceStoreTests(unittest.TestCase):
@@ -75,7 +75,12 @@ class MaintenanceAPITests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.store = MaintenanceStore(Path(self.temporary.name) / "maintenance.sqlite3")
         self.store.set_manual(True, "Nora geçici bakımda.")
-        self.patcher = patch.object(main, "maintenance_store", self.store)
+        self.services = main.app.state.services
+        self.patcher = patch.object(
+            self.services,
+            "maintenance_store",
+            self.store,
+        )
         self.patcher.start()
 
     def tearDown(self):
@@ -89,10 +94,10 @@ class MaintenanceAPITests(unittest.TestCase):
     def test_public_chat_gets_maintenance_message_without_calling_agent(self):
         client = self.client("192.168.1.55")
         with (
-            patch.object(main.agent, "chat", new=AsyncMock()) as agent_chat,
-            patch.object(main.client_usage_store, "record") as record_usage,
+            patch.object(self.services.agent, "chat", new=AsyncMock()) as agent_chat,
+            patch.object(self.services.client_usage_store, "record") as record_usage,
         ):
-            response = client.post("/api/chat", json={"message": "Merhaba"})
+            response = client.post("/api/v1/chat", json={"message": "Merhaba"})
 
         self.assertEqual(response.status_code, 503)
         self.assertEqual(
@@ -109,18 +114,18 @@ class MaintenanceAPITests(unittest.TestCase):
     def test_admin_can_still_use_chat_and_manage_maintenance(self):
         client = self.client("192.168.1.54")
         with patch.object(
-            main.agent,
+            self.services.agent,
             "chat",
             new=AsyncMock(return_value={"answer": "Yönetici erişimi."}),
-        ) as agent_chat, patch.object(main.client_usage_store, "record"):
-            response = client.post("/api/chat", json={"message": "Durum?"})
+        ) as agent_chat, patch.object(self.services.client_usage_store, "record"):
+            response = client.post("/api/v1/chat", json={"message": "Durum?"})
 
         self.assertEqual(response.status_code, 200)
         agent_chat.assert_awaited_once()
-        self.assertEqual(client.get("/api/maintenance").status_code, 200)
+        self.assertEqual(client.get("/api/v1/maintenance").status_code, 200)
 
     def test_public_status_reports_maintenance_message(self):
-        response = self.client("192.168.1.55").get("/api/maintenance/status")
+        response = self.client("192.168.1.55").get("/api/v1/maintenance/status")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.json(),
@@ -133,7 +138,7 @@ class MaintenanceAPITests(unittest.TestCase):
         end = start + timedelta(hours=1)
 
         scheduled = client.post(
-            "/api/maintenance/windows",
+            "/api/v1/maintenance/windows",
             json={
                 "starts_at": start.isoformat(),
                 "ends_at": end.isoformat(),
@@ -149,7 +154,7 @@ class MaintenanceAPITests(unittest.TestCase):
                 for window in scheduled.json()["windows"]
             )
         )
-        cancelled = client.delete(f"/api/maintenance/windows/{window_id}")
+        cancelled = client.delete(f"/api/v1/maintenance/windows/{window_id}")
         self.assertEqual(cancelled.status_code, 200)
         self.assertFalse(
             any(
@@ -161,12 +166,12 @@ class MaintenanceAPITests(unittest.TestCase):
     def test_only_admin_can_schedule_maintenance(self):
         client = self.client("192.168.1.55")
         response = client.put(
-            "/api/maintenance/manual",
+            "/api/v1/maintenance/manual",
             json={"enabled": False},
         )
         self.assertEqual(response.status_code, 403)
-        self.assertEqual(client.get("/api/maintenance").status_code, 403)
-        self.assertEqual(client.get("/api/development-reviews").status_code, 403)
+        self.assertEqual(client.get("/api/v1/maintenance").status_code, 403)
+        self.assertEqual(client.get("/api/v1/development-reviews").status_code, 403)
 
 
 if __name__ == "__main__":

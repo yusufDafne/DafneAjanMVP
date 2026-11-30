@@ -8,9 +8,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
-from system_monitor import (
+from nora.modules.monitoring.system_monitor import (
     DISCOVERY_MAX_INTERVAL,
     DISCOVERY_MIN_INTERVAL,
     HEADER_INTERVAL,

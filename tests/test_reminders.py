@@ -5,10 +5,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
-from reminders import schedule_reminder
-from reminder_scheduler import ReminderStore
+from nora.modules.work.reminders import schedule_reminder
+from nora.modules.work.reminder_scheduler import ReminderStore
 
 
 YUSUF = {
@@ -28,8 +28,8 @@ class ReminderTests(unittest.IsolatedAsyncioTestCase):
             started_at = datetime.now(timezone.utc)
 
             with (
-                patch("reminders.resolve_recipient", return_value=YUSUF),
-                patch("reminders.reminder_store", store),
+                patch("nora.modules.work.reminders.resolve_recipient", return_value=YUSUF),
+                patch("nora.modules.work.reminders.reminder_store", store),
             ):
                 store.enqueue = enqueue
                 result = await schedule_reminder(
@@ -54,7 +54,7 @@ class ReminderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_does_not_schedule_for_ambiguous_contact(self):
         with patch(
-            "reminders.resolve_recipient",
+            "nora.modules.work.reminders.resolve_recipient",
             return_value={"status": "ambiguous", "options": []},
         ):
             result = await schedule_reminder("Yusuf", 10, "Hatırlat.")
@@ -63,7 +63,7 @@ class ReminderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_rejects_invalid_delay_before_contact_or_gas_lookup(self):
         with (
-            patch("reminders.resolve_recipient") as resolve,
+            patch("nora.modules.work.reminders.resolve_recipient") as resolve,
         ):
             with self.assertRaises(ValueError):
                 await schedule_reminder("Yusuf", True, "Hatırlat.")

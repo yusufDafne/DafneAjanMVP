@@ -5,9 +5,9 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
-from server.contact_store import (
+from nora.modules.contacts.contact_store import (
     find_contact_for_interests,
     get_contact_profile,
     list_internal_contacts,

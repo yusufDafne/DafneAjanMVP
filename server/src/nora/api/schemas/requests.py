@@ -1,0 +1,58 @@
+from datetime import datetime
+
+from pydantic import BaseModel, Field
+
+
+class ChatRequest(BaseModel):
+    message: str
+    session_id: str | None = Field(default=None, max_length=128)
+
+
+class ClaspDeployRequest(BaseModel):
+    approved: bool
+
+
+class GmailSendRequest(BaseModel):
+    approval_id: str
+    approved: bool
+
+
+class ManualMaintenanceRequest(BaseModel):
+    enabled: bool
+    message: str | None = Field(default=None, max_length=500)
+
+
+class ScheduledMaintenanceRequest(BaseModel):
+    starts_at: datetime
+    ends_at: datetime
+    message: str | None = Field(default=None, max_length=500)
+
+
+class AdminPlanRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    rationale: str = Field(min_length=1, max_length=1000)
+    bounded_scope: str = Field(min_length=1, max_length=3000)
+    acceptance_criteria: list[str] = Field(min_length=1, max_length=10)
+
+
+class AdminIdeaRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(min_length=1, max_length=4000)
+
+
+class AdminSheetRequest(BaseModel):
+    spreadsheet_id: str = Field(min_length=20, max_length=128)
+    description: str = Field(min_length=1, max_length=2000)
+
+
+class AdminContactEntry(BaseModel):
+    display_name: str = Field(default="", max_length=120)
+    email: str = Field(min_length=1, max_length=320)
+
+
+class AdminContactImportRequest(BaseModel):
+    contacts: list[AdminContactEntry] = Field(min_length=1, max_length=100)
+
+
+class DirectiveUpdateRequest(BaseModel):
+    content: str

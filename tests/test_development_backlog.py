@@ -7,11 +7,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
-from autonomous_jobs import NightlyImprovementWorker
-from agent_engine import AgentEngine
-from development_backlog import DevelopmentIdeaStore
+from nora.modules.planning.autonomous_jobs import NightlyImprovementWorker
+from nora.modules.conversations.agent_engine import AgentEngine
+from nora.modules.planning.development_backlog import DevelopmentIdeaStore
 
 
 class DevelopmentBacklogTests(unittest.TestCase):

@@ -1,0 +1,335 @@
+import re
+import secrets
+from pathlib import Path
+
+import httpx
+from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import JSONResponse
+
+from nora.adapters.google_apps_script.clasp_manager import deploy_with_approval
+from nora.adapters.google_apps_script.mcp_bridge import (
+    gas,
+    list_gemini_models_impl,
+)
+from nora.api.dependencies import get_services, require_admin
+from nora.api.schemas.requests import (
+    AdminContactImportRequest,
+    AdminIdeaRequest,
+    AdminPlanRequest,
+    AdminSheetRequest,
+    ClaspDeployRequest,
+    DirectiveUpdateRequest,
+)
+from nora.api.services import AppServices
+from nora.modules.contacts.contact_store import (
+    list_internal_contacts,
+    register_internal_contacts,
+)
+from nora.platform.config import (
+    DIRECTIVES_DIR,
+    WORKSPACE_DIR,
+    settings,
+)
+
+
+router = APIRouter()
+
+
+@router.get("/status", dependencies=[Depends(require_admin)])
+async def status(services: AppServices = Depends(get_services)):
+    ping = None
+    upper_mind_notification = None
+    latest_review = services.agent.development_ideas.latest_review()
+    try:
+        ping = await gas.call("ping")
+    except Exception as error:
+        ping = {"ok": False, "error": str(error)}
+        upper_mind_notification = await services.agent.notify_upper_mind(
+            "service_outage",
+            "GAS",
+        )
+    return {
+        "gas": ping,
+        "geminiConfigured": bool(settings.gemini_api_key),
+        "model": services.agent.active_model_name or services.agent.model_name,
+        "preferredModel": services.agent.model_name,
+        "enabledModels": services.agent.model_router.enabled_models,
+        "reminders": {
+            "scheduler": "local",
+            "workerRunning": services.reminder_scheduler.running,
+            "pendingByStatus": services.reminder_store.status_counts(),
+        },
+        "nightlyReview": {
+            "workerRunning": services.nightly_improvement_worker.running,
+            "openIdeaCount": services.agent.development_ideas.open_count(),
+            "latest": (
+                {
+                    key: latest_review[key]
+                    for key in (
+                        "run_date",
+                        "status",
+                        "model_name",
+                        "idea_count",
+                        "completed_at",
+                    )
+                }
+                if latest_review
+                else None
+            ),
+        },
+        "dataQualityMonitor": services.data_quality_monitor.status(),
+        "morningMail": {
+            "workerRunning": services.morning_mail_worker.running,
+            "scanWindow": "24/7",
+            "pollIntervalMinutes": "0-23 random (30-second minimum)",
+            "draftPlanningTime": "08:30",
+            "sendingPolicy": "operator_approval_required",
+            **services.scheduled_mail_store.status(),
+            **services.morning_mail_worker.status(),
+        },
+        "maintenance": services.maintenance_store.status(),
+        "usage": {
+            "geminiLast24Hours": services.agent.model_router.usage_summary(),
+            "geminiByIpLast24Hours": (
+                services.agent.model_router.usage_by_client_ip()
+            ),
+            "chatByIp": services.client_usage_store.summary(),
+        },
+        "upperMindNotification": upper_mind_notification,
+    }
+
+
+@router.get("/development-ideas", dependencies=[Depends(require_admin)])
+async def development_idea_status(services: AppServices = Depends(get_services)):
+    ideas = services.agent.development_ideas
+    return {
+        "openIdeas": ideas.open_ideas(limit=10),
+        "latestReview": ideas.latest_review(),
+    }
+
+
+@router.get("/development-reviews", dependencies=[Depends(require_admin)])
+async def development_review_history(services: AppServices = Depends(get_services)):
+    return {
+        "reviews": services.agent.development_ideas.review_history(limit=10)
+    }
+
+
+@router.get("/agentic-plans", dependencies=[Depends(require_admin)])
+async def agentic_plans():
+    folder = WORKSPACE_DIR / "agentic_plans"
+    if not folder.is_dir():
+        return []
+    return [
+        {"name": path.name, "content": path.read_text(encoding="utf-8")}
+        for path in sorted(folder.glob("*.md"), reverse=True)[:10]
+    ]
+
+
+@router.get("/admin/plans", dependencies=[Depends(require_admin)])
+async def list_admin_plans(services: AppServices = Depends(get_services)):
+    return {"plans": services.agent.admin_registry.list_plans()}
+
+
+@router.post("/admin/plans", dependencies=[Depends(require_admin)])
+async def assign_admin_plan(
+    body: AdminPlanRequest,
+    services: AppServices = Depends(get_services),
+):
+    try:
+        plan = services.agent.admin_registry.assign_plan(
+            body.title,
+            body.rationale,
+            body.bounded_scope,
+            body.acceptance_criteria,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {"plan": plan}
+
+
+@router.post(
+    "/admin/plans/{plan_id}/complete",
+    dependencies=[Depends(require_admin)],
+)
+async def complete_admin_plan(
+    plan_id: str,
+    services: AppServices = Depends(get_services),
+):
+    try:
+        plan = services.agent.admin_registry.complete_plan(plan_id)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Plan bulunamadı")
+    return {"plan": plan}
+
+
+@router.post("/admin/ideas", dependencies=[Depends(require_admin)])
+async def add_admin_idea(
+    body: AdminIdeaRequest,
+    services: AppServices = Depends(get_services),
+):
+    try:
+        idea = services.agent.development_ideas.add_idea(
+            body.title,
+            body.description,
+            source="admin-panel",
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {"idea": idea}
+
+
+@router.get("/admin/sheets", dependencies=[Depends(require_admin)])
+async def list_admin_sheets(services: AppServices = Depends(get_services)):
+    return {"sheets": services.agent.admin_registry.list_sheets()}
+
+
+@router.post("/admin/sheets", dependencies=[Depends(require_admin)])
+async def register_admin_sheet(
+    body: AdminSheetRequest,
+    services: AppServices = Depends(get_services),
+):
+    spreadsheet_id = body.spreadsheet_id.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{20,128}", spreadsheet_id):
+        raise HTTPException(status_code=400, detail="Geçerli bir Spreadsheet ID girin")
+    try:
+        inspection = await gas.call(
+            "sheet_inspect_by_id",
+            {
+                "spreadsheetId": spreadsheet_id,
+                "approvedSpreadsheetIds": [spreadsheet_id],
+            },
+        )
+    except (RuntimeError, ValueError, httpx.HTTPError) as error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Sheet erişimi doğrulanamadı: {error}",
+        ) from error
+    if (
+        not isinstance(inspection, dict)
+        or inspection.get("spreadsheetId") != spreadsheet_id
+        or not isinstance(inspection.get("spreadsheetName"), str)
+        or not inspection["spreadsheetName"].strip()
+        or not isinstance(inspection.get("tabs"), list)
+    ):
+        raise HTTPException(
+            status_code=502,
+            detail="GAS beklenen Sheet kimliği ve metadata yanıtını döndürmedi",
+        )
+    try:
+        sheet = services.agent.admin_registry.register_sheet(
+            spreadsheet_id,
+            inspection["spreadsheetName"],
+            body.description,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {"sheet": sheet, "tabs": inspection["tabs"]}
+
+
+@router.delete(
+    "/admin/sheets/{spreadsheet_id}",
+    dependencies=[Depends(require_admin)],
+)
+async def remove_admin_sheet(
+    spreadsheet_id: str,
+    services: AppServices = Depends(get_services),
+):
+    if not services.agent.admin_registry.remove_sheet(spreadsheet_id):
+        raise HTTPException(status_code=404, detail="Kayıtlı Sheet bulunamadı")
+    return {"removed": True}
+
+
+@router.get("/admin/contacts", dependencies=[Depends(require_admin)])
+async def admin_contacts():
+    return {"contacts": list_internal_contacts()}
+
+
+@router.post("/admin/contacts", dependencies=[Depends(require_admin)])
+async def add_admin_contacts(body: AdminContactImportRequest):
+    entries = [
+        {"displayName": contact.display_name, "email": contact.email}
+        for contact in body.contacts
+    ]
+    try:
+        contacts = register_internal_contacts(entries)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {"contacts": contacts}
+
+
+@router.get("/gemini/models", dependencies=[Depends(require_admin)])
+async def gemini_models(services: AppServices = Depends(get_services)):
+    if not settings.gemini_api_key:
+        return JSONResponse({"error": "GEMINI_API_KEY ayarlanmadı"}, status_code=400)
+    try:
+        models = await list_gemini_models_impl()
+        return {
+            "models": services.agent.model_router.describe_models(models),
+            "usageScope": (
+                "Yerel sayaç yalnızca bu ajan örneğinin kullanımlarını ölçer; "
+                "harici API kullanımları gerçek kota hatasında anlaşılır."
+            ),
+        }
+    except Exception as error:
+        return JSONResponse({"error": str(error)}, status_code=502)
+
+
+@router.get("/directives", dependencies=[Depends(require_admin)])
+async def directives():
+    return {
+        path.name: path.read_text(encoding="utf-8")
+        for path in DIRECTIVES_DIR.glob("*.md")
+    }
+
+
+@router.put("/directives/{name}", dependencies=[Depends(require_admin)])
+async def update_directive(name: str, body: DirectiveUpdateRequest):
+    if name not in {
+        "CONSTITUTION.md",
+        "CAPABILITIES_GAS.md",
+        "ESCALATION_PROTOCOL.md",
+    }:
+        return JSONResponse(
+            {"error": "Bilinen bir direktif dosyası değil"},
+            status_code=400,
+        )
+    path: Path = DIRECTIVES_DIR / name
+    path.write_text(body.content.strip() + "\n", encoding="utf-8")
+    return {"updated": True}
+
+
+@router.get("/escalations", dependencies=[Depends(require_admin)])
+async def escalations():
+    folder = WORKSPACE_DIR / "escalations"
+    return [
+        {"name": path.name, "content": path.read_text(encoding="utf-8")}
+        for path in sorted(folder.glob("*.md"))
+    ]
+
+
+@router.post("/clasp/deploy")
+def clasp_deploy(
+    body: ClaspDeployRequest,
+    x_clasp_deploy_token: str | None = Header(default=None),
+    _admin: None = Depends(require_admin),
+):
+    deploy_token = settings.clasp_deploy_token
+    if not deploy_token:
+        raise HTTPException(
+            status_code=503,
+            detail="CLASP_DEPLOY_TOKEN is not configured",
+        )
+    if not x_clasp_deploy_token or not secrets.compare_digest(
+        x_clasp_deploy_token,
+        deploy_token,
+    ):
+        raise HTTPException(status_code=403, detail="Invalid deployment token")
+    if not body.approved:
+        raise HTTPException(status_code=400, detail="Operator approval is required")
+    result = deploy_with_approval(approved=True)
+    if not result["success"]:
+        raise HTTPException(status_code=502, detail=result)
+    return result

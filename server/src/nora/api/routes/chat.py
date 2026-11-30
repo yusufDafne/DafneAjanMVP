@@ -1,0 +1,69 @@
+import hashlib
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
+
+from nora.adapters.gemini.model_router import client_ip_context
+from nora.api.dependencies import (
+    client_ip_from_request,
+    get_services,
+    is_admin_request,
+)
+from nora.api.schemas.requests import ChatRequest
+from nora.api.services import AppServices
+from nora.modules.administration.admin_access import (
+    sanitize_admin_access_details,
+)
+from nora.modules.conversations.agent_engine import sanitize_public_answer
+
+
+router = APIRouter()
+
+
+@router.post("/chat")
+async def chat(
+    request: ChatRequest,
+    http_request: Request,
+    services: AppServices = Depends(get_services),
+):
+    client_ip = client_ip_from_request(http_request)
+    is_admin = is_admin_request(http_request)
+    if not is_admin:
+        maintenance = services.maintenance_store.status()
+        if maintenance["active"]:
+            services.client_usage_store.record(
+                client_ip,
+                len(request.message),
+                len(maintenance["message"]),
+            )
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "maintenance": True,
+                    "answer": maintenance["message"],
+                },
+            )
+    context_token = client_ip_context.set(client_ip)
+    try:
+        memory_key = None
+        if client_ip:
+            memory_key = "ip-sha256:" + hashlib.sha256(
+                client_ip.encode("utf-8")
+            ).hexdigest()
+        result = await services.agent.chat(
+            request.message,
+            request.session_id,
+            memory_key=memory_key,
+            public_user=not is_admin,
+        )
+    finally:
+        client_ip_context.reset(context_token)
+    services.client_usage_store.record(
+        client_ip,
+        len(request.message),
+        len(str(result.get("answer", ""))),
+    )
+    if not is_admin:
+        result["answer"] = sanitize_public_answer(result.get("answer", ""))
+        result = {key: value for key, value in result.items() if key != "trace"}
+    return sanitize_admin_access_details(result)

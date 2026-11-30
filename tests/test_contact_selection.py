@@ -5,9 +5,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
-from agent_engine import AgentEngine
+from nora.modules.conversations.agent_engine import AgentEngine
 
 
 class ContactSelectionTests(unittest.TestCase):
@@ -67,7 +67,7 @@ class ContactSelectionTests(unittest.TestCase):
         }
 
         with patch(
-            "agent_engine.schedule_reminder",
+            "nora.modules.conversations.agent_engine.schedule_reminder",
             new_callable=AsyncMock,
             return_value=scheduled,
         ) as schedule:

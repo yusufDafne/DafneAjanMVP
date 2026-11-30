@@ -1,6 +1,6 @@
 import unittest
 
-from server.email_policy import validate_internal_email
+from nora.modules.mail.email_policy import validate_internal_email
 
 
 class ValidateInternalEmailTests(unittest.TestCase):

@@ -5,10 +5,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-SERVER_DIR = Path(__file__).resolve().parents[1] / "server"
+SERVER_DIR = Path(__file__).resolve().parents[1] / "server" / "src"
 sys.path.insert(0, str(SERVER_DIR))
 
-from clasp_manager import validate_dynamic_file
+from nora.adapters.google_apps_script.clasp_manager import validate_dynamic_file
 
 
 class ValidateDynamicFileTests(unittest.TestCase):
@@ -20,7 +20,10 @@ class ValidateDynamicFileTests(unittest.TestCase):
             source = dynamic_dir / "analysis.js"
             source.write_text("function inspectData() { return true; }", encoding="utf-8")
 
-            with patch("clasp_manager.GAS_ROOT", gas_root):
+            with patch(
+                "nora.adapters.google_apps_script.clasp_manager.GAS_ROOT",
+                gas_root,
+            ):
                 result = validate_dynamic_file(source)
 
         self.assertTrue(result["approved"])
@@ -33,7 +36,10 @@ class ValidateDynamicFileTests(unittest.TestCase):
             source = dynamic_dir / "analysis.gs"
             source.write_text("function inspectData() { return true; }", encoding="utf-8")
 
-            with patch("clasp_manager.GAS_ROOT", gas_root):
+            with patch(
+                "nora.adapters.google_apps_script.clasp_manager.GAS_ROOT",
+                gas_root,
+            ):
                 result = validate_dynamic_file(source)
 
         self.assertFalse(result["approved"])

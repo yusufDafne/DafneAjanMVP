@@ -1,11 +1,6 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const test = require("node:test");
-const vm = require("node:vm");
-
-const sourcePath = path.join(__dirname, "..", "src", "core_tools.js");
-const source = fs.readFileSync(sourcePath, "utf8");
+const {loadGasSources} = require("./helpers/load_gas_sources");
 
 function loadTools(overrides = {}) {
   const context = {
@@ -20,7 +15,7 @@ function loadTools(overrides = {}) {
     },
     ...overrides,
   };
-  vm.runInNewContext(source, context);
+  loadGasSources(context);
   return context;
 }
 

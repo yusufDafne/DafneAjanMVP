@@ -5,9 +5,9 @@ import time
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
-from reminder_scheduler import LocalReminderScheduler, ReminderStore
+from nora.modules.work.reminder_scheduler import LocalReminderScheduler, ReminderStore
 
 
 class ReminderSchedulerTests(unittest.TestCase):
