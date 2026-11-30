@@ -53,6 +53,14 @@ aktarır; bağımsız isteklerde geçmiş gönderilmez. Yerel geçmiş
 temizlenir ve son 10 tur dışındaki kayıtlar oturum başına silinir. Bu dosya Git'e
 eklenmez.
 
+IP anahtarlı mini hafıza, aynı ağ IP'sinden gelen sohbetleri hatırlama/önceki işlem
+isteklerinde bağlamlandırır. Kayıtlar en fazla 30 gün tutulur, IP başına en fazla son
+altı tur ve toplamda 3.000 karakterlik bağlam bütçesiyle sınırlandırılır. IP yalnızca
+kararlı bir tablo anahtarı olarak hashlenmiş biçimde saklanır. Mesaj metni IP hafızasına
+kayıtlıdır; `.env`, iç dizin, repo/dosya adı veya gizli trace normal kullanıcılara
+dökülmez. Gelecekte kullanıcı adı kimliği eklendiğinde aynı IP hafızasıyla devam
+edebilir.
+
 Hatırlatmalar ajan makinesindeki `workspace\reminders.sqlite3` dosyasına transaction ile kaydedilir. Tek worker vade zamanına kadar bekler; polling ya da GAS trigger'ı çalıştırmaz. Hatırlatma e-postası vadesinde GAS üzerinden gönderilir. Bilgisayar/sunucu kapalıysa kayıt kalır ve sunucu açılınca gecikmiş görev gönderilmeye çalışılır.
 
 Gönderim sırasındaki bağlantı kesintisinde e-postanın ulaşıp ulaşmadığı bilinmeyebilir. Yinelenen gönderimi önlemek için bu görev `NEEDS_REVIEW` durumuna alınır ve otomatik tekrar edilmez. GAS'ın açıkça kota/geçici hata döndürdüğü durumlarda en fazla üç gecikmeli tekrar yapılır. `GET /api/status` yerel scheduler durum sayılarını gösterir.

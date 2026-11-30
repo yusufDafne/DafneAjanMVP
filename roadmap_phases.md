@@ -62,6 +62,12 @@
     - Normal kullanıcı arayüzünde 200×200 sabit kutu içinde Nora paletli piksel maskot bulunur; masaüstü ve mobil boyutları ayrı, yatay yürüyüş ve el sallama animasyonları azaltılmış hareket tercihini gözetir.
     - Kişi defterine düşük etkili uzmanlık/sorumluluk/ilgi/karakteristik alanları eklendi. Yusuf'un ERP, backend ve yazılım uzmanlığı ile Dafne Mühendislik sistem geliştirme sorumluluğu başlangıç profiline yazıldı. Gerçek oturum kullanıcısı doğrulanmadığı için bu profil herkese uygulanmaz.
 
+16. **IP anahtarlı mini hafıza ve normal kullanıcı gizliliği — uygulandı, kontrollü v1**
+    - IP başına hashlenmiş hafıza anahtarı `workspace/conversation_context.sqlite3` içinde 30 gün TTL, son altı tur ve 3.000 karakter bağlam bütçesiyle tutulur.
+    - Hafıza yalnızca hatırlama/önceki işlem tipindeki isteklerde çağrılır; bağımsız sohbetlerde eski konuşma otomatik olarak Gemini bağlamına eklenmez.
+    - Normal kullanıcı yanıtları mutlak yollar, iç klasör/dizin yapısı, proje/dosya adları ve AGENT/CLAUDE/README gibi sistem dosyaları için ek temizleme filtresinden geçer.
+    - Gelecekte kullanıcı adı eklenirse IP hafıza anahtarı kullanıcı kimliğiyle ilişkilendirilebilecek şekilde tasarlanmıştır; şu aşamada yeni kimlik kanıtı eklenmez.
+
 ## Açık Fazlar
 
 13. **Veri indeksi ve teknik araştırma — planlı**

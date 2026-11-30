@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import ipaddress
 import os
 import re
@@ -15,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel, Field
 
-from agent_engine import AgentEngine
+from agent_engine import AgentEngine, sanitize_public_answer
 from autonomous_jobs import NightlyImprovementWorker
 from client_usage import ClientUsageStore
 from contact_store import initialize_contact_store
@@ -179,7 +180,17 @@ async def chat(request: ChatRequest, http_request: Request):
             )
     context_token = client_ip_context.set(client_ip)
     try:
-        result = await agent.chat(request.message, request.session_id)
+        memory_key = None
+        if client_ip:
+            memory_key = "ip-sha256:" + hashlib.sha256(
+                client_ip.encode("utf-8")
+            ).hexdigest()
+        result = await agent.chat(
+            request.message,
+            request.session_id,
+            memory_key=memory_key,
+            public_user=not is_admin_request(http_request),
+        )
     finally:
         client_ip_context.reset(context_token)
     client_usage_store.record(
@@ -188,6 +199,7 @@ async def chat(request: ChatRequest, http_request: Request):
         len(str(result.get("answer", ""))),
     )
     if not is_admin_request(http_request):
+        result["answer"] = sanitize_public_answer(result.get("answer", ""))
         result = {key: value for key, value in result.items() if key != "trace"}
     return result
 

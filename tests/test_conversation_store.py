@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 
 from conversation_store import ConversationStore
-from agent_engine import build_gemini_contents
+from agent_engine import build_gemini_contents, sanitize_public_answer
 
 
 class ConversationStoreTests(unittest.TestCase):
@@ -99,6 +99,41 @@ class ConversationStoreTests(unittest.TestCase):
             "Jeneratör, 3.950 LYD.",
         )
         self.assertEqual(len(greeting_contents), 1)
+
+    def test_ip_memory_is_bounded_and_recalled_for_history_cues(self):
+        self.store.add_ip_memory_turn(
+            "ip-sha256:test",
+            "Yusuf'a kasa durumunu söyleyen bir mail hazırla.",
+            "Yusuf'a konu ile ilgili taslak hazırlandı.",
+        )
+
+        memory = self.store.recent_ip_memory(
+            "ip-sha256:test",
+            "Daha önce ona mail atmış mıydım?",
+        )
+
+        self.assertEqual(len(memory), 2)
+        self.assertIn("Yusuf'a", memory[0]["content"])
+        self.assertEqual(
+            self.store.recent_ip_memory(
+                "ip-sha256:other",
+                "Daha önce atmış mıydım?",
+            ),
+            [],
+        )
+
+    def test_public_answer_sanitizes_paths_names_and_internal_terms(self):
+        answer = (
+            "C:\\Users\\Lenovo\\Documents\\SistemDafne\\dosya.xlsx "
+            "KASA_LBY_SHAHAT ve README.md adlı dosya yapısı görünmemeli."
+        )
+
+        sanitized = sanitize_public_answer(answer)
+
+        self.assertNotIn("C:\\Users", sanitized)
+        self.assertNotIn("KASA_LBY_SHAHAT", sanitized)
+        self.assertNotIn("README.md", sanitized)
+        self.assertIn("dizin gizli", sanitized)
 
 
 if __name__ == "__main__":

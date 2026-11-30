@@ -11,6 +11,25 @@ MAX_CONTEXT_TURNS = 2
 MAX_CONTEXT_CHARS = 5000
 MAX_STORED_MESSAGE_CHARS = 12000
 CONTEXT_TTL_SECONDS = 30 * 24 * 60 * 60
+IP_MEMORY_TTL_SECONDS = 30 * 24 * 60 * 60
+IP_MEMORY_TURNS = 6
+IP_MEMORY_CHARS = 3000
+IP_MEMORY_MAX_STORED_CHARS = 4000
+IP_MEMORY_CUES = (
+    "hatırla",
+    "hatırlıyor",
+    "hatırlıyorsun",
+    "mail atmış",
+    "mail göndermiş",
+    "e-posta atmış",
+    "e-posta göndermiş",
+    "önceki",
+    "daha önce",
+    "ne yaptık",
+    "ne yaptın",
+    "hangi",
+    "kimin",
+)
 
 CONTEXT_CUES = (
     "bunu",
@@ -83,6 +102,23 @@ class ConversationStore:
                     """
                     CREATE INDEX IF NOT EXISTS idx_conversation_session
                     ON conversation_messages (session_id, id)
+                    """
+                )
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS ip_memory_messages (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        memory_key TEXT NOT NULL,
+                        role TEXT NOT NULL CHECK(role IN ('user', 'model')),
+                        content TEXT NOT NULL,
+                        created_at REAL NOT NULL
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_ip_memory_key
+                    ON ip_memory_messages (memory_key, id)
                     """
                 )
 
@@ -170,6 +206,110 @@ class ConversationStore:
                 remaining -= len(bounded)
         selected.reverse()
         return selected
+
+    def add_ip_memory_turn(
+        self,
+        memory_key: str,
+        user_message: str,
+        assistant_message: str,
+    ) -> None:
+        if not memory_key:
+            return
+        now = time.time()
+        cutoff = now - IP_MEMORY_TTL_SECONDS
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS ip_memory_messages (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        memory_key TEXT NOT NULL,
+                        role TEXT NOT NULL CHECK(role IN ('user', 'model')),
+                        content TEXT NOT NULL,
+                        created_at REAL NOT NULL
+                    )
+                    """
+                )
+                connection.executemany(
+                    """
+                    INSERT INTO ip_memory_messages
+                        (memory_key, role, content, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        (
+                            memory_key,
+                            "user",
+                            self._bounded_memory_text(user_message),
+                            now,
+                        ),
+                        (
+                            memory_key,
+                            "model",
+                            self._bounded_memory_text(assistant_message),
+                            now,
+                        ),
+                    ),
+                )
+                connection.execute(
+                    "DELETE FROM ip_memory_messages WHERE created_at < ?",
+                    (cutoff,),
+                )
+                connection.execute(
+                    """
+                    DELETE FROM ip_memory_messages
+                    WHERE memory_key = ? AND id NOT IN (
+                        SELECT id FROM ip_memory_messages
+                        WHERE memory_key = ?
+                        ORDER BY id DESC
+                        LIMIT ?
+                    )
+                    """,
+                    (memory_key, memory_key, IP_MEMORY_TURNS * 2),
+                )
+
+    def recent_ip_memory(
+        self,
+        memory_key: str,
+        current_message: str,
+    ) -> list[dict[str, str]]:
+        if not memory_key:
+            return []
+        folded = " ".join((current_message or "").casefold().split())
+        if not any(cue in folded for cue in IP_MEMORY_CUES):
+            return []
+        cutoff = time.time() - IP_MEMORY_TTL_SECONDS
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.execute(
+                "DELETE FROM ip_memory_messages WHERE created_at < ?",
+                (cutoff,),
+            )
+            rows = connection.execute(
+                """
+                SELECT role, content
+                FROM ip_memory_messages
+                WHERE memory_key = ? AND created_at >= ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (memory_key, cutoff, IP_MEMORY_TURNS * 2),
+            ).fetchall()
+
+        remaining = IP_MEMORY_CHARS
+        selected = []
+        for role, content in reversed(rows):
+            if remaining <= 0:
+                break
+            bounded = content[:remaining]
+            if bounded:
+                selected.append({"role": role, "content": bounded})
+                remaining -= len(bounded)
+        return selected
+
+    @staticmethod
+    def _bounded_memory_text(content: str) -> str:
+        text = str(content or "").strip()
+        return text[:IP_MEMORY_MAX_STORED_CHARS]
 
     @staticmethod
     def _bounded_text(content: str) -> str:

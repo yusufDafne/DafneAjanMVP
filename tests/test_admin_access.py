@@ -98,7 +98,7 @@ class AdminAccessTests(unittest.TestCase):
                 "chat",
                 new=AsyncMock(
                     return_value={
-                        "answer": "Merhaba.",
+                        "answer": "C:\\repo\\dosya.xlsx için Merhaba.",
                         "trace": [{"tool": "internal_tool"}],
                     }
                 ),
@@ -107,7 +107,7 @@ class AdminAccessTests(unittest.TestCase):
         ):
             response = client.post("/api/chat", json={"message": "Merhaba"})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"answer": "Merhaba."})
+        self.assertEqual(response.json(), {"answer": "[dizin gizli] için Merhaba."})
 
 
 if __name__ == "__main__":

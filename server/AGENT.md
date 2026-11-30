@@ -9,6 +9,7 @@ Bu rehber `server/` ve altındaki Python/API bileşenleri içindir; üst kuralla
 - `autonomous_jobs.py` / `development_backlog.py`: gece değerlendirmesi, SQLite kuyruğu, yerel rapor ve plan çıktısı.
 - `maintenance_mode.py`: manuel ve zaman pencereli bakım durumu; kalıcı store `workspace/maintenance_mode.sqlite3`.
 - `client_usage.py` ve `request_context.py`: IP başına sohbet sayısı/karakter sayısı ve model çağrılarında istek IP bağlamı; yalnızca özet metrik tutulur. Model router gerçek kullanım verisini son 24 saat saklar.
+- `conversation_store.py`: oturum bağlamı 30 gün ve en son 2 turla sınırlıdır. IP mini hafızası ayrıca hashlenmiş IP anahtarıyla 30 gün/altı tur/3.000 karakter bütçesiyle sınırlıdır; yalnızca hatırlama/önceki işlem sorularında kullanılır.
 - `system_monitor.py`, `reminders.py`, `reminder_scheduler.py`, `scheduled_mail.py`: bağımsız salt-okunur izleme ve yerel worker akışları.
 - `static/AGENT.md`: tarayıcı arayüzüyle ilgili kurallar.
 
@@ -21,6 +22,7 @@ Bu rehber `server/` ve altındaki Python/API bileşenleri içindir; üst kuralla
 - Worker hatasını sessizce başarıya çevirmeme. Bildirim başarısızsa logla; gizli hata ayrıntısını kullanıcıya veya e-postaya dökme.
 - Gece raporu ve planları inceleme içindir. Harici modele kaynak dosyası, anahtar veya kimlik bilgisi gönderme; otomatik dosya düzenleme/komut çalıştırma ekleme.
 - Uygulama süreçlerini kendin başlatıp/sonlandırma; mevcut `7000` sunucusunu kullanıcı açıkça istemedikçe elleme.
+- Normal kullanıcı cevaplarını iç dizin, mutlak yol, proje/dosya adı ve sistem dokümantasyonu açığa çıkarma filtresinden geçir; yönetici yanıtlarını genel gizlilik filtresiyle bozma.
 
 ## Doğrulama
 

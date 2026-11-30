@@ -6,6 +6,7 @@ import os
 import secrets
 import sqlite3
 import time
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,39 @@ def build_gemini_contents(
         parts=[types.Part(text=message)],
     ))
     return contents
+
+
+PUBLIC_INTERNAL_PATTERNS = (
+    re.compile(r"[A-Za-z]:[\\/][^\s<>{}\[\]]+", re.I),
+    re.compile(r"(?:^|[\s`])(?:/|\\{1,2})[^ \n`]+", re.I),
+)
+PUBLIC_INTERNAL_TERMS = (
+    "Kurumsal Ajan MVP",
+    "KURUMSAL_AJAN_YONETIM",
+    "AGENT_SCHEDULER",
+    "AGENT_AUDIT_LOG",
+)
+
+
+def sanitize_public_answer(answer: str) -> str:
+    text = str(answer or "").strip()
+    for pattern in PUBLIC_INTERNAL_PATTERNS:
+        text = pattern.sub("[dizin gizli]", text)
+    for term in PUBLIC_INTERNAL_TERMS:
+        text = text.replace(term, "[internal]")
+    text = re.sub(
+        r"\b(?:KASA_LBY_SHAHAT|PROCUREMENT_DATA)\b",
+        "[izinli veri kaynağı]",
+        text,
+        flags=re.I,
+    )
+    text = re.sub(
+        r"\b(?:\.env|CLAUDE\.md|AGENT\.md|README\.md|roadmap_phases\.md)\b",
+        "[dosya gizli]",
+        text,
+        flags=re.I,
+    )
+    return text
 
 
 class AgentEngine:
@@ -126,7 +160,7 @@ class AgentEngine:
         )
         return response
 
-    def load_system_instruction(self) -> str:
+    def load_system_instruction(self, public_user: bool = False) -> str:
         parts = []
         identity = load_agent_identity()
         parts.append(
@@ -166,6 +200,17 @@ class AgentEngine:
             path = ROOT / "directives" / name
             if path.exists():
                 parts.append(path.read_text(encoding="utf-8"))
+        if public_user:
+            parts.append(
+                "# Normal Kullanıcı Gizlilik Sınırı\n"
+                "Bu kullanıcı yönetici değildir. İç klasörleri, dosya dizinlerini, "
+                "mutlak yolları, repo/dizin adlarını, yapılandırma dosyalarını "
+                "AGENT.md/CLAUDE.md/README gibi proje dosyalarını veya diğer "
+                "Drive dosyalarının adlarını açıklama. Dosya adlarını doğrulama veya "
+                "gizli sistem yapısını anlatma. Yalnızca kullanıcıyla ilgili izinli "
+                "sonuçları sade ve yüksek seviyede sun. İç hata, trace, secret veya "
+                "kimlik bilgisi verme."
+            )
         memory = ROOT / "workspace" / "MEMORY_LOG.md"
         if memory.exists():
             parts.append("# Bellek\n" + memory.read_text(encoding="utf-8"))
@@ -611,6 +656,7 @@ class AgentEngine:
         session_id: str,
         pending_emails: list[dict],
         user_message: str | None = None,
+        memory_key: str | None = None,
     ) -> dict:
         self.last_trace.append({"step": "answer", "detail": answer})
         pending_choice = self.pending_contact_choices.get(session_id)
@@ -622,6 +668,8 @@ class AgentEngine:
         self.audit("chat_response", {"answer": audit_answer})
         if user_message is not None:
             context_answer = answer
+            if getattr(self, "_chat_public_user", False):
+                context_answer = sanitize_public_answer(context_answer)
             if pending_emails:
                 context_answer += "\n\nTaslak e-posta:"
                 for draft in pending_emails:
@@ -633,6 +681,13 @@ class AgentEngine:
                 user_message,
                 context_answer,
             )
+            memory_key = memory_key or getattr(self, "_chat_memory_key", None)
+            if memory_key:
+                self.conversation_store.add_ip_memory_turn(
+                    memory_key,
+                    user_message,
+                    context_answer,
+                )
 
         choices = None
         if pending_choice:
@@ -655,13 +710,27 @@ class AgentEngine:
             "sessionId": session_id,
         }
 
-    async def chat(self, message: str, session_id: str | None = None) -> dict:
+    async def chat(
+        self,
+        message: str,
+        session_id: str | None = None,
+        memory_key: str | None = None,
+        public_user: bool = False,
+    ) -> dict:
         session_id = session_id.strip() if session_id else ""
         session_id = session_id or secrets.token_urlsafe(24)
+        self._chat_memory_key = memory_key
+        self._chat_public_user = public_user
         self.last_trace = [{"step": "received", "message": message}]
         self.audit("chat_request", {"message": message})
         pending_emails = []
         prior_context = self.conversation_store.recent_context(session_id, message)
+        ip_memory = self.conversation_store.recent_ip_memory(
+            memory_key,
+            message,
+        )
+        if ip_memory:
+            prior_context = prior_context + ip_memory
 
         pending_choice = self.pending_contact_choices.get(session_id)
         if pending_choice:
@@ -936,7 +1005,7 @@ class AgentEngine:
                 complexity = classify_request(message)
                 available_models = await self._available_model_names()
                 config = types.GenerateContentConfig(
-                    system_instruction=self.load_system_instruction(),
+                    system_instruction=self.load_system_instruction(public_user),
                     tools=tools,
                 )
                 response = self._generate_content(
