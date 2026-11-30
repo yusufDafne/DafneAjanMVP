@@ -1,6 +1,5 @@
 #!/bin/sh
 set -eu
-export GIT_TERMINAL_PROMPT=0
 
 upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
 if [ -z "$upstream" ]; then
