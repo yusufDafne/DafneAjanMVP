@@ -161,7 +161,7 @@ class AdminRegistryStore:
         ):
             raise ValueError("Geçerli bir Google Spreadsheet ID gereklidir")
         clean_id = spreadsheet_id.strip()
-        clean_name = self._bounded_text(display_name, "Tablo adı", 120)
+        clean_name = self._bounded_text(display_name, "Tablo adı", 500)
         clean_description = self._bounded_text(description, "Tablo amacı", 2000)
         now = time.time()
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:

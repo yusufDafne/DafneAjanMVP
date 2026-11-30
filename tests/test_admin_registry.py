@@ -51,6 +51,18 @@ class AdminRegistryStoreTests(unittest.TestCase):
         self.assertTrue(self.store.remove_sheet(spreadsheet_id))
         self.assertIsNone(self.store.get_sheet(spreadsheet_id))
 
+    def test_registered_sheet_supports_long_auto_detected_names(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+        detected_name = "Shared workbook " + ("operations " * 15)
+
+        sheet = self.store.register_sheet(
+            spreadsheet_id,
+            detected_name,
+            "Admin-inceleme kaynağı.",
+        )
+
+        self.assertEqual(sheet["displayName"], detected_name.strip())
+
     def test_invalid_sheet_id_and_empty_plan_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "Spreadsheet ID"):
             self.store.register_sheet("short", "Test", "Amaç")

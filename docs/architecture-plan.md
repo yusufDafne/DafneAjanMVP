@@ -1,138 +1,229 @@
-# Server ve Google Apps Script mimari planı
+# Nora server ve Apps Script mimarisi
 
-## Amaç ve kapsam
+## Mimari kararı
 
-Bu belge hedef yapıyı ve güvenli taşıma sırasını tanımlar; mevcut dosyaları şimdi
-taşımaz. Her taşıma adımı mevcut API sözleşmesini, veri erişim sınırlarını ve
-dağıtım davranışını koruyarak ayrı ayrı test edilmelidir.
+Bu çalışma üretim öncesi mimari yenileme olarak ele alınacaktır. Plan, veritabanı
+şemaları, modül sınırları, Python import yolları, HTTP API'leri ve GAS action
+sözleşmelerinde geriye dönük uyumluluk gerektirmez. Varsayım, şu ana kadar yalnızca
+örnek/test verisinin üretilmiş olduğu ve korunması gereken üretim verisi
+bulunmadığıdır. Gerçek kullanıcı verisi veya aktif entegrasyon tespit edilirse
+yeniden yapılandırmadan önce ayrıca envanter ve yedekleme kararı alınmalıdır.
 
-## Mevcut durum
+Hedef; tek bir **modüler monolit** ile başlamak, işleri API'den bağımsız ve kalıcı
+bir iş kuyruğunda yürütmek, servisler ve veri kaynakları çoğaldığında aynı modül
+sınırlarını ayrı süreçlere/altyapıya taşıyabilmektir. İlk aşamada mikroservis
+dağıtımı, gereksiz soyutlama veya henüz bağlı olmayan servisler için boş adapter
+oluşturulmayacaktır.
 
-- FastAPI uygulaması ve worker'ların oluşturulması `server/main.py` içinde
-  birleşmiştir. Mevcut başlatma komutu `uvicorn main:app --app-dir .\server`
-  olduğundan bu modül geriye uyumlu giriş noktası olarak kalmalıdır.
-- Ajan, kişi/iletişim, posta, bakım, hatırlatma, izleme, kullanım ve geliştirme
-  kayıtlarına ait kodlar `server/` kökünde yan yana durur. API rotaları, uygulama
-  kurulumu ve bazı kalıcı store'lar aynı modüller arasında sıkı bağ oluşturur.
-- GAS'ta `.clasp.json` tek `scriptId` ve `src/` kökünü gösterir; `src/appsscript.json`
-  tek manifesttir. `core_gateway.gs` tek `doPost` ve action-handler tablosunu taşır.
-  `deploy.ps1` aynı mevcut Web App deployment'ını günceller.
-- `workspace/` veritabanları, raporlar ve planlar çalışma zamanı verisidir; kaynak
-  kodu veya dağıtım paketi olarak Git'e eklenmemelidir.
+## Hedef Python yapısı
 
-## Python hedef yapısı
+Uygulama, `server/src/nora/` altında gerçek bir Python paketi olur. Repo kökünde
+uygulama bağımlılıkları, test yapılandırması ve çalışma/deploy komutları
+tanımlanır. Mevcut `server/main.py` merkezli düzen ve eski import yolları yeni
+yapıya taşınırken kaldırılır; Uvicorn başlatma komutu ve test importları yeni
+paket yoluna göre birlikte güncellenir.
 
 ```text
 server/
-  main.py                    # Uvicorn için geriye uyumlu giriş noktası
-  app.py                     # create_app, lifespan ve bağımlılıkların kurulumu
-  api/
-    dependencies.py          # Kimlik/yetki bağımlılıkları
-    routers/                 # HTTP uçları; ince yönlendirme ve doğrulama
-    schemas/                 # İstek/yanıt tipleri
-  core/
-    settings.py              # Ortam yapılandırması
-    access.py                # Admin erişimi ve ortak güvenlik kuralları
-    errors.py                # Ortak hata sözleşmeleri
-  features/
-    agent/                   # Sohbet akışı, kimlik ve konuşma belleği
-    contacts/                # Kişi kaydı, çözümleme ve profiller
-    development/             # Fikir kuyruğu, planlar ve gece değerlendirmesi
-    mail/                    # Politika, şablon, posta servisi ve worker
-    maintenance/              # Bakım durumu ve zamanlaması
-    monitoring/               # Veri kalitesi ve izleme
-    reminders/                # Hatırlatma servisi ve worker
-    usage/                    # Kullanım ölçümleri
-  integrations/
-    gas/                      # GAS HTTP adapter'ı ve action sözleşmeleri
-    gemini/                   # Model kataloğu ve model router
-    clasp/                    # Onaylı yerel dağıtım adapter'ı
-  static/                     # Web arayüzü ve görsel varlıklar
+  src/
+    nora/
+      __init__.py
+      bootstrap.py             # Uygulama kurma ve dependency wiring
+      api/
+        app.py                 # HTTP uygulaması ve middleware
+        routes/                # versioned HTTP routes
+        schemas/               # İstek/yanıt DTO'ları
+        dependencies.py        # Auth ve request-scoped bağımlılıklar
+      modules/
+        conversations/         # Sohbet oturumu ve bağlam politikası
+        work/                  # İş kaydı, durum geçişleri ve öncelik
+        planning/              # Planlama, kapasite ve takvim politikası
+        sources/               # Kaynak kataloğu, izinler ve freshness
+        contacts/              # Kişi, rol ve alıcı doğrulama
+        mail/                  # Gelen kutusu, taslak/yanıt ve posta politikası
+        reports/               # Analiz çıktıları ve paylaşım kuralları
+        monitoring/            # Kontroller, bulgular ve tekilleştirme
+        administration/        # Admin kayıtları ve manuel tetikleyiciler
+      platform/
+        config.py              # Ortam ayarları ve doğrulama
+        database/              # Bağlantı, transaction ve sürümlü şema
+        auth/                  # Taşıma/kimlik doğrulama ortak altyapısı
+        queue/                 # Kalıcı iş kuyruğu ve worker protokolü
+        observability/         # Yapılandırılmış log, metric ve tracing
+      adapters/
+        google_apps_script/    # GAS HTTP client ve sözleşme eşlemesi
+        gemini/                # Model sağlayıcı adapter'ı ve kota
+        windows/                # Yerel servis/scheduler entegrasyonları gerekirse
+      web/                     # Statik arayüz ve template'ler
+  migrations/                  # Üretim öncesi ilk şema ve sonraki geçişler
+  tests/
+    unit/
+    integration/
+    contract/
+    end_to_end/
 ```
 
-Her `features/<alan>/` paketi yalnızca gerçekten gereken `router.py`, `service.py`,
-`repository.py` ve `worker.py` dosyalarını içermelidir; boş/şablon katmanlar
-oluşturulmamalıdır. Bir alanın testleri aynı alanı izlemeli, API ve entegrasyon
-testleri ayrıca ayrılmalıdır.
+Her `modules/<alan>/` kendi iş kurallarına, use-case'lerine ve repository
+arayüzlerine sahip olur. Modüller birbirlerinin tablolarına veya iç fonksiyonlarına
+doğrudan erişmez; gereken iş akışları açık application service veya tanımlı
+port/event sözleşmeleri üzerinden kurulur. API katmanı doğrulama ve HTTP
+eşlemesinden, adapter'lar dış servis protokollerinden sorumludur. `bootstrap.py`
+somut implementasyonları bağlar. Bağımlılık yönü dış katmanlardan içe doğrudur;
+domain kuralları FastAPI, SQLite, GAS veya Gemini SDK'sına bağımlı olmaz.
 
-Bağımlılık yönü `api → feature service → domain/repository veya integration
-protocol` olmalıdır. `app.py` somut adapter ve worker'ları bağlar. Domain kodu
-FastAPI `Request` nesnesi, route modülleri veya global uygulama durumunu doğrudan
-ithal etmemelidir. Worker'lar HTTP rotalarını çağırmak yerine aynı service
-fonksiyonlarını kullanmalıdır. SQLite şeması ve geçiş sorumluluğu ilgili feature
-repository'sinde kalmalıdır.
+### Veri ve iş yürütme
 
-## Google Apps Script hedef yapısı ve çalışma zamanı sınırı
+- Başlangıçta tek bir SQLite veritabanı, WAL ve açık transaction sınırları
+  kullanılabilir. Modüller tablolarının/repository'lerinin sahibi olur; başka
+  modülün tablosuna doğrudan SQL yazılmaz. Dosya konumu ve bağlantı ayarları
+  konfigürasyondan gelir, kaynak koda sabitlenmez.
+- Şema sürümlenir. Üretim öncesinde mevcut örnek DB'leri migrate etmeye çalışmak
+  yerine yeni şema sıfırdan kurulur ve gerekiyorsa açıkça tanımlanmış seed verisi
+  yüklenir. Gerçek veri oluştuğunda tüm sonraki değişiklikler kontrollü migration
+  ile yapılır.
+- Kalıcı `work_item` kuyruğu; öncelik, durum, deneme sayısı, lease/timeout,
+  idempotency anahtarı, iptal ve onay bekleme durumlarını saklar. Worker yeniden
+  başladığında yarım işi güvenli biçimde sürdürebilir veya tekrar kuyruğa alabilir.
+- Etkileşimli sohbet en yüksek öncelikte kalır. Ağır analiz ve periyodik
+  kontroller kuyrukta sınırlı eşzamanlılıkla çalışır; scheduler zamanı ve kapasite
+  politikasını deterministik uygular. Model plan önerebilir, ancak keyfi zamanda
+  çalışma veya kaynak kotasını aşma yetkisi olmaz.
+- İlk dağıtım tek Windows makinesinde API, scheduler ve worker'ı ayrı komut/
+  süreçler olarak çalıştırabilecek şekilde tasarlanır. Düşük yükte süreçler aynı
+  hostta kalır. Kuyruk veya SQLite çoklu yazma sınırına yaklaşınca repository/
+  queue adapter'ı PostgreSQL ve harici kuyruğa taşımak için açık genişleme
+  noktası olur; bugünden mikroservislere bölünmez.
 
-GAS klasörleri yalnızca yerel kaynak organizasyonudur; ayrı çalışma zamanı,
-erişim sınırı veya OAuth kapsamı değildir. Proje tek `scriptId`, tek
-`appsscript.json`, tek global Apps Script çalışma zamanı ve tek Web App
-deployment'ı olarak kalır. Manifestteki `oauthScopes` proje genelindedir; bir
-dosyayı veya klasörü ayırmak onun izinlerini daraltmaz. Global fonksiyon ve
-değişken adları tüm `.gs` dosyalarında çakışabilir.
+### Ajan ve entegrasyon sınırları
 
-Planlanan yerel kaynak bölümleri:
+Her araç kabiliyeti kayıtlı bir capability sözleşmesi taşır: ad, açıklama,
+parametre şeması, yetki seviyesi, veri sınıfı, kota/zaman sınırı, yan etki
+sınıfı ve doğrulama adımları. Model yalnızca bu kayıtlı araçları çağırabilir;
+serbest Python/shell çalıştırma veya rastgele URL çağırma kabiliyeti verilmez.
+
+Her veri kaynağı katalogda amaç, owner, sınıflandırma, izinli operasyonlar,
+şema sürümü/alan anlamı, güncellik hedefi, satır sınırı ve maliyet bilgisiyle
+tanımlanır. Ham tabloyu kalıcı katalog veya modele kopyalamak yerine iş için
+gereken dar aralık okunur. Kaynak adapter'ı doğrulanmış sözleşmenin dışına
+çıkamaz.
+
+İç analiz kaydı ham düşünce zinciri değil; kısa plan, kanıt referansları,
+varsayımlar, güven seviyesi, maliyet, sonuç ve takip durumudur. Ham posta gövdesi,
+kimlik bilgisi, mesaj içeriği veya gereksiz kişisel veri loglanmaz. Üretilecek
+Drive dosyası, e-posta gönderimi/paylaşımı ve deployment gibi dış etkili işlemler
+belirlenmiş kullanıcı isteği veya operatör onayı kapısından geçer. İlgili kişi
+listesi doğrulanana kadar otomatik bildirim alıcısı tahmin edilmez.
+
+## HTTP API ve uygulama sözleşmeleri
+
+Üretim öncesinde endpoint'ler yeni sözleşmeyle düzenlenebilir. Dışarıya açılan
+sunucu API'si ilk yayından itibaren `/api/v1/` altında şemalı request/response,
+ortak hata biçimi, request ID, sayfalama/sonuç sınırı ve açık auth kuralları
+kullanır. Bu, mevcut yayımlanmamış endpoint'leri koruma yükümlülüğü değildir;
+ilk canlı sürümden itibaren verilen sözleşmenin bilinçli sürümlenmesidir.
+
+GAS action zarfı da Python client ve GAS birlikte güncellenerek netleştirilir:
+
+```json
+{
+  "version": 1,
+  "action": "sheets.procurement.latest",
+  "requestId": "generated-id",
+  "params": {}
+}
+```
+
+Başarı ve hata yanıtları ayrı, tipli alanlar taşır; hata yanıtı başarı gibi
+görünmez. Her action parametre doğrulaması, allowlist, erişim kontrolü, yanıt
+boyutu/süre sınırı ve idempotency gereksinimini tanımlar. Python GAS adapter'ı
+bu sözleşmeyi tek noktada uygular.
+
+## GAS proje mimarisi
+
+GAS tarafında yerel kaynak klasörleri organizasyon sağlar; güvenlik veya modül
+izolasyonu sağlamaz. Bir Apps Script projesi tek `scriptId`, tek
+`appsscript.json`, tek global çalışma zamanı, tek OAuth scope listesi ve tek Web
+App deployment olarak kalır. Global fonksiyon/değişken adları çakışabilir.
+Mevcut sabit Web App URL'sinin korunması için yayın sırasında var olan deployment
+ID güncellenir; klasör bazında proje veya deployment açılmaz.
 
 ```text
 gas_project/
-  .clasp.json              # Tek scriptId; rootDir ./src
-  deploy.ps1               # Aynı deployment ID'sini günceller
+  .clasp.json               # Tek scriptId ve tek src rootDir
+  deploy.ps1                # Onaylı, sabit deployment ID'yi güncelleyen akış
   src/
-    appsscript.json        # Tek ve ortak kapsam listesi
-    gateway/               # Tek doPost ve action dispatch
-    core/                  # Kimlik doğrulama, ortak doğrulama/yanıt
-    sheets/                # Okuma, allowlist, procurement ve izleme
-    drive/                 # Salt-okunur arama ve sınırlandırılmış çıktılar
-    mail/                  # Gmail okuma ve onaylı gönderim action'ları
-    scheduler/             # Yalnızca kullanılan ortak tetikleyici işleri
-  tests/                   # Action/domain testleri
+    appsscript.json         # Tek ortak scope listesi
+    entrypoints/
+      web_app.js            # Tek doPost / Web App girişi, clasp ile SERVER_JS
+    platform/
+      authentication.js
+      response.js
+      validation.js
+    modules/
+      sheets/               # Okuma, procurement, izleme
+      drive/                # Arama ve sınırlandırılmış çıktı oluşturma
+      gmail/                # Okuma ve onaylı yazma
+      scheduler/            # Proje tetikleyicileri
+  tests/
+    unit/
+    contract/
 ```
 
-Taşıma başlamadan önce clasp'in `src/` altındaki iç içe dosyaları aynı Apps Script
-projesine nasıl yüklediği doğrulanmalıdır. Araç klasör hiyerarşisini güvenilir
-biçimde korumuyorsa dosyalar `src/` altında kalır ve `sheets_read.gs`,
-`mail_send.gs` gibi ad önekleriyle gruplanır. Hangi yerel biçim seçilirse seçilsin,
-ikinci `.clasp.json`, ikinci deployment veya klasör başına manifest/kapsam
-oluşturulmaz.
+Bu ağaç uygulanmadan önce clasp'in `src/` altındaki iç içe dosyaları aynı Apps
+Script projesine yüklemesi, var olan test harness'inin bunları ortak global
+bağlamda çalıştırması doğrulanır. Klasör yükleme desteği güvenilir değilse aynı
+modül sınırları `sheets_`, `drive_`, `gmail_` gibi dosya/fonksiyon önekleriyle
+`src/` altında düz biçimde uygulanır. Kaynakları tek dosyaya yığmak veya her
+modüle ayrı `.clasp.json` açmak çözüm değildir.
 
-`doPost` tek giriş kapısı olarak kalır. Yeni action önce doğrulanmış parametre,
-yetki kapsamı, satır/yanıt boyutu sınırı ve hata sözleşmesiyle tanımlanır; sonra
-dispatch tablosuna eklenir. Yardımcı global adları alan öneki kullanmalı ve
-birbirinden bağımsız test dosyaları dahi aynı proje global kapsamını taklit eden
-Node VM bağlamında birlikte yüklenerek isim çakışması açısından doğrulanmalıdır.
-Dinamik veri kaynağı kaydı yeni Apps Script projesi veya ek OAuth scope anlamına
-gelmez; mevcut sunucu kayıt defteri ve mevcut gateway'den geçen izinli bir çağrıdır.
+Tek gateway action'ı allowlist üzerinden yönlendirir. Yardımcı fonksiyonlar
+modül öneki kullanır; action adı, request/response şeması ve hata kodları Node
+contract testleriyle doğrulanır. Tüm GAS kaynakları aynı proje global scope'unu
+taklit eden test bağlamında birlikte yüklenir; OAuth kapsam değişiklikleri
+yalnızca ilgili ürün izni ve operatör onayıyla yapılır.
 
-## Aşamalı taşıma planı
+## Uygulama ve geçiş sırası
 
-1. **Sözleşmeleri sabitle:** Başlatma komutu, HTTP endpoint'leri, worker yaşam
-   döngüsü, SQLite dosyaları/şemaları, GAS action isimleri ve `.clasp.json`
-   deployment bağını kısa bir envanter ve regresyon testleriyle koru.
-2. **Paket iskeleti:** `api`, `core`, `features` ve `integrations` için paketleri
-   aç; mevcut kodu henüz taşımadan `main.py` girişini koru. Yeni modüller için
-   bağımlılık yönü ve test yerleşimini uygula.
-3. **API ve uygulama kurulumu:** Her feature router'ını birer birer `main.py`'den
-   çıkar; `app.py` worker'ları/adapter'ları kurar, `main.py` eski import ve Uvicorn
-   sözleşmesini geçici olarak dışa aktarır. Her adımda admin/public erişim testleri
-   ve worker lifecycle testleri çalıştırılır.
-4. **Feature kümeleri:** Önce düşük riskli store'lar, sonra kişiler/posta/planlama,
-   ardından agent orchestration ve izleme taşınır. İçe aktarımları güncelle; testler
-   ve arama artık eski modülü kullanmadığını kanıtlamadan uyumluluk katmanını kaldırma.
-5. **GAS alanları:** Önce tek bir action kümesini yerel klasöre veya dosya
-   öneklerine taşı; aynı global VM altında tüm GAS testlerini çalıştır. Manifest
-   kapsamlarını yalnızca gerçek bir yeni API gerektiriyorsa, açık gerekçe ve
-   operatör onayıyla değiştir.
-6. **Kapatma ve yayın:** Tam Python/GAS testlerinden, `clasp status` ve diff
-   incelemesinden sonra eski uyumluluk sarmalayıcılarını kaldır. Canlıya çıkış
-   ayrı bir operatör onayıdır; mevcut deployment ID'si ve URL'si korunur.
+1. **Üretim öncesi envanter:** Çalışan servisleri, `.env` anahtar adlarını,
+   GAS script/deployment ID'lerini ve mevcut örnek veritabanlarını kaydet. Secret
+   değerlerini veya runtime verisini repoya alma. Gerçek veri olup olmadığını
+   kullanıcıyla teyit et; bu plan örnek verinin yeniden üretilebilir olduğunu
+   varsayar.
+2. **Yeni iskelet:** Python `src` package, app bootstrap, API schema, module
+   boundaries, repository/adapter protocols, test config ve Windows start
+   komutlarını tek seferde kur. Eski modüller için forwarding shim veya
+   compatibility export bırakma.
+3. **Domain/data model:** Work item, source catalog, contact, approval, report,
+   notification ve audit/evidence referanslarının minimal şemasını belirle.
+   Migration v1 ve yalnızca anonim/sentetik seed verisi oluştur.
+4. **Çekirdek çalışma yolu:** API'den iş kaydı oluşturma, policy ile planlama,
+   durable queue, worker execution, doğrulama ve sonuç teslimini uçtan uca kur.
+   Etkileşimli sohbet ve arka plan işleri ayrı öncelik/capacity sınıfları kullanır.
+5. **Adapter'lar ve yetenekler:** Var olan GAS/Gemini çağrılarını yeni typed
+   adapter sözleşmesine geçir. Önce read-only, sınırlı operasyonlar; sonra açık
+   onay gerektiren yazma/oluşturma ve bildirim kabiliyetleri.
+6. **GAS kaynak düzeni:** Tek script içinde tek modül kümesini taşı ve test et;
+   aynı global scope, tek manifest, tek deployment ile tam uyum sağlandıktan sonra
+   kalan dosyaları böl. GAS ve Python API sözleşmesini eşzamanlı güncelle.
+7. **Temiz cut-over:** Geliştirme servislerini durdur, yalnızca gerekli
+   konfigürasyon/secret'leri güvenli biçimde aktar, örnek DB'leri yeni migration
+   ile yeniden oluştur ve yeni start komutunu kullan. Eski örnek şemaları/import
+   yollarını sil; geriye dönük compatibility layer tutulmaz.
+8. **Canlı öncesi kabul:** Yetki matrisini, dış etkili onayları, kuyrukta restart
+   davranışını, kota/timeout/idempotency'yi, GAS contract'ını, log redaksiyonunu ve
+   yedekten geri yüklemeyi test et. İlk production deploy ayrı operatör onayıdır;
+   sabit GAS Web App URL'si korunur.
 
-## Değişiklik kabul ölçütleri
+## Kabul ölçütleri
 
-- Mevcut Uvicorn komutu, public/admin erişim ayrımı, posta/hatırlatma worker'ları
-  ve API yanıtları değişmeden çalışır.
-- Her feature kendi veri erişimini ve testlerini sahiplenir; route'lar veritabanı
-  veya GAS ayrıntılarını doğrudan yönetmez.
-- GAS'ta tek script, tek manifest, tek izin kapsamı ve tek gateway/deployment
-  vardır; yerel dosya ayrımı yanlışlıkla güvenlik sınırı olarak sunulmaz.
-- `workspace/` runtime verisi commit'e girmez. Her taşımada önce ilgili dar testler,
-  sonra tam Python ve Node test takımları geçer.
+- Paket sınırları her domain'in verisini ve davranışını sahiplenir; API/worker
+  yalnızca uygulama use-case'lerini çağırır, sağlayıcı ayrıntısını bilmez.
+- Bir iş yeniden başlatma, timeout ve tekrar denemede çift yan etki üretmez;
+  sohbet kapasitesi ağır analiz kuyruğuyla tüketilmez.
+- Üretim öncesi örnek veriler yeni şemayla temiz kurulabilir; import/HTTP
+  geriye dönük uyumluluğu hedeflenmez.
+- GAS'ta tek script, tek global scope, tek manifest ve tek deployment vardır;
+  yerel klasörler izin sınırı olarak kullanılmaz.
+- Testler domain, repository, API, sağlayıcı sözleşmesi, kuyruk lifecycle'ı ve GAS
+  ortak global scope'unu kapsar. Loglarda secret, ham mesaj veya gereksiz kişisel
+  veri bulunmaz.

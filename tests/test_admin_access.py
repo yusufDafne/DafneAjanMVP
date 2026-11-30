@@ -76,7 +76,6 @@ class AdminAccessTests(unittest.TestCase):
                 "/api/admin/sheets",
                 {
                     "spreadsheet_id": "abcdefghijklmnopqrstuvwx1234567890",
-                    "display_name": "Kaynak",
                     "description": "Amaç",
                 },
             ),
@@ -215,7 +214,13 @@ class AdminAccessTests(unittest.TestCase):
                 patch.object(
                     main.gas,
                     "call",
-                    new=AsyncMock(return_value=[{"name": "Data"}]),
+                    new=AsyncMock(
+                        return_value={
+                            "spreadsheetId": "abcdefghijklmnopqrstuvwx1234567890",
+                            "spreadsheetName": "Otomatik bulunan tablo adı",
+                            "tabs": [{"name": "Data"}],
+                        }
+                    ),
                 ) as gas_call,
             ):
                 plan = client.post(
@@ -250,7 +255,6 @@ class AdminAccessTests(unittest.TestCase):
                     "/api/admin/sheets",
                     json={
                         "spreadsheet_id": spreadsheet_id,
-                        "display_name": "Operasyon verisi",
                         "description": "Yönetici analizleri için.",
                     },
                 )
@@ -259,8 +263,12 @@ class AdminAccessTests(unittest.TestCase):
                     sheet.json()["sheet"]["accessScope"],
                     "admin_only",
                 )
+                self.assertEqual(
+                    sheet.json()["sheet"]["displayName"],
+                    "Otomatik bulunan tablo adı",
+                )
                 gas_call.assert_awaited_once_with(
-                    "sheet_get_metadata",
+                    "sheet_inspect_by_id",
                     {
                         "spreadsheetId": spreadsheet_id,
                         "approvedSpreadsheetIds": [spreadsheet_id],
@@ -272,11 +280,26 @@ class AdminAccessTests(unittest.TestCase):
                     "/api/admin/sheets",
                     json={
                         "spreadsheet_id": rejected_id,
-                        "display_name": "Erişilemeyen kaynak",
                         "description": "Doğrulama testi.",
                     },
                 )
                 self.assertEqual(rejected.status_code, 502)
+                self.assertIsNone(admin_registry.get_sheet(rejected_id))
+
+                gas_call.side_effect = None
+                gas_call.return_value = {
+                    "spreadsheetId": "different-id",
+                    "spreadsheetName": "Başka dosya",
+                    "tabs": [],
+                }
+                mismatched = client.post(
+                    "/api/admin/sheets",
+                    json={
+                        "spreadsheet_id": rejected_id,
+                        "description": "Kimlik eşleşmesi testi.",
+                    },
+                )
+                self.assertEqual(mismatched.status_code, 502)
                 self.assertIsNone(admin_registry.get_sheet(rejected_id))
 
                 contacts = client.post(

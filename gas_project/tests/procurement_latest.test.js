@@ -4,9 +4,9 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const sourcePath = path.join(__dirname, "..", "src", "core_tools.gs");
-const outputSourcePath = path.join(__dirname, "..", "src", "core_drive_outputs.gs");
-const gatewayPath = path.join(__dirname, "..", "src", "core_gateway.gs");
+const sourcePath = path.join(__dirname, "..", "src", "core_tools.js");
+const outputSourcePath = path.join(__dirname, "..", "src", "core_drive_outputs.js");
+const gatewayPath = path.join(__dirname, "..", "src", "core_gateway.js");
 const source = fs.readFileSync(sourcePath, "utf8");
 const outputSource = fs.readFileSync(outputSourcePath, "utf8");
 const gatewaySource = fs.readFileSync(gatewayPath, "utf8");
@@ -23,11 +23,12 @@ function iterator(items) {
   };
 }
 
-function loadTools(rows, files = null, driveFiles = null) {
+function loadTools(rows, files = null) {
   const file = {
     getId: () => "procurement-sheet-id",
     getName: () => "PROCUREMENT_DATA",
     getMimeType: () => "application/vnd.google-apps.spreadsheet",
+    getUrl: () => "https://drive.test/procurement-sheet-id",
     getParents: () => iterator([{ getId: () => "root" }]),
     rootAllowed: true,
     rootQueryMatch: true,
@@ -35,7 +36,7 @@ function loadTools(rows, files = null, driveFiles = null) {
     getLastUpdated: () => new Date("2026-11-27T10:00:00Z"),
   };
   const spreadsheetFiles = files || [file];
-  const allDriveFiles = driveFiles || spreadsheetFiles;
+  const searchQueries = [];
   const spreadsheet = {
     getSheetByName(name) {
       return name === "Data_Proc"
@@ -64,16 +65,19 @@ function loadTools(rows, files = null, driveFiles = null) {
       getFileById: (id) =>
         spreadsheetFiles.find((item) => item.getId() === id) || file,
       searchFiles: (query) => {
+        searchQueries.push(query);
         const allowedName = query.match(/title = '([^']+)'/);
-        if (allowedName) {
-          return iterator(
-            spreadsheetFiles.filter(
-              (item) =>
-                item.rootQueryMatch !== false && item.rootAllowed !== false,
-            ),
-          );
+        if (!allowedName || !query.includes("'root' in parents")) {
+          throw new Error("Unrestricted Drive search is disabled");
         }
-        return iterator(allDriveFiles);
+        return iterator(
+          spreadsheetFiles.filter(
+            (item) =>
+              item.getName() === allowedName[1] &&
+              item.rootQueryMatch !== false &&
+              item.rootAllowed !== false,
+          ),
+        );
       },
     },
     SpreadsheetApp: {
@@ -91,6 +95,7 @@ function loadTools(rows, files = null, driveFiles = null) {
   };
   vm.runInNewContext(source, context);
   vm.runInNewContext(outputSource, context);
+  context.searchQueries = searchQueries;
   return context;
 }
 
@@ -335,47 +340,26 @@ test("monitor inventory finds only allowed spreadsheet tabs without row contents
   assert.equal("headers" in scopes.sheets[0], false);
 });
 
-test("other Drive files are inventoried by name only", () => {
-  const nameOnlyFile = {
-    getName: () => "Staff Notes.docx",
-    getId: () => {
-      throw new Error("file id must not be read");
-    },
-    getMimeType: () => {
-      throw new Error("file type must not be read");
-    },
-    getLastUpdated: () => {
-      throw new Error("file timestamp must not be read");
-    },
-    getParents: () => {
-      throw new Error("file location must not be read");
-    },
-  };
-  const tools = loadTools(
-    [headers],
-    null,
-    [
-      {
-        getName: () => "PROCUREMENT_DATA",
-        getId: () => "procurement-sheet-id",
-      },
-      nameOnlyFile,
-    ],
-  );
+test("Drive search is restricted to fixed root Sheet names", () => {
+  const context = loadTools([headers]);
+  const {searchQueries} = context;
 
   assert.deepEqual(
-    Array.from(tools.monitorListFileNames()),
-    ["PROCUREMENT_DATA", "Staff Notes.docx"],
+    Array.from(context.driveSearchFiles({query: "Staff Notes"})),
+    [],
   );
+  assert.deepEqual(searchQueries, []);
 
-  const searchTools = loadTools([headers], [], [nameOnlyFile]);
-  assert.deepEqual(
-    Array.from(
-      searchTools.driveSearchFiles({ query: "Staff" }),
-      (item) => ({ name: item.name }),
-    ),
-    [{ name: "Staff Notes.docx" }],
+  const results = Array.from(
+    context.driveSearchFiles({query: "PROCUREMENT"}),
+    (item) => ({name: item.name, id: item.id}),
   );
+  assert.deepEqual(results, [{
+    name: "PROCUREMENT_DATA",
+    id: "procurement-sheet-id",
+  }]);
+  assert.equal(searchQueries.length, 1);
+  assert.ok(searchQueries[0].includes("'root' in parents"));
 });
 
 test("monitor scope rejects spreadsheets outside the two approved root files", () => {

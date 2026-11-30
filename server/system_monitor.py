@@ -71,21 +71,7 @@ class SystemMonitorStore:
                     )
                     """
                 )
-                file_name_inventory_exists = connection.execute(
-                    """
-                    SELECT 1 FROM sqlite_master
-                    WHERE type = 'table' AND name = 'monitor_file_names'
-                    """
-                ).fetchone() is not None
-                connection.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS monitor_file_names (
-                        name TEXT PRIMARY KEY,
-                        active INTEGER NOT NULL DEFAULT 1,
-                        last_seen_at REAL NOT NULL
-                    )
-                    """
-                )
+                connection.execute("DROP TABLE IF EXISTS monitor_file_names")
                 self._ensure_column(
                     connection,
                     "monitor_workbooks",
@@ -190,10 +176,6 @@ class SystemMonitorStore:
                     """,
                     (time.time(),),
                 )
-                if not file_name_inventory_exists:
-                    connection.execute(
-                        "UPDATE monitor_state SET last_inventory_at = NULL WHERE id = 1"
-                    )
                 connection.execute(
                     """
                     UPDATE monitor_state SET
@@ -350,38 +332,6 @@ class SystemMonitorStore:
                                 spreadsheet_id,
                             ),
                         )
-                connection.commit()
-            except Exception:
-                connection.rollback()
-                raise
-
-    def sync_file_names(self, names: list[str], now: float) -> None:
-        if not isinstance(names, list) or not all(
-            isinstance(name, str) for name in names
-        ):
-            raise ValueError("Drive file-name inventory must be a list of names")
-        current = {name.strip() for name in names if name.strip()}
-        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
-                previous = connection.execute(
-                    "SELECT name FROM monitor_file_names WHERE active = 1"
-                ).fetchall()
-                for (name,) in previous:
-                    if name not in current:
-                        connection.execute(
-                            "UPDATE monitor_file_names SET active = 0 WHERE name = ?",
-                            (name,),
-                        )
-                connection.executemany(
-                    """
-                    INSERT INTO monitor_file_names (name, active, last_seen_at)
-                    VALUES (?, 1, ?)
-                    ON CONFLICT(name) DO UPDATE SET
-                        active = 1, last_seen_at = excluded.last_seen_at
-                    """,
-                    ((name, now) for name in current),
-                )
                 connection.commit()
             except Exception:
                 connection.rollback()
@@ -957,9 +907,6 @@ class SystemMonitorStore:
             workbook_count = connection.execute(
                 "SELECT COUNT(*) FROM monitor_workbooks WHERE active = 1"
             ).fetchone()[0]
-            file_name_count = connection.execute(
-                "SELECT COUNT(*) FROM monitor_file_names WHERE active = 1"
-            ).fetchone()[0]
             scope_counts = connection.execute(
                 """
                 SELECT COUNT(*) AS total,
@@ -982,7 +929,6 @@ class SystemMonitorStore:
             ),
             "lastStatus": state["last_status"] if state else None,
             "spreadsheetCount": int(workbook_count),
-            "fileNameCount": int(file_name_count),
             "scopeCount": int(scope_counts["total"] or 0),
             "unvisitedScopeCount": int(scope_counts["unseen"] or 0),
             "activeFindingCount": int(finding_count),
@@ -1006,8 +952,6 @@ class ProactiveDataQualityMonitor:
         current = now or time.time()
         if self.store.inventory_due(current):
             try:
-                file_names = await self.gas.call("monitor_list_file_names")
-                self.store.sync_file_names(file_names, current)
                 workbooks = await self.gas.call("monitor_list_spreadsheets")
                 self.store.sync_workbooks(workbooks, current)
                 self.store.mark_inventory(current)
@@ -1018,7 +962,6 @@ class ProactiveDataQualityMonitor:
             self.store.mark_check("inventory", current)
             return {
                 "status": "inventory",
-                "fileNameCount": len(set(file_names)),
                 "spreadsheetCount": len(workbooks),
             }
 

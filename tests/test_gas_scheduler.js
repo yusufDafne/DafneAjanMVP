@@ -5,9 +5,9 @@ const test = require("node:test");
 const vm = require("node:vm");
 
 const sourceRoot = path.join(__dirname, "..", "gas_project", "src");
-const toolsSource = fs.readFileSync(path.join(sourceRoot, "core_tools.gs"), "utf8");
+const toolsSource = fs.readFileSync(path.join(sourceRoot, "core_tools.js"), "utf8");
 const schedulerSource = fs.readFileSync(
-  path.join(sourceRoot, "core_scheduler.gs"),
+  path.join(sourceRoot, "core_scheduler.js"),
   "utf8",
 );
 

@@ -22,8 +22,8 @@ def forbidden_code(code: str) -> list[str]:
 def validate_dynamic_file(path: Path) -> dict:
     if path.parent.resolve() != (GAS_ROOT / "src" / "dynamic").resolve():
         return {"approved": False, "reason": "Dosya yalnızca dynamic klasöründe olabilir"}
-    if path.suffix != ".gs":
-        return {"approved": False, "reason": "Dosya uzantısı .gs olmalıdır"}
+    if path.suffix != ".js":
+        return {"approved": False, "reason": "Dosya uzantısı .js olmalıdır"}
     code = path.read_text(encoding="utf-8")
     banned = forbidden_code(code)
     if banned:

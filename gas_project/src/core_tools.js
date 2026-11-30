@@ -3,40 +3,26 @@ function driveSearchFiles(params) {
   const limit = Math.max(1, Math.min(Number(params.limit || 20), 100));
   if (!query) return [];
 
-  const result = [];
-  let count = 0;
   const allowedNames = ['KASA_LBY_SHAHAT', 'PROCUREMENT_DATA'];
-
-  allowedNames.forEach(function(name) {
-    if (count < limit) {
+  return allowedNames
+    .filter(function(name) {
+      return name.toLowerCase().indexOf(query.toLowerCase()) !== -1;
+    })
+    .slice(0, limit)
+    .map(function(name) {
       const file = getUniqueAllowedRootSheet(name);
-      if (file) {
-        result.push({
-          name: file.getName(),
-          id: file.getId(),
-          type: 'application/vnd.google-apps.spreadsheet',
-          updatedAt: file.getLastUpdated().toISOString(),
-          url: file.getUrl()
-        });
-        count++;
-      }
-    }
-  });
-
-  if (count >= limit) return result;
-
-  const terms = ["title contains '" + query.replace(/'/g, "\\'") + "'"];
-  terms.push("trashed=false");
-  const files = DriveApp.searchFiles(terms.join(' and '));
-
-  while (files.hasNext() && count < limit) {
-    const file = files.next();
-    const name = file.getName();
-    if (allowedNames.indexOf(name) !== -1) continue;
-    result.push({ name: name });
-    count++;
-  }
-  return result;
+      if (!file) return null;
+      return {
+        name: file.getName(),
+        id: file.getId(),
+        type: 'application/vnd.google-apps.spreadsheet',
+        updatedAt: file.getLastUpdated().toISOString(),
+        url: file.getUrl()
+      };
+    })
+    .filter(function(file) {
+      return file !== null;
+    });
 }
 
 function findAllowedRootSheets(name) {
@@ -92,6 +78,22 @@ function sheetGetMetadata(params) {
     params.spreadsheetId,
     params.approvedSpreadsheetIds
   );
+  return getSheetTabMetadata_(sheet);
+}
+
+function sheetInspectById(params) {
+  const spreadsheet = assertAllowedRootSheet(
+    params.spreadsheetId,
+    params.approvedSpreadsheetIds
+  );
+  return {
+    spreadsheetId: spreadsheet.getId(),
+    spreadsheetName: spreadsheet.getName(),
+    tabs: getSheetTabMetadata_(spreadsheet)
+  };
+}
+
+function getSheetTabMetadata_(sheet) {
   return sheet.getSheets().map(function(item) {
     return {
       name: item.getName(),
@@ -115,15 +117,6 @@ function monitorListSpreadsheets() {
     }
   });
   return spreadsheets;
-}
-
-function monitorListFileNames() {
-  const files = DriveApp.searchFiles('trashed=false');
-  const names = [];
-  while (files.hasNext()) {
-    names.push(files.next().getName());
-  }
-  return names;
 }
 
 function monitorGetSheetScopes(params) {

@@ -146,7 +146,6 @@ class AdminIdeaRequest(BaseModel):
 
 class AdminSheetRequest(BaseModel):
     spreadsheet_id: str = Field(min_length=20, max_length=128)
-    display_name: str = Field(min_length=1, max_length=120)
     description: str = Field(min_length=1, max_length=2000)
 
 
@@ -428,8 +427,8 @@ async def register_admin_sheet(body: AdminSheetRequest):
     if not re.fullmatch(r"[A-Za-z0-9_-]{20,128}", spreadsheet_id):
         raise HTTPException(status_code=400, detail="Geçerli bir Spreadsheet ID girin")
     try:
-        metadata = await gas.call(
-            "sheet_get_metadata",
+        inspection = await gas.call(
+            "sheet_inspect_by_id",
             {
                 "spreadsheetId": spreadsheet_id,
                 "approvedSpreadsheetIds": [spreadsheet_id],
@@ -440,20 +439,26 @@ async def register_admin_sheet(body: AdminSheetRequest):
             status_code=502,
             detail=f"Sheet erişimi doğrulanamadı: {error}",
         ) from error
-    if not isinstance(metadata, list):
+    if (
+        not isinstance(inspection, dict)
+        or inspection.get("spreadsheetId") != spreadsheet_id
+        or not isinstance(inspection.get("spreadsheetName"), str)
+        or not inspection["spreadsheetName"].strip()
+        or not isinstance(inspection.get("tabs"), list)
+    ):
         raise HTTPException(
             status_code=502,
-            detail="Sheet metadata yanıtı beklenen biçimde değil",
+            detail="GAS beklenen Sheet kimliği ve metadata yanıtını döndürmedi",
         )
     try:
         sheet = agent.admin_registry.register_sheet(
             spreadsheet_id,
-            body.display_name,
+            inspection["spreadsheetName"],
             body.description,
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
-    return {"sheet": sheet, "tabs": metadata}
+    return {"sheet": sheet, "tabs": inspection["tabs"]}
 
 
 @app.delete(

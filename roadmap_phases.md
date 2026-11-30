@@ -5,7 +5,17 @@ tutulur.
 
 ## Açık fazlar
 
-1. **Veri indeksi ve teknik araştırma**
+1. **İzinli Google Drive kaynaklarını yapılandırma**
+   - Şimdiki davranış: admin yalnızca belirli bir Spreadsheet ID'yi ve açıklamasını
+     vererek kaynağı ekler; geniş Drive/paylaşılan dosya keşfi çalışmaz.
+   - İleride tüm görüntüleme erişimi olan dosyaların keşfi gerekirse ayrı bir
+     yapılandırma tasarla: kapsam seçimi, yalnızca dosya türü filtresi, sayfa/
+     sonuç sınırı, zaman/kota bütçesi, artımlı tarama ve kapatma/temizleme
+     kontrolleri.
+   - Bu keşfi varsayılan açma. Uygulamadan önce admin onayı, gizlilik etkisi ve
+     Apps Script/Drive maliyetleri ayrıca gözden geçirilsin.
+
+2. **Veri indeksi ve teknik araştırma**
    - Başlık/anlam indeksini kaynak revizyonuyla güvenli biçimde geçersizleştir.
    - Kolon değişikliğinde indeks yenilemesini testlerle doğrula.
    - Güncel teknik bilgi için kaynaklı araştırma, güven düşükse üst akıl yükseltmesi
@@ -13,7 +23,7 @@ tutulur.
    - Kullanıcı adı/şifre ihtiyacında düz metin parola saklama; Argon2id benzeri
      standart hash ve oturum güvenliği tasarla.
 
-2. **Otonom kod değişikliği ve yayın — güvenlik sınırları netleşmeli**
+3. **Otonom kod değişikliği ve yayın — güvenlik sınırları netleşmeli**
    - Üçüncü taraf modele kaynak dosyaları göndermeden, sınırlı dosya izin listesi,
      izole çalışma ağacı, test/güvenlik kontrolleri ve üst akıl onayıyla otonom kod
      akışını tasarla.

@@ -48,33 +48,55 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(SCOPE_MIN_INTERVAL, 0)
         self.assertEqual(SCOPE_MAX_INTERVAL, 30 * 60)
 
-    async def test_file_name_inventory_stores_names_without_drive_metadata(self):
+    async def test_inventory_removes_old_drive_names_and_only_checks_root_sources(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "monitor.sqlite3"
-            store = SystemMonitorStore(path)
-            now = time.time()
-            store.sync_file_names(
-                ["PROCUREMENT_DATA", "Readme.docx", "Readme.docx"],
-                now,
-            )
-
             connection = sqlite3.connect(path)
             try:
-                columns = {
-                    row[1]
-                    for row in connection.execute(
-                        "PRAGMA table_info(monitor_file_names)"
+                connection.execute(
+                    """
+                    CREATE TABLE monitor_file_names (
+                        name TEXT PRIMARY KEY,
+                        active INTEGER NOT NULL,
+                        last_seen_at REAL NOT NULL
                     )
-                }
-                names = connection.execute(
-                    "SELECT name FROM monitor_file_names WHERE active = 1 ORDER BY name"
-                ).fetchall()
+                    """
+                )
+                connection.execute(
+                    "INSERT INTO monitor_file_names VALUES (?, 1, ?)",
+                    ("Old shared document", time.time()),
+                )
+                connection.commit()
             finally:
                 connection.close()
 
-            self.assertEqual(columns, {"name", "active", "last_seen_at"})
-            self.assertEqual(names, [("PROCUREMENT_DATA",), ("Readme.docx",)])
-            self.assertEqual(store.status(now)["fileNameCount"], 2)
+            store = SystemMonitorStore(path)
+            now = time.time()
+            connection = sqlite3.connect(path)
+            try:
+                old_inventory = connection.execute(
+                    """
+                    SELECT 1 FROM sqlite_master
+                    WHERE type = 'table' AND name = 'monitor_file_names'
+                    """
+                ).fetchone()
+            finally:
+                connection.close()
+
+            self.assertIsNone(old_inventory)
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(return_value=[{
+                "spreadsheetId": "root-book",
+                "name": "KASA_LBY_SHAHAT",
+                "approvedRootSource": True,
+            }])
+            monitor = ProactiveDataQualityMonitor(gas, AsyncMock(), store)
+
+            result = await monitor.run_once(now)
+
+            self.assertEqual(result, {"status": "inventory", "spreadsheetCount": 1})
+            gas.call.assert_awaited_once_with("monitor_list_spreadsheets")
+            self.assertNotIn("fileNameCount", store.status(now))
 
     async def test_nonapproved_workbook_inventory_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -164,7 +186,6 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             gas = type("Gas", (), {})()
             gas.call = AsyncMock(
                 side_effect=[
-                    ["KASA_LBY_SHAHAT", "PROCUREMENT_DATA", "Notes.docx"],
                     [
                         {
                             "spreadsheetId": "book-1",
@@ -218,10 +239,9 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["status"], "checked")
             self.assertEqual(result["scope"], "book-1:1")
             self.assertTrue(result["headersChecked"])
-            self.assertEqual(gas.call.await_count, 4)
+            self.assertEqual(gas.call.await_count, 3)
             self.assertEqual(notify.await_count, 0)
             status = store.status(now + 2)
-            self.assertEqual(status["fileNameCount"], 3)
             self.assertEqual(status["spreadsheetCount"], 1)
             self.assertEqual(status["scopeCount"], 2)
             self.assertEqual(status["unvisitedScopeCount"], 1)
@@ -380,7 +400,6 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             gas = type("Gas", (), {})()
             gas.call = AsyncMock(
                 side_effect=[
-                    ["KASA_LBY_SHAHAT", "PROCUREMENT_DATA"],
                     [
                         {
                             "spreadsheetId": "book-a",
@@ -426,7 +445,7 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(waiting["status"], "discovery_wait")
             self.assertEqual(second_discovery["status"], "scope_discovery")
             self.assertEqual(second_discovery["spreadsheet"], "PROCUREMENT_DATA")
-            self.assertEqual(gas.call.await_count, 4)
+            self.assertEqual(gas.call.await_count, 3)
 
     async def test_stale_discovery_delay_is_clamped_after_monitor_upgrade(self):
         with tempfile.TemporaryDirectory() as temporary:

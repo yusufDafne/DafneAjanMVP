@@ -6,7 +6,7 @@ Bu rehber yalnızca `kurumsal-ajan-mvp/` içindeki işler içindir. Kod ile belg
 
 - FastAPI, yerel SQLite ve Apps Script geçidi üzerinden kurumsal ajan sunulur. Çalıştırma, kurulum ve veri izinlerinin güncel özeti [README.md](README.md)'dedir.
 - Yönetici cihazı `192.168.1.54`'tür. Yetki sunucuda kaynak IP ile doğrulanır; `X-Forwarded-For` kimlik kanıtı değildir.
-- Kullanıcıya açık tablo içeriği araçları yalnızca `KASA_LBY_SHAHAT` ve `PROCUREMENT_DATA` dosyalarına izinlidir. Diğer Drive dosyalarından yalnızca ad listelenebilir.
+- Standart sohbet yalnızca kökteki `KASA_LBY_SHAHAT` ve `PROCUREMENT_DATA` tablolarını okuyabilir. Admin, erişimini tek tek doğrulayıp ID ve açıklamayla kaydettiği diğer Sheet'leri yalnızca admin sohbetinde kullanabilir; genel Drive araması ve dosya envanteri yapılmaz.
 - E-posta taslağı otomatik gönderilmez; onay, alıcı ve kurum politikası kontrollerini koru. Mevcut kullanıcı dosyalarına yazma ve dağıtım için operatör onayı gerekir; kullanıcı açıkça isterse yalnızca yeni sınırlı analiz çıktıları oluşturulabilir.
 - Gece worker'ı fikirleri değerlendirir, rapor/plan yazar ve bildirim gönderebilir; kaynak kodu harici modele vermez, kod veya komut çalıştırmaz, commit/push/deploy yapmaz.
 - `workspace/` yerel çalışma verisi içerir. Veritabanlarını, logları, kimlik bilgilerini veya kullanıcı içeriğini commit etme.
@@ -29,6 +29,7 @@ Bu rehber yalnızca `kurumsal-ajan-mvp/` içindeki işler içindir. Kod ile belg
 
 - Kullanıcı, geliştirme öneri/raporlarının üst akıl tarafından görülebilmesini; denetimsiz kaynak değişikliği ve yayına çıkış olmamasını istedi. İnceleme paketleri `workspace/agentic_reviews/`, büyük işler için sınırlı planlar `workspace/agentic_plans/` altındadır.
 - Nora yalnızca açık kullanıcı talebiyle yeni analiz Sheet/Docs dosyalarını sabit çıktı klasöründe oluşturabilir. Var olan Drive dosyalarına yazamaz; paylaşım varsayılan kapalıdır ve yalnızca doğrulanmış kurum içi kişiye açık istekle verilir (Sheet düzenleyici, Docs görüntüleyici).
+- Admin panelinde Sheet kaydı için yalnızca tam Spreadsheet ID ve açıklama istenir. GAS bu tek ID'yi açarak dosya adını ve sekme metadata'sını alır; içerik kaydetme sırasında okunmaz, kaynak yalnızca admin sohbeti için allowlist'e girer. Tüm Drive veya paylaşılan dosyaların keşfi devre dışıdır ve ayrıca yapılandırılmış/planlanmış bir yetenek olmadan eklenmez.
 - Bakım kalıcı manuel kip veya zaman aralığı olabilir. Normal kullanıcı bakımdaysa `503` ve bakım mesajı alır; admin sohbeti açık kalır. Bakım, Python sürecini kapatmak değildir.
 - Yerel sunucunun `7000` portundaki mevcut örneğini kullanıcı açıkça istemeden başlatma, durdurma veya yeniden başlatma. Testleri ayrı süreçle ve geçici kaynaklarla yürüt.
 - Repo post-commit hook'u upstream varsa push dener. Kullanıcı açıkça istemedikçe commit/push/clasp/deploy çalıştırma; inceleme için değişiklikleri çalışma ağacında bırak.

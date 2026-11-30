@@ -4,8 +4,8 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const sourcePath = path.join(__dirname, "..", "src", "core_drive_outputs.gs");
-const gatewayPath = path.join(__dirname, "..", "src", "core_gateway.gs");
+const sourcePath = path.join(__dirname, "..", "src", "core_drive_outputs.js");
+const gatewayPath = path.join(__dirname, "..", "src", "core_gateway.js");
 const source = fs.readFileSync(sourcePath, "utf8");
 const gatewaySource = fs.readFileSync(gatewayPath, "utf8");
 
@@ -312,8 +312,8 @@ test("gateway routes the new document creation action", () => {
     "ping",
     "driveSearchFiles",
     "sheetGetMetadata",
+    "sheetInspectById",
     "monitorListSpreadsheets",
-    "monitorListFileNames",
     "monitorGetSheetScopes",
     "monitorSheetScope",
     "sheetReadRange",
@@ -345,6 +345,21 @@ test("gateway routes the new document creation action", () => {
   assert.equal(payload.status, "ok");
   assert.equal(payload.data.type, "document");
   assert.equal([...files.values()].filter((file) => file.type === "document").length, 1);
+
+  const sheetResponse = context.doPost({
+    postData: {
+      contents: JSON.stringify({
+        secret: "test-secret",
+        action: "sheet_inspect_by_id",
+        params: {
+          spreadsheetId: "shared-sheet-id",
+          approvedSpreadsheetIds: ["shared-sheet-id"],
+        },
+      }),
+    },
+  });
+  assert.equal(JSON.parse(sheetResponse.text).status, "ok");
+  assert.deepEqual(JSON.parse(sheetResponse.text).data, {stub: true});
 
   const authorizationRoute = context.doPost({
     postData: {

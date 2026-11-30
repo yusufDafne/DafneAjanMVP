@@ -16,7 +16,7 @@ Bu rehber `server/` ve altındaki Python/API bileşenleri içindir; üst kuralla
 ## Değişiklik kuralları
 
 - Yeni admin verisi/işlemi `Depends(require_admin)` ile korunmalı. Proxy başlığına güvenme; `is_admin_request` transport peer IP'sini kullanır.
-- Yönetici erişim ağ bilgisi konuşma bağlamına eklenmemeli; cevap, trace ve taslak e-posta dış yüzeylerine çıkmadan önce gizli erişim ayrıntıları ayıklanmalı. Yönetici Sheet kayıtları varsayılan olarak admin-only kalmalı ve her araç çağrısında kayıt defterinden doğrulanmalı.
+- Yönetici erişim ağ bilgisi konuşma bağlamına eklenmemeli; cevap, trace ve taslak e-posta dış yüzeylerine çıkmadan önce gizli erişim ayrıntıları ayıklanmalı. Sheet kaydı yalnızca admin IP'sinden, tek Spreadsheet ID ve açıklamayla yapılır; GAS yalnızca o ID'yi açarak erişimi ve metadata'yı doğrular. Kayıt admin-only kalır ve her araç çağrısında kayıt defterinden doğrulanır; genel Drive/paylaşılan dosya taraması yapılmaz.
 - Bakım durumu girişte değil, istek sırasında değerlendirilir; normal sohbet için 503 gövdesi `maintenance` ve `answer` alanlarını taşır. Admin muafiyetini koru.
 - Store/test yollarını parametrelenebilir tut; testte gerçek `workspace/` DB'sini veya canlı dış servisi kullanma.
 - Kullanım metriklerinde mesaj metni saklama. IP bilgisi ve karakter sayıları hassas operasyon verisidir; yalnızca admin status API'sinde göster.

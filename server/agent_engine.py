@@ -284,7 +284,9 @@ class AgentEngine:
                     "# Yöneticiye Açık Google Sheets Kaynakları\n"
                     "Aşağıdaki kaynaklar yönetici kapsamındadır. Bunları yalnızca "
                     "yönetici sohbetinde sheet_get_metadata veya sheet_read_range "
-                    "araçlarıyla oku; veriyi normal kullanıcı yanıtlarına taşıma:\n"
+                    "araçlarıyla ve yalnızca talep için gereken kapsamda oku. Kayıt "
+                    "işlemi tüm Drive'ı keşfetme izni değildir; veriyi normal kullanıcı "
+                    "yanıtlarına taşıma:\n"
                     + json.dumps(spreadsheet_sources, ensure_ascii=False)
                 )
         return "\n\n".join(parts)
@@ -932,7 +934,10 @@ class AgentEngine:
                     types.Tool(function_declarations=[
                         types.FunctionDeclaration(
                             name="drive_search_files",
-                            description="Google Drive dosyalarinda salt-okunur arama",
+                            description=(
+                                "Yalnızca Drive ana dizinindeki izinli iki Sheet'i ada göre ara; "
+                                "tüm Drive veya paylaşılan dosyalar taranmaz"
+                            ),
                             parameters={
                                 "type": "object",
                                 "properties": {
@@ -944,7 +949,10 @@ class AgentEngine:
                         ),
                         types.FunctionDeclaration(
                             name="sheet_get_metadata",
-                            description="Google Sheet sekme ve boyut meta verilerini getir",
+                            description=(
+                                "İzinli kök Sheet veya adminin ID ile kaydettiği Sheet'in "
+                                "sekme ve boyut metadata'sını getir"
+                            ),
                             parameters={
                                 "type": "object",
                                 "properties": {"spreadsheetId": {"type": "string"}},
@@ -953,7 +961,10 @@ class AgentEngine:
                         ),
                         types.FunctionDeclaration(
                             name="sheet_read_range",
-                            description="Google Sheet araligini oku",
+                            description=(
+                                "İzinli kök Sheet'ten veya adminin kaydettiği Sheet'ten "
+                                "istenen Google Sheets aralığını oku"
+                            ),
                             parameters={
                                 "type": "object",
                                 "properties": {

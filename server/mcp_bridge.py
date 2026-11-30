@@ -91,6 +91,7 @@ if FastMCP:
 
     @mcp.tool()
     async def drive_search_files(query: str, limit: int = 20) -> list:
+        """Search only the two approved spreadsheet names in the Drive root."""
         return await gas.call("drive_search_files", {"query": query, "limit": limit})
 
     @mcp.tool()

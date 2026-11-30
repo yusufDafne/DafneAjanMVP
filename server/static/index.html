@@ -80,6 +80,21 @@
       pointer-events:none;
     }
     #messages { position:relative; z-index:1; flex:1; min-height:0; overflow:auto; padding:28px; }
+    @media (min-width:981px) {
+      body[data-admin="false"] #messages {
+        padding-inline:max(28px, calc((100% - 50vw) / 2));
+      }
+      body[data-admin="false"] #messages .message,
+      body[data-admin="false"] #messages .agent-progress {
+        width:fit-content;
+        max-width:100%;
+      }
+      body[data-admin="false"] #form {
+        width:50vw;
+        max-width:100%;
+        margin-inline:auto;
+      }
+    }
     #newMessageIndicator {
       display:none;
       position:absolute;
@@ -158,6 +173,25 @@
     .management-form input, .management-form textarea { width:100%; min-width:0; }
     .management-form textarea { resize:vertical; }
     .management-form button { justify-self:start; }
+    .management-disclosure { margin-top:12px; }
+    .management-disclosure > summary {
+      display:inline-flex;
+      align-items:center;
+      gap:9px;
+      padding:6px 11px;
+      border:1px solid var(--line);
+      border-radius:999px;
+      background:rgba(158,213,170,.08);
+      color:var(--secondary);
+      font-size:12px;
+      font-weight:700;
+      cursor:pointer;
+      list-style:none;
+    }
+    .management-disclosure > summary::-webkit-details-marker { display:none; }
+    .management-disclosure > summary::after { content:'+'; font-size:16px; }
+    .management-disclosure[open] > summary::after { content:'-'; }
+    .management-disclosure[open] .management-form { margin-top:10px; }
     .management-list { display:grid; gap:8px; margin-top:10px; }
     .management-entry { padding:9px; border:1px solid var(--line); border-radius:8px; overflow-wrap:anywhere; }
     .management-entry p { margin:5px 0; color:var(--muted); }
@@ -295,6 +329,8 @@
       #chat { height:72vh; min-height:0; }
       body[data-admin="false"] main { height:calc(100vh - 76px); min-height:0; }
       body[data-admin="false"] #chat { height:100%; }
+      body[data-admin="false"] #messages { padding-inline:16px; }
+      body[data-admin="false"] #form { width:100%; margin-inline:0; }
       section { border-right:0; }
       aside { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); border-top:1px solid var(--line); }
     }
@@ -440,44 +476,51 @@
       <div class="card">
         <h3>Nora'yı Besle</h3>
         <p>Bu kayıtlar kalıcıdır. Atanan planlar yönetici sohbetine bağlam olur; otomatik kod değişikliği veya dağıtım başlatmaz.</p>
-        <h4>Plan ata</h4>
-        <form id="adminPlanForm" class="management-form">
-          <label>Başlık<input id="adminPlanTitle" maxlength="200" required></label>
-          <label>Amaç<textarea id="adminPlanRationale" rows="2" maxlength="1000" required></textarea></label>
-          <label>Sınırlı kapsam<textarea id="adminPlanScope" rows="3" maxlength="3000" required></textarea></label>
-          <label>Kabul ölçütleri (her satıra bir tane)<textarea id="adminPlanCriteria" rows="3" maxlength="3000" required></textarea></label>
-          <button type="submit">Planı ata</button>
-          <div id="adminPlanState" class="management-state" role="status"></div>
-        </form>
+        <details class="management-disclosure">
+          <summary>Plan ata</summary>
+          <form id="adminPlanForm" class="management-form">
+            <label>Başlık<input id="adminPlanTitle" maxlength="200" required></label>
+            <label>Amaç<textarea id="adminPlanRationale" rows="2" maxlength="1000" required></textarea></label>
+            <label>Sınırlı kapsam<textarea id="adminPlanScope" rows="3" maxlength="3000" required></textarea></label>
+            <label>Kabul ölçütleri (her satıra bir tane)<textarea id="adminPlanCriteria" rows="3" maxlength="3000" required></textarea></label>
+            <button type="submit">Planı ata</button>
+            <div id="adminPlanState" class="management-state" role="status"></div>
+          </form>
+        </details>
         <div id="adminPlans" class="management-list">Atamalar yükleniyor...</div>
 
-        <h4>Geliştirme fikri ekle</h4>
-        <form id="adminIdeaForm" class="management-form">
-          <label>Başlık<input id="adminIdeaTitle" maxlength="200" required></label>
-          <label>Açıklama<textarea id="adminIdeaDescription" rows="3" maxlength="4000" required></textarea></label>
-          <button type="submit">Fikri kaydet</button>
-          <div id="adminIdeaState" class="management-state" role="status"></div>
-        </form>
+        <details class="management-disclosure">
+          <summary>Geliştirme fikri ekle</summary>
+          <form id="adminIdeaForm" class="management-form">
+            <label>Başlık<input id="adminIdeaTitle" maxlength="200" required></label>
+            <label>Açıklama<textarea id="adminIdeaDescription" rows="3" maxlength="4000" required></textarea></label>
+            <button type="submit">Fikri kaydet</button>
+            <div id="adminIdeaState" class="management-state" role="status"></div>
+          </form>
+        </details>
         <div id="adminIdeas" class="management-list">Fikirler yükleniyor...</div>
 
-        <h4>Google Sheet kaydet</h4>
-        <p>Kaydetmeden önce erişim doğrulanır. Yeni kaynaklar yalnızca yönetici sohbetlerinde kullanılabilir.</p>
-        <form id="adminSheetForm" class="management-form">
-          <label>Görünen ad<input id="adminSheetName" maxlength="120" required></label>
-          <label>Spreadsheet ID<input id="adminSheetId" minlength="20" maxlength="128" required></label>
-          <label>Amacı ve içerik özeti<textarea id="adminSheetDescription" rows="2" maxlength="2000" required></textarea></label>
-          <button type="submit">Sheet'i doğrula ve kaydet</button>
-          <div id="adminSheetState" class="management-state" role="status"></div>
-        </form>
+        <details class="management-disclosure">
+          <summary>Google Sheet ekle</summary>
+          <p>Yalnızca verdiğiniz ID açılarak erişim ve metadata doğrulanır; dosya adı otomatik alınır. GAS'ı dağıtan Google hesabına görüntüleme izni verilmiş olmalı. İçerik otomatik taranmaz.</p>
+          <form id="adminSheetForm" class="management-form">
+            <label>Spreadsheet ID<input id="adminSheetId" minlength="20" maxlength="128" required></label>
+            <label>Açıklama ve kullanım amacı<textarea id="adminSheetDescription" rows="2" maxlength="2000" required></textarea></label>
+            <button type="submit">ID'yi keşfet ve ekle</button>
+            <div id="adminSheetState" class="management-state" role="status"></div>
+          </form>
+        </details>
         <div id="adminSheets" class="management-list">Kaynaklar yükleniyor...</div>
 
-        <h4>Kurum içi kişileri ekle</h4>
-        <p>Her satıra <code>Ad Soyad, e-posta</code> yazın. Yalnızca kurum içi adresler kabul edilir.</p>
-        <form id="adminContactForm" class="management-form">
-          <label>Kişi listesi<textarea id="adminContactEntries" rows="4" placeholder="Ayşe Demir, ayse.demir@dafneconstruction.com" required></textarea></label>
-          <button type="submit">Kişileri kaydet</button>
-          <div id="adminContactState" class="management-state" role="status"></div>
-        </form>
+        <details class="management-disclosure">
+          <summary>Kurum içi kişileri ekle</summary>
+          <p>Her satıra <code>Ad Soyad, e-posta</code> yazın. Yalnızca kurum içi adresler kabul edilir.</p>
+          <form id="adminContactForm" class="management-form">
+            <label>Kişi listesi<textarea id="adminContactEntries" rows="4" placeholder="Ayşe Demir, ayse.demir@dafneconstruction.com" required></textarea></label>
+            <button type="submit">Kişileri kaydet</button>
+            <div id="adminContactState" class="management-state" role="status"></div>
+          </form>
+        </details>
         <div id="adminContacts" class="management-list">Kişiler yükleniyor...</div>
       </div>
       <div class="card">
@@ -1057,6 +1100,26 @@
       return data;
     }
 
+    async function withSubmitSpinner(form, action) {
+      const button = form.querySelector('button[type="submit"]');
+      if (!button) return action();
+      if (button.disabled) return;
+      const label = button.textContent;
+      const spinner = document.createElement('span');
+      spinner.className = 'progress-spinner';
+      spinner.setAttribute('aria-hidden', 'true');
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+      button.replaceChildren(spinner, document.createTextNode(' İşleniyor...'));
+      try {
+        return await action();
+      } finally {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+        button.textContent = label;
+      }
+    }
+
     async function refreshAdminManagement() {
       if (!IS_ADMIN) return;
       await Promise.all([
@@ -1199,59 +1262,68 @@
     if (IS_ADMIN) {
       document.querySelector('#adminPlanForm').addEventListener('submit', async event => {
         event.preventDefault();
+        const form = event.currentTarget;
         const state = document.querySelector('#adminPlanState');
         const criteria = document.querySelector('#adminPlanCriteria').value
           .split(/\r?\n/)
           .map(item => item.trim().replace(/^[-*]\s*/, ''))
           .filter(Boolean);
         try {
-          await adminRequest('/api/admin/plans', 'POST', {
-            title: document.querySelector('#adminPlanTitle').value,
-            rationale: document.querySelector('#adminPlanRationale').value,
-            bounded_scope: document.querySelector('#adminPlanScope').value,
-            acceptance_criteria: criteria
+          await withSubmitSpinner(form, async () => {
+            await adminRequest('/api/admin/plans', 'POST', {
+              title: document.querySelector('#adminPlanTitle').value,
+              rationale: document.querySelector('#adminPlanRationale').value,
+              bounded_scope: document.querySelector('#adminPlanScope').value,
+              acceptance_criteria: criteria
+            });
+            form.reset();
+            state.textContent = 'Plan atandı ve yönetici sohbeti bağlamına eklendi.';
+            await refreshAdminPlans();
           });
-          event.target.reset();
-          state.textContent = 'Plan atandı ve yönetici sohbeti bağlamına eklendi.';
-          await refreshAdminPlans();
         } catch (error) {
           state.textContent = `Plan atanamadı: ${error.message}`;
         }
       });
       document.querySelector('#adminIdeaForm').addEventListener('submit', async event => {
         event.preventDefault();
+        const form = event.currentTarget;
         const state = document.querySelector('#adminIdeaState');
         try {
-          await adminRequest('/api/admin/ideas', 'POST', {
-            title: document.querySelector('#adminIdeaTitle').value,
-            description: document.querySelector('#adminIdeaDescription').value
+          await withSubmitSpinner(form, async () => {
+            await adminRequest('/api/admin/ideas', 'POST', {
+              title: document.querySelector('#adminIdeaTitle').value,
+              description: document.querySelector('#adminIdeaDescription').value
+            });
+            form.reset();
+            state.textContent = 'Geliştirme fikri kalıcı kuyruğa eklendi.';
+            await refreshAdminIdeas();
           });
-          event.target.reset();
-          state.textContent = 'Geliştirme fikri kalıcı kuyruğa eklendi.';
-          await refreshAdminIdeas();
         } catch (error) {
           state.textContent = `Fikir kaydedilemedi: ${error.message}`;
         }
       });
       document.querySelector('#adminSheetForm').addEventListener('submit', async event => {
         event.preventDefault();
+        const form = event.currentTarget;
         const state = document.querySelector('#adminSheetState');
         try {
-          const result = await adminRequest('/api/admin/sheets', 'POST', {
-            display_name: document.querySelector('#adminSheetName').value,
-            spreadsheet_id: document.querySelector('#adminSheetId').value,
-            description: document.querySelector('#adminSheetDescription').value
+          await withSubmitSpinner(form, async () => {
+            const result = await adminRequest('/api/admin/sheets', 'POST', {
+              spreadsheet_id: document.querySelector('#adminSheetId').value,
+              description: document.querySelector('#adminSheetDescription').value
+            });
+            form.reset();
+            state.textContent =
+              `${result.sheet.displayName} doğrulandı; ${result.tabs.length} sekme bulundu ve yönetici kapsamına eklendi.`;
+            await refreshAdminSheets();
           });
-          event.target.reset();
-          state.textContent =
-            `Sheet doğrulandı; ${result.tabs.length} sekme bulundu ve yönetici kapsamına kaydedildi.`;
-          await refreshAdminSheets();
         } catch (error) {
           state.textContent = `Sheet kaydedilemedi: ${error.message}`;
         }
       });
       document.querySelector('#adminContactForm').addEventListener('submit', async event => {
         event.preventDefault();
+        const form = event.currentTarget;
         const state = document.querySelector('#adminContactState');
         const contacts = document.querySelector('#adminContactEntries').value
           .split(/\r?\n/)
@@ -1263,10 +1335,12 @@
             return {display_name: parts.join(',').trim(), email};
           });
         try {
-          const result = await adminRequest('/api/admin/contacts', 'POST', {contacts});
-          event.target.reset();
-          state.textContent = `${contacts.length} satır işlendi; ${result.contacts.length} kişi listelendi.`;
-          await refreshAdminContacts();
+          await withSubmitSpinner(form, async () => {
+            const result = await adminRequest('/api/admin/contacts', 'POST', {contacts});
+            form.reset();
+            state.textContent = `${contacts.length} satır işlendi; ${result.contacts.length} kişi listelendi.`;
+            await refreshAdminContacts();
+          });
         } catch (error) {
           state.textContent = `Kişiler kaydedilemedi: ${error.message}`;
         }
@@ -1337,32 +1411,36 @@
         'submit',
         async event => {
           event.preventDefault();
+          const form = event.currentTarget;
           const state = document.querySelector('#maintenanceState');
           try {
-            const start = new Date(document.querySelector('#maintenanceStart').value);
-            const end = new Date(document.querySelector('#maintenanceEnd').value);
-            if (
-              Number.isNaN(start.getTime()) ||
-              Number.isNaN(end.getTime()) ||
-              end <= start
-            ) {
-              throw new Error('Bitiş zamanı başlangıçtan sonra olmalı.');
-            }
-            const response = await fetch('/api/maintenance/windows', {
-              method: 'POST',
-              headers: {'Content-Type':'application/json'},
-              body: JSON.stringify({
-                starts_at: start.toISOString(),
-                ends_at: end.toISOString(),
-                message: document.querySelector('#maintenanceMessage').value
-              })
+            await withSubmitSpinner(form, async () => {
+              const start = new Date(document.querySelector('#maintenanceStart').value);
+              const end = new Date(document.querySelector('#maintenanceEnd').value);
+              if (
+                Number.isNaN(start.getTime()) ||
+                Number.isNaN(end.getTime()) ||
+                end <= start
+              ) {
+                throw new Error('Bitiş zamanı başlangıçtan sonra olmalı.');
+              }
+              const response = await fetch('/api/maintenance/windows', {
+                method: 'POST',
+                headers: {'Content-Type':'application/json'},
+                body: JSON.stringify({
+                  starts_at: start.toISOString(),
+                  ends_at: end.toISOString(),
+                  message: document.querySelector('#maintenanceMessage').value
+                })
+              });
+              const data = await response.json();
+              if (!response.ok) {
+                throw new Error(data.detail || 'Bakım zamanlanamadı.');
+              }
+              form.reset();
+              await refreshMaintenanceControls();
+              await refreshPublicMaintenanceStatus();
             });
-            const data = await response.json();
-            if (!response.ok) {
-              throw new Error(data.detail || 'Bakım zamanlanamadı.');
-            }
-            await refreshMaintenanceControls();
-            await refreshPublicMaintenanceStatus();
           } catch (error) {
             state.textContent = `Bakım zamanlanamadı: ${error.message}`;
           }

@@ -4,7 +4,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const sourcePath = path.join(__dirname, "..", "src", "core_tools.gs");
+const sourcePath = path.join(__dirname, "..", "src", "core_tools.js");
 const source = fs.readFileSync(sourcePath, "utf8");
 
 function iterator(items) {
@@ -21,7 +21,14 @@ function iterator(items) {
 
 function createHarness() {
   const opened = [];
+  const searchQueries = [];
   const spreadsheet = {
+    getId() {
+      return "shared-sheet-id";
+    },
+    getName() {
+      return "Shared Operations Data";
+    },
     getSheets() {
       return [{getName: () => "Data", getMaxRows: () => 20, getMaxColumns: () => 4}];
     },
@@ -49,13 +56,14 @@ function createHarness() {
       getRootFolder() {
         return {getId: () => "root"};
       },
-      searchFiles() {
+      searchFiles(query) {
+        searchQueries.push(query);
         return iterator([]);
       },
     },
   };
   vm.runInNewContext(source, context);
-  return {context, opened};
+  return {context, opened, searchQueries};
 }
 
 test("registered Sheet access requires an exact single-ID approval from the local service", () => {
@@ -90,4 +98,23 @@ test("registered Sheet access requires an exact single-ID approval from the loca
     }),
     /izin verilen ana dizin tablolarından biri değil/,
   );
+});
+
+test("admin can inspect one approved shared Sheet ID and GAS detects its name without Drive search", () => {
+  const {context, opened, searchQueries} = createHarness();
+  const spreadsheetId = "shared-sheet-id";
+
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(context.sheetInspectById({
+      spreadsheetId,
+      approvedSpreadsheetIds: [spreadsheetId],
+    }))),
+    {
+      spreadsheetId,
+      spreadsheetName: "Shared Operations Data",
+      tabs: [{name: "Data", rows: 20, columns: 4}],
+    },
+  );
+  assert.deepEqual(opened, [spreadsheetId]);
+  assert.deepEqual(searchQueries, []);
 });
