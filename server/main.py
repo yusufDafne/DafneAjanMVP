@@ -16,10 +16,15 @@ from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel, Field
 
+from admin_access import ADMIN_IP, sanitize_admin_access_details
 from agent_engine import AgentEngine, sanitize_public_answer
 from autonomous_jobs import NightlyImprovementWorker
 from client_usage import ClientUsageStore
-from contact_store import initialize_contact_store
+from contact_store import (
+    initialize_contact_store,
+    list_internal_contacts,
+    register_internal_contacts,
+)
 from mcp_bridge import gas, list_gemini_models_impl
 from clasp_manager import deploy_with_approval
 from maintenance_mode import MaintenanceStore
@@ -96,7 +101,6 @@ morning_mail_worker = MorningMailWorker(
 
 STATIC = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
-ADMIN_IP = ipaddress.ip_address("192.168.1.54")
 ADMIN_PANEL_BLOCK = re.compile(
     r"<!-- ADMIN_PANEL_START -->.*?<!-- ADMIN_PANEL_END -->",
     re.DOTALL,
@@ -126,6 +130,33 @@ class ScheduledMaintenanceRequest(BaseModel):
     starts_at: datetime
     ends_at: datetime
     message: str | None = Field(default=None, max_length=500)
+
+
+class AdminPlanRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    rationale: str = Field(min_length=1, max_length=1000)
+    bounded_scope: str = Field(min_length=1, max_length=3000)
+    acceptance_criteria: list[str] = Field(min_length=1, max_length=10)
+
+
+class AdminIdeaRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(min_length=1, max_length=4000)
+
+
+class AdminSheetRequest(BaseModel):
+    spreadsheet_id: str = Field(min_length=20, max_length=128)
+    display_name: str = Field(min_length=1, max_length=120)
+    description: str = Field(min_length=1, max_length=2000)
+
+
+class AdminContactEntry(BaseModel):
+    display_name: str = Field(default="", max_length=120)
+    email: str = Field(min_length=1, max_length=320)
+
+
+class AdminContactImportRequest(BaseModel):
+    contacts: list[AdminContactEntry] = Field(min_length=1, max_length=100)
 
 
 def client_ip_from_request(request: Request) -> str | None:
@@ -202,6 +233,7 @@ async def chat(request: ChatRequest, http_request: Request):
     if not is_admin_request(http_request):
         result["answer"] = sanitize_public_answer(result.get("answer", ""))
         result = {key: value for key, value in result.items() if key != "trace"}
+    result = sanitize_admin_access_details(result)
     return result
 
 
@@ -295,10 +327,12 @@ async def status():
         "dataQualityMonitor": data_quality_monitor.status(),
         "morningMail": {
             "workerRunning": morning_mail_worker.running,
-            "scanWindow": "07:00-08:00",
+            "scanWindow": "24/7",
+            "pollIntervalMinutes": "0-23 random (30-second minimum)",
             "draftPlanningTime": "08:30",
             "sendingPolicy": "operator_approval_required",
             **scheduled_mail_store.status(),
+            **morning_mail_worker.status(),
         },
         "maintenance": maintenance_store.status(),
         "usage": {
@@ -335,6 +369,119 @@ async def agentic_plans():
         }
         for path in sorted(folder.glob("*.md"), reverse=True)[:10]
     ]
+
+
+@app.get("/api/admin/plans", dependencies=[Depends(require_admin)])
+async def list_admin_plans():
+    return {"plans": agent.admin_registry.list_plans()}
+
+
+@app.post("/api/admin/plans", dependencies=[Depends(require_admin)])
+async def assign_admin_plan(body: AdminPlanRequest):
+    try:
+        plan = agent.admin_registry.assign_plan(
+            body.title,
+            body.rationale,
+            body.bounded_scope,
+            body.acceptance_criteria,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {"plan": plan}
+
+
+@app.post(
+    "/api/admin/plans/{plan_id}/complete",
+    dependencies=[Depends(require_admin)],
+)
+async def complete_admin_plan(plan_id: str):
+    try:
+        plan = agent.admin_registry.complete_plan(plan_id)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Plan bulunamadı")
+    return {"plan": plan}
+
+
+@app.post("/api/admin/ideas", dependencies=[Depends(require_admin)])
+async def add_admin_idea(body: AdminIdeaRequest):
+    try:
+        idea = development_ideas.add_idea(
+            body.title,
+            body.description,
+            source="admin-panel",
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {"idea": idea}
+
+
+@app.get("/api/admin/sheets", dependencies=[Depends(require_admin)])
+async def list_admin_sheets():
+    return {"sheets": agent.admin_registry.list_sheets()}
+
+
+@app.post("/api/admin/sheets", dependencies=[Depends(require_admin)])
+async def register_admin_sheet(body: AdminSheetRequest):
+    spreadsheet_id = body.spreadsheet_id.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{20,128}", spreadsheet_id):
+        raise HTTPException(status_code=400, detail="Geçerli bir Spreadsheet ID girin")
+    try:
+        metadata = await gas.call(
+            "sheet_get_metadata",
+            {
+                "spreadsheetId": spreadsheet_id,
+                "approvedSpreadsheetIds": [spreadsheet_id],
+            },
+        )
+    except (RuntimeError, ValueError, httpx.HTTPError) as error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Sheet erişimi doğrulanamadı: {error}",
+        ) from error
+    if not isinstance(metadata, list):
+        raise HTTPException(
+            status_code=502,
+            detail="Sheet metadata yanıtı beklenen biçimde değil",
+        )
+    try:
+        sheet = agent.admin_registry.register_sheet(
+            spreadsheet_id,
+            body.display_name,
+            body.description,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {"sheet": sheet, "tabs": metadata}
+
+
+@app.delete(
+    "/api/admin/sheets/{spreadsheet_id}",
+    dependencies=[Depends(require_admin)],
+)
+async def remove_admin_sheet(spreadsheet_id: str):
+    if not agent.admin_registry.remove_sheet(spreadsheet_id):
+        raise HTTPException(status_code=404, detail="Kayıtlı Sheet bulunamadı")
+    return {"removed": True}
+
+
+@app.get("/api/admin/contacts", dependencies=[Depends(require_admin)])
+async def admin_contacts():
+    return {"contacts": list_internal_contacts()}
+
+
+@app.post("/api/admin/contacts", dependencies=[Depends(require_admin)])
+async def add_admin_contacts(body: AdminContactImportRequest):
+    entries = [
+        {"displayName": contact.display_name, "email": contact.email}
+        for contact in body.contacts
+    ]
+    try:
+        contacts = register_internal_contacts(entries)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {"contacts": contacts}
 
 
 @app.get("/api/gemini/models", dependencies=[Depends(require_admin)])
@@ -465,6 +612,17 @@ async def gmail_drafts():
             for draft in scheduled_mail_store.list_pending_drafts()
         ]
     }
+
+
+@app.post("/api/gmail/scan", dependencies=[Depends(require_admin)])
+async def trigger_gmail_scan():
+    try:
+        return await morning_mail_worker.request_manual_scan()
+    except (RuntimeError, ValueError, httpx.HTTPError) as error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Mail scan failed: {error}",
+        ) from error
 
 
 @app.post("/api/gmail/drafts/{approval_id}/send")

@@ -5,8 +5,10 @@ const test = require("node:test");
 const vm = require("node:vm");
 
 const sourcePath = path.join(__dirname, "..", "src", "core_tools.gs");
+const outputSourcePath = path.join(__dirname, "..", "src", "core_drive_outputs.gs");
 const gatewayPath = path.join(__dirname, "..", "src", "core_gateway.gs");
 const source = fs.readFileSync(sourcePath, "utf8");
+const outputSource = fs.readFileSync(outputSourcePath, "utf8");
 const gatewaySource = fs.readFileSync(gatewayPath, "utf8");
 
 function iterator(items) {
@@ -88,6 +90,7 @@ function loadTools(rows, files = null, driveFiles = null) {
     },
   };
   vm.runInNewContext(source, context);
+  vm.runInNewContext(outputSource, context);
   return context;
 }
 

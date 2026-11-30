@@ -1,4 +1,5 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -7,7 +8,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 
 from fastapi.testclient import TestClient
 
+import contact_store
 import main
+from server.admin_registry import AdminRegistryStore
+from server.development_backlog import DevelopmentIdeaStore
 
 
 class AdminAccessTests(unittest.TestCase):
@@ -26,6 +30,9 @@ class AdminAccessTests(unittest.TestCase):
             "/api/directives",
             "/api/escalations",
             "/api/gmail/drafts",
+            "/api/admin/plans",
+            "/api/admin/sheets",
+            "/api/admin/contacts",
         ):
             with self.subTest(endpoint=endpoint):
                 self.assertEqual(client.get(endpoint).status_code, 403)
@@ -53,6 +60,43 @@ class AdminAccessTests(unittest.TestCase):
             ).status_code,
             403,
         )
+        self.assertEqual(client.post("/api/gmail/scan").status_code, 403)
+        for endpoint, payload in (
+            (
+                "/api/admin/plans",
+                {
+                    "title": "Plan",
+                    "rationale": "Amaç",
+                    "bounded_scope": "Kapsam",
+                    "acceptance_criteria": ["Test"],
+                },
+            ),
+            ("/api/admin/ideas", {"title": "Fikir", "description": "Açıklama"}),
+            (
+                "/api/admin/sheets",
+                {
+                    "spreadsheet_id": "abcdefghijklmnopqrstuvwx1234567890",
+                    "display_name": "Kaynak",
+                    "description": "Amaç",
+                },
+            ),
+            (
+                "/api/admin/contacts",
+                {
+                    "contacts": [
+                        {
+                            "display_name": "Ayşe Demir",
+                            "email": "ayse.demir@dafneconstruction.com",
+                        }
+                    ]
+                },
+            ),
+        ):
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(
+                    client.post(endpoint, json=payload).status_code,
+                    403,
+                )
 
     def test_forwarded_header_cannot_impersonate_admin(self):
         client = self.client_for("192.168.1.55")
@@ -66,22 +110,37 @@ class AdminAccessTests(unittest.TestCase):
         response = self.client_for("192.168.1.55").get("/")
         self.assertEqual(response.status_code, 200)
         self.assertIn('data-admin="false"', response.text)
+        self.assertIn('src="/static/dafne-logo-mark.jpg"', response.text)
         self.assertNotIn("id=\"scheduledMailDrafts\"", response.text)
+        self.assertNotIn("id=\"scanMailNow\"", response.text)
         self.assertNotIn("id=\"trace\"", response.text)
-        self.assertIn('id="mascot"', response.text)
+        self.assertIn('id="desktopMascot"', response.text)
+        self.assertIn('id="mobileMascot"', response.text)
         self.assertIn('id="maintenanceNotice"', response.text)
+        self.assertIn('href="/static/agent-avatar.svg"', response.text)
+        logo = self.client_for("192.168.1.55").get("/static/dafne-logo-mark.jpg")
+        self.assertEqual(logo.status_code, 200)
+        self.assertTrue(logo.headers["content-type"].startswith("image/jpeg"))
+        favicon = self.client_for("192.168.1.55").get("/static/agent-avatar.svg")
+        self.assertEqual(favicon.status_code, 200)
+        self.assertIn("<svg", favicon.text)
         self.assertEqual(
             self.client_for("192.168.1.55").get(
                 "/api/maintenance/status"
             ).status_code,
             200,
         )
+        self.assertNotIn('id="adminPlanForm"', response.text)
+        self.assertNotIn('id="adminSheetForm"', response.text)
 
     def test_admin_ip_receives_metrics_panel_and_can_read_system_status(self):
         client = self.client_for("192.168.1.54")
         page = client.get("/")
         self.assertIn('data-admin="true"', page.text)
         self.assertIn("id=\"scheduledMailDrafts\"", page.text)
+        self.assertIn("id=\"scanMailNow\"", page.text)
+        self.assertIn('id="adminPlanForm"', page.text)
+        self.assertIn('id="adminSheetForm"', page.text)
         with patch.object(main.gas, "call", new=AsyncMock(return_value={"ok": True})):
             response = client.get("/api/status")
         self.assertEqual(response.status_code, 200)
@@ -89,6 +148,25 @@ class AdminAccessTests(unittest.TestCase):
         self.assertIn("usage", response.json())
         self.assertIn("geminiLast24Hours", response.json()["usage"])
         self.assertIn("chatByIp", response.json()["usage"])
+
+    def test_admin_can_request_manual_mail_scan(self):
+        client = self.client_for("192.168.1.54")
+        result = {
+            "status": "scanned",
+            "requestStatus": "started",
+            "internal": 1,
+            "external": 0,
+        }
+        with patch.object(
+            main.morning_mail_worker,
+            "request_manual_scan",
+            new=AsyncMock(return_value=result),
+        ) as scan:
+            response = client.post("/api/gmail/scan")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), result)
+        scan.assert_awaited_once()
 
     def test_non_admin_chat_response_does_not_include_internal_trace(self):
         client = self.client_for("192.168.1.55")
@@ -108,6 +186,139 @@ class AdminAccessTests(unittest.TestCase):
             response = client.post("/api/chat", json={"message": "Merhaba"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"answer": "[dizin gizli] için Merhaba."})
+
+    def test_admin_management_routes_persist_validated_records(self):
+        client = self.client_for("192.168.1.54")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            admin_registry = AdminRegistryStore(root / "admin.sqlite3")
+            ideas = DevelopmentIdeaStore(root / "ideas.sqlite3")
+            contacts_db = root / "contacts.sqlite3"
+            with (
+                patch.object(main.agent, "admin_registry", admin_registry),
+                patch.object(main, "development_ideas", ideas),
+                patch.object(
+                    main,
+                    "register_internal_contacts",
+                    side_effect=lambda entries: contact_store.register_internal_contacts(
+                        entries,
+                        contacts_db,
+                    ),
+                ),
+                patch.object(
+                    main,
+                    "list_internal_contacts",
+                    side_effect=lambda: contact_store.list_internal_contacts(
+                        contacts_db,
+                    ),
+                ),
+                patch.object(
+                    main.gas,
+                    "call",
+                    new=AsyncMock(return_value=[{"name": "Data"}]),
+                ) as gas_call,
+            ):
+                plan = client.post(
+                    "/api/admin/plans",
+                    json={
+                        "title": "Günlük raporları geliştir",
+                        "rationale": "Kontrollerin takibini kolaylaştır.",
+                        "bounded_scope": "Yalnızca rapor görünümünü değiştir.",
+                        "acceptance_criteria": ["Testler geçer"],
+                    },
+                )
+                self.assertEqual(plan.status_code, 200)
+                plan_id = plan.json()["plan"]["id"]
+                self.assertEqual(
+                    client.get("/api/admin/plans").json()["plans"][0]["id"],
+                    plan_id,
+                )
+                completed = client.post(
+                    f"/api/admin/plans/{plan_id}/complete",
+                )
+                self.assertEqual(completed.json()["plan"]["status"], "DONE")
+
+                idea = client.post(
+                    "/api/admin/ideas",
+                    json={"title": "Yeni rapor", "description": "Günlük özet ekle."},
+                )
+                self.assertEqual(idea.status_code, 200)
+                self.assertEqual(idea.json()["idea"]["source"], "admin-panel")
+
+                spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+                sheet = client.post(
+                    "/api/admin/sheets",
+                    json={
+                        "spreadsheet_id": spreadsheet_id,
+                        "display_name": "Operasyon verisi",
+                        "description": "Yönetici analizleri için.",
+                    },
+                )
+                self.assertEqual(sheet.status_code, 200)
+                self.assertEqual(
+                    sheet.json()["sheet"]["accessScope"],
+                    "admin_only",
+                )
+                gas_call.assert_awaited_once_with(
+                    "sheet_get_metadata",
+                    {
+                        "spreadsheetId": spreadsheet_id,
+                        "approvedSpreadsheetIds": [spreadsheet_id],
+                    },
+                )
+                gas_call.side_effect = RuntimeError("Sheet erişimi reddedildi")
+                rejected_id = "zyxwvutsrqponmlkjihgfedcba987654"
+                rejected = client.post(
+                    "/api/admin/sheets",
+                    json={
+                        "spreadsheet_id": rejected_id,
+                        "display_name": "Erişilemeyen kaynak",
+                        "description": "Doğrulama testi.",
+                    },
+                )
+                self.assertEqual(rejected.status_code, 502)
+                self.assertIsNone(admin_registry.get_sheet(rejected_id))
+
+                contacts = client.post(
+                    "/api/admin/contacts",
+                    json={
+                        "contacts": [
+                            {
+                                "display_name": "Ayşe Demir",
+                                "email": "ayse.demir@dafneconstruction.com",
+                            }
+                        ]
+                    },
+                )
+                self.assertEqual(contacts.status_code, 200)
+                self.assertTrue(
+                    any(
+                        item["email"] == "ayse.demir@dafneconstruction.com"
+                        for item in contacts.json()["contacts"]
+                    )
+                )
+
+    def test_chat_response_redacts_admin_network_identifier_for_all_users(self):
+        for address in ("192.168.1.54", "192.168.1.55"):
+            client = self.client_for(address)
+            with (
+                patch.object(
+                    main.agent,
+                    "chat",
+                    new=AsyncMock(
+                        return_value={
+                            "answer": "Erişim adresi 192.168.1.54",
+                            "trace": [{"detail": "192.168.1.54"}],
+                            "pendingEmails": [{"body": "192.168.1.54"}],
+                        }
+                    ),
+                ),
+                patch.object(main.client_usage_store, "record"),
+            ):
+                response = client.post("/api/chat", json={"message": "Selam"})
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("192.168.1.54", response.text)
+            self.assertIn("[gizli erişim bilgisi]", response.text)
 
 
 if __name__ == "__main__":

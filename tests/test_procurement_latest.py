@@ -39,6 +39,96 @@ class FakeGenaiTypes:
 
 
 class ProcurementLatestAgentTests(unittest.TestCase):
+    def test_document_output_resolves_internal_share_and_redacts_content(self):
+        function_call = SimpleNamespace(
+            name="create_analysis_document",
+            args={
+                "title": "Quarterly analysis",
+                "content": "Sensitive report content",
+                "shareWith": "Yusuf Akçakaya",
+            },
+        )
+        tool_response = SimpleNamespace(
+            candidates=[
+                SimpleNamespace(
+                    content=SimpleNamespace(
+                        parts=[SimpleNamespace(function_call=function_call)]
+                    )
+                )
+            ]
+        )
+        text_response = SimpleNamespace(
+            candidates=[
+                SimpleNamespace(
+                    content=SimpleNamespace(
+                        parts=[
+                            SimpleNamespace(
+                                text="Doküman hazır: https://drive.example/doc",
+                                function_call=None,
+                            )
+                        ]
+                    )
+                )
+            ]
+        )
+        google_package = ModuleType("google")
+        google_package.__path__ = []
+        genai_module = ModuleType("google.genai")
+        genai_module.Client = Mock(return_value=object())
+        genai_module.types = FakeGenaiTypes
+        google_package.genai = genai_module
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            agent = AgentEngine()
+            agent.api_key = "test-key"
+            agent.audit = Mock()
+            agent.conversation_store = ConversationStore(
+                Path(temp_dir) / "conversation.sqlite3"
+            )
+            agent._available_model_names = AsyncMock(return_value=set())
+            agent._generate_content = Mock(side_effect=[tool_response, text_response])
+
+            with (
+                patch.dict(
+                    sys.modules,
+                    {"google": google_package, "google.genai": genai_module},
+                ),
+                patch(
+                    "agent_engine.resolve_recipient",
+                    return_value={
+                        "status": "resolved",
+                        "displayName": "Yusuf Akçakaya",
+                        "email": "yusufakcakaya@dafneconstruction.com",
+                    },
+                ),
+                patch(
+                    "agent_engine.gas.call",
+                    new_callable=AsyncMock,
+                    return_value={
+                        "type": "document",
+                        "url": "https://drive.example/doc",
+                        "access": "shared_with_requested_contact",
+                    },
+                ) as gas_call,
+            ):
+                result = asyncio.run(
+                    agent.chat("Raporu oluştur ve Yusuf ile paylaş", "browser-session")
+                )
+
+        gas_call.assert_awaited_once_with(
+            "create_analysis_document",
+            {
+                "title": "Quarterly analysis",
+                "content": "Sensitive report content",
+                "shareWith": "yusufakcakaya@dafneconstruction.com",
+            },
+        )
+        self.assertIn("https://drive.example/doc", result["answer"])
+        tool_audit = next(
+            call for call in agent.audit.call_args_list if call.args[0] == "tool_call"
+        )
+        self.assertEqual(tool_audit.args[1]["args"], {"redacted": True})
+
     def test_latest_purchase_question_calls_deterministic_source_tool(self):
         function_call = SimpleNamespace(
             name="procurement_get_latest",

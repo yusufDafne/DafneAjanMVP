@@ -41,7 +41,7 @@ class DevelopmentBacklogTests(unittest.TestCase):
                 [selected["id"]],
             )
 
-            self.assertEqual(store.open_count(), 5)
+            self.assertEqual(store.open_count(), 6)
             self.assertEqual(store.review_for_date("2026-11-27")["status"], "COMPLETED")
             self.assertEqual(
                 store.review_history()[0]["ideas"][0]["id"],
@@ -78,6 +78,9 @@ class NightlyImprovementWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["model"], "gemini-4-hydrogen")
         self.assertEqual(generate.call_args.kwargs["complexity"], "complex")
         self.assertEqual(generate.call_args.kwargs["estimated_tokens"] > 0, True)
+        instruction = generate.call_args.kwargs["config"].system_instruction
+        self.assertIn("## Kısa özet", instruction)
+        self.assertIn("## Önerilen sonraki adım", instruction)
 
     async def test_empty_backlog_skips_without_calling_model(self):
         with tempfile.TemporaryDirectory() as temporary:

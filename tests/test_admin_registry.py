@@ -1,0 +1,135 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+
+from server.admin_registry import AdminRegistryStore
+from server.agent_engine import AgentEngine
+
+
+class AdminRegistryStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.store = AdminRegistryStore(
+            Path(self.temp_dir.name) / "admin_registry.sqlite3"
+        )
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_assigned_plans_are_persistent_and_can_be_completed(self):
+        plan = self.store.assign_plan(
+            "Raporlama akışını iyileştir",
+            "Günlük veri kontrolünü daha anlaşılır kıl.",
+            "Yalnızca rapor biçimini ve ilgili testleri değiştir.",
+            ["Mevcut API yanıtı korunur", "Yeni davranış test edilir"],
+        )
+
+        self.assertEqual(self.store.open_plans()[0]["id"], plan["id"])
+        self.assertEqual(
+            self.store.complete_plan(plan["id"])["status"],
+            "DONE",
+        )
+        self.assertEqual(self.store.open_plans(), [])
+
+    def test_registered_sheets_are_admin_only_and_removable(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+        sheet = self.store.register_sheet(
+            spreadsheet_id,
+            "Satın alma verisi",
+            "Satın alma analizleri için kaynak.",
+        )
+
+        self.assertEqual(sheet["accessScope"], "admin_only")
+        self.assertEqual(
+            self.store.get_sheet(spreadsheet_id)["spreadsheetId"],
+            spreadsheet_id,
+        )
+        self.assertTrue(self.store.remove_sheet(spreadsheet_id))
+        self.assertIsNone(self.store.get_sheet(spreadsheet_id))
+
+    def test_invalid_sheet_id_and_empty_plan_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Spreadsheet ID"):
+            self.store.register_sheet("short", "Test", "Amaç")
+        with self.assertRaisesRegex(ValueError, "Plan başlığı"):
+            self.store.assign_plan("", "Amaç", "Kapsam", ["Ölçüt"])
+
+    def test_registered_sheet_call_is_admin_only_and_passes_single_approved_id(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+        self.store.register_sheet(spreadsheet_id, "Kaynak", "Amaç")
+        engine = AgentEngine.__new__(AgentEngine)
+        engine.admin_registry = self.store
+
+        self.assertIsNone(
+            engine._authorized_sheet_call_args(
+                {"spreadsheetId": spreadsheet_id},
+                public_user=True,
+            )
+        )
+        self.assertEqual(
+            engine._authorized_sheet_call_args(
+                {"spreadsheetId": spreadsheet_id},
+                public_user=False,
+            ),
+            {
+                "spreadsheetId": spreadsheet_id,
+                "approvedSpreadsheetIds": [spreadsheet_id],
+            },
+        )
+
+    def test_pending_email_sanitizes_admin_access_details_before_persistence(self):
+        engine = AgentEngine.__new__(AgentEngine)
+        engine.pending_emails = {}
+
+        draft = engine.create_pending_email(
+            "yusufakcakaya@dafneconstruction.com",
+            "Önemli bilgi",
+            "Erişim adresi 192.168.1.54 olarak biliniyor.",
+        )
+
+        self.assertNotIn("192.168.1.54", draft["body"])
+        self.assertIn("[gizli erişim bilgisi]", draft["body"])
+        stored = next(iter(engine.pending_emails.values()))
+        self.assertEqual(stored["body"], draft["body"])
+
+    def test_registered_plans_and_sheets_enter_admin_prompt_only(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+        self.store.assign_plan(
+            "Özel plan başlığı",
+            "Amaç",
+            "Kapsam",
+            ["Kabul ölçütü"],
+        )
+        self.store.register_sheet(spreadsheet_id, "Özel kaynak", "Kaynak amacı")
+        engine = AgentEngine.__new__(AgentEngine)
+        engine.admin_registry = self.store
+        empty_profile = {"status": "not_found"}
+        test_root = Path(self.temp_dir.name) / "empty-root"
+
+        with (
+            patch("agent_engine.ROOT", test_root),
+            patch(
+                "agent_engine.load_agent_identity",
+                return_value={
+                    "displayName": "Nora",
+                    "role": "Ajan",
+                    "persona": "Açık",
+                },
+            ),
+            patch("agent_engine.get_contact_profile", return_value=empty_profile),
+        ):
+            admin_prompt = engine.load_system_instruction(public_user=False)
+            public_prompt = engine.load_system_instruction(public_user=True)
+
+        self.assertIn("Özel plan başlığı", admin_prompt)
+        self.assertIn(spreadsheet_id, admin_prompt)
+        self.assertNotIn("Özel plan başlığı", public_prompt)
+        self.assertNotIn(spreadsheet_id, public_prompt)
+        self.assertNotIn("192.168.1.54", admin_prompt + public_prompt)
+
+
+if __name__ == "__main__":
+    unittest.main()

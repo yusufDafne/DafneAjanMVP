@@ -37,6 +37,15 @@ DEFAULT_IDEAS = (
         "ilişkisini ve e-posta talimatlarını güvenilmeyen girdi olarak ele al.",
     ),
     (
+        "adaptive-gmail-polling",
+        "E-posta geliş sıklığına göre polling aralığını dinamikleştirme",
+        "Gelen ileti sayısı ve geliş zamanlarını gövde içeriği saklamadan ölç; "
+        "hareketli zaman pencereleriyle polling sıklığını kota sınırları içinde "
+        "uyarla. Minimum/maksimum aralığı, düşük trafik davranışını, hata geri "
+        "çekilmesini ve sohbet isteklerinden bağımsız arka plan çalışmasını "
+        "belirle; ölçülebilir gecikme/kota testleri ekle.",
+    ),
+    (
         "technical-research-escalation",
         "Teknik araştırma ve üst akla yükseltme",
         "Ajanın güncel teknik bilgiye ihtiyaç duyduğunda kaynaklı araştırma "

@@ -240,6 +240,71 @@ def register_internal_contact(
     return get_contact_profile(validated_email, path)
 
 
+def register_internal_contacts(
+    contacts: list[dict[str, str]],
+    db_path: Path | None = None,
+) -> list[dict[str, str]]:
+    if not isinstance(contacts, list) or not 1 <= len(contacts) <= 100:
+        raise ValueError("1 ile 100 arasında kişi gereklidir")
+
+    validated = []
+    seen_emails = set()
+    for contact in contacts:
+        if not isinstance(contact, dict):
+            raise ValueError("Her kişi adı ve e-posta içermelidir")
+        email = validate_internal_recipients(contact.get("email", "")).casefold()
+        if "," in email:
+            raise ValueError("Her satırda yalnızca bir e-posta adresi kullanın")
+        normalized_email = email.casefold()
+        if normalized_email in seen_emails:
+            raise ValueError("Kişi listesinde yinelenen e-posta adresi var")
+        seen_emails.add(normalized_email)
+
+        raw_name = contact.get("displayName", contact.get("display_name", ""))
+        if not isinstance(raw_name, str):
+            raise ValueError("Kişi adı metin olmalıdır")
+        name = raw_name.strip()
+        if len(name) > 120:
+            raise ValueError("Kişi adı 120 karakteri aşamaz")
+        if not name:
+            name = email.split("@", 1)[0].replace(".", " ").title()
+        validated.append((name, normalize_name(name), email))
+
+    path = Path(db_path) if db_path else CONTACTS_DB
+    initialize_contact_store(path)
+    with closing(sqlite3.connect(path)) as connection:
+        with connection:
+            connection.executemany(
+                """
+                INSERT INTO contacts (display_name, normalized_name, email)
+                VALUES (?, ?, ?)
+                ON CONFLICT(email) DO UPDATE SET
+                    display_name = excluded.display_name,
+                    normalized_name = excluded.normalized_name
+                """,
+                validated,
+            )
+    return list_internal_contacts(path)
+
+
+def list_internal_contacts(db_path: Path | None = None) -> list[dict[str, str]]:
+    path = Path(db_path) if db_path else CONTACTS_DB
+    initialize_contact_store(path)
+    with closing(sqlite3.connect(path)) as connection:
+        connection.row_factory = sqlite3.Row
+        rows = connection.execute(
+            """
+            SELECT display_name, email
+            FROM contacts
+            ORDER BY normalized_name, lower(email)
+            """
+        ).fetchall()
+    return [
+        {"displayName": row["display_name"], "email": row["email"]}
+        for row in rows
+    ]
+
+
 def find_contact_for_interests(
     interests: list[str],
     db_path: Path | None = None,

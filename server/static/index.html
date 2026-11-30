@@ -3,20 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="/static/agent-avatar.svg">
   <title>Kurumsal Ajan Komuta Merkezi</title>
   <style>
     :root {
       color-scheme:dark;
-      --bg:#07120b;
-      --panel:#0d1d12;
-      --panel-raised:#12271a;
-      --line:rgba(185,220,190,.16);
+      --bg:#07120f;
+      --panel:#0d1d19;
+      --panel-raised:#122721;
+      --line:rgba(169,219,199,.18);
       --text:#eff7f0;
-      --muted:#a9bdae;
-      --primary:#025f1d;
-      --primary-hover:#08792a;
-      --secondary:#9ed5aa;
-      --tertiary:#d7c58c;
+      --muted:#a9bdb5;
+      --primary:#153d34;
+      --primary-hover:#1b5146;
+      --secondary:#a9dbc7;
+      --tertiary:#d9b56d;
     }
     * { box-sizing:border-box; }
     body { margin:0; background:var(--bg); color:var(--text); font:15px/1.55 system-ui,sans-serif; }
@@ -27,22 +28,20 @@
       justify-content:space-between;
       padding:0 28px;
       border-bottom:1px solid var(--line);
-      background:rgba(6,17,9,.96);
+      background:rgba(7,18,15,.96);
       position:relative;
       z-index:1;
     }
     .brand { display:flex; align-items:center; gap:13px; }
     .brand-mark {
-      width:46px;
+      width:36px;
       height:46px;
-      object-fit:cover;
-      border:1px solid rgba(255,255,255,.5);
-      border-radius:12px;
-      background:#fff;
-      box-shadow:0 5px 20px rgba(0,0,0,.24);
+      object-fit:contain;
+      border-radius:4px;
     }
     .brand-copy { display:grid; line-height:1.2; gap:5px; }
-    .brand-copy strong { font-size:15px; letter-spacing:.04em; }
+    .brand-copy strong { color:#a9dbc7; font-size:15px; letter-spacing:.04em; }
+    .brand-sparkle { color:#d9b56d; font-size:.72em; }
     .brand-copy small { color:var(--muted); font-size:11px; letter-spacing:.12em; text-transform:uppercase; }
     .system-status { display:flex; align-items:center; gap:9px; color:var(--secondary); font-size:13px; }
     .status-light { width:8px; height:8px; border-radius:50%; background:var(--secondary); box-shadow:0 0 12px rgba(158,213,170,.8); }
@@ -60,20 +59,51 @@
     body[data-admin="false"] main { grid-template-columns:minmax(0,1fr); }
     body[data-admin="false"] .system-status { display:none; }
     body[data-admin="false"] section { border-right:0; }
-    section { border-right:1px solid var(--line); }
+    section { border-right:1px solid rgba(0,0,0,.8); }
     #chat {
       display:flex;
       flex-direction:column;
       min-width:0;
+      min-height:0;
       position:relative;
-      background-image:
-        linear-gradient(135deg,rgba(3,14,7,.89),rgba(2,25,9,.84)),
-        url('/static/cover-01.png');
-      background-position:center;
+      background-image:url('/static/cover-01.png');
+      background-position:left center;
       background-size:cover;
       background-repeat:no-repeat;
     }
-    #messages { flex:1; overflow:auto; padding:28px; }
+    #chat::before {
+      content:"";
+      position:absolute;
+      inset:0;
+      z-index:0;
+      background:rgba(0,0,0,.8);
+      pointer-events:none;
+    }
+    #messages { position:relative; z-index:1; flex:1; min-height:0; overflow:auto; padding:28px; }
+    #newMessageIndicator {
+      display:none;
+      position:absolute;
+      left:50%;
+      bottom:92px;
+      z-index:8;
+      width:44px;
+      height:44px;
+      place-items:center;
+      transform:translateX(-50%);
+      border:1px solid rgba(169,219,199,.55);
+      border-radius:50%;
+      background:rgba(21,61,52,.96);
+      color:#d9b56d;
+      padding:0;
+      box-shadow:0 8px 24px rgba(0,0,0,.38);
+      cursor:pointer;
+      animation:new-message-pulse 1.25s ease-in-out infinite;
+    }
+    #newMessageIndicator.is-visible { display:grid; }
+    @keyframes new-message-pulse {
+      0%,100% { opacity:.5; }
+      50% { opacity:1; }
+    }
     .message {
       max-width:78%;
       margin:12px 0;
@@ -85,19 +115,54 @@
       backdrop-filter:blur(10px);
       white-space:pre-wrap;
     }
-    .user { margin-left:auto; background:rgba(2,95,29,.82); border-color:rgba(158,213,170,.28); }
+    .user { margin-left:auto; background:rgba(21,61,52,.88); border-color:rgba(169,219,199,.34); }
     .email-draft { max-width:92%; background:rgba(10,31,16,.94); border-color:rgba(215,197,140,.44); }
     .email-draft pre { white-space:pre-wrap; overflow-wrap:anywhere; }
     .email-actions { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-top:10px; }
     .email-actions input { min-width:220px; }
     .email-status { color:var(--secondary); }
-    #form { position:relative; }
+    #form { position:relative; z-index:1; }
     #mobileMascot { display:none; }
-    #maintenanceScheduleForm { display:grid; gap:10px; padding:0; border:0; background:none; }
+    #form button { position:relative; }
+    #desktopMascot {
+      display:none;
+      position:absolute;
+      top:-48px;
+      left:50%;
+      width:48px;
+      height:48px;
+      transform:translateX(-50%);
+      pointer-events:none;
+    }
+    #desktopMascot img { display:block; width:48px; height:48px; image-rendering:pixelated; }
+    body[data-admin="false"] #desktopMascot { display:block; }
+    .maintenance-controls { display:grid; gap:10px; width:100%; }
+    .maintenance-message-field { display:grid; gap:6px; color:var(--muted); font-size:12px; }
+    #maintenanceMessage { display:block; width:100%; min-width:0; resize:vertical; }
+    .maintenance-controls > button { justify-self:start; }
+    #maintenanceScheduleForm {
+      display:grid;
+      grid-template-columns:repeat(2,minmax(0,220px));
+      gap:10px;
+      padding:0;
+      border:0;
+      background:none;
+    }
     #maintenanceScheduleForm label { display:grid; gap:4px; color:var(--muted); font-size:12px; }
-    #maintenanceScheduleForm input { width:100%; min-width:0; }
+    #maintenanceScheduleForm input { width:100%; max-width:220px; min-width:0; }
+    #maintenanceScheduleForm button { justify-self:start; }
     #maintenanceWindows { display:grid; gap:10px; margin-top:12px; }
     .maintenance-window { display:grid; grid-template-columns:1fr auto; align-items:center; gap:8px; }
+    .management-form { display:grid; gap:9px; padding:0; border:0; background:none; backdrop-filter:none; }
+    .management-form label { display:grid; gap:4px; color:var(--muted); font-size:12px; }
+    .management-form input, .management-form textarea { width:100%; min-width:0; }
+    .management-form textarea { resize:vertical; }
+    .management-form button { justify-self:start; }
+    .management-list { display:grid; gap:8px; margin-top:10px; }
+    .management-entry { padding:9px; border:1px solid var(--line); border-radius:8px; overflow-wrap:anywhere; }
+    .management-entry p { margin:5px 0; color:var(--muted); }
+    .management-entry button { margin-top:5px; }
+    .management-state { min-height:1.5em; color:var(--secondary); }
     .welcome { color:var(--muted); }
     .agent-progress {
       display:flex;
@@ -117,7 +182,7 @@
       height:13px;
       flex:0 0 13px;
       place-items:center;
-      color:var(--secondary);
+      color:#d9b56d;
       font-size:12px;
     }
     .progress-spinner {
@@ -129,34 +194,6 @@
       animation:progress-spin .8s linear infinite;
     }
     @keyframes progress-spin { to { transform:rotate(360deg); } }
-    #mascot {
-      display:none;
-      position:fixed;
-      right:16px;
-      bottom:96px;
-      width:200px;
-      height:200px;
-      align-items:end;
-      justify-items:center;
-      padding-bottom:14px;
-      border:1px solid var(--line);
-      border-radius:22px;
-      background:radial-gradient(circle at 50% 45%,rgba(18,39,26,.96),rgba(7,18,11,.94));
-      box-shadow:0 12px 32px rgba(0,0,0,.32);
-      pointer-events:none;
-      z-index:2;
-    }
-    body[data-admin="false"] #mascot { display:grid; }
-    #mascot img {
-      width:42px;
-      height:42px;
-      image-rendering:pixelated;
-      animation:mascot-walk 5s ease-in-out infinite alternate;
-    }
-    @keyframes mascot-walk {
-      from { transform:translateX(-67px); }
-      to { transform:translateX(67px); }
-    }
     form { display:flex; gap:10px; padding:17px 22px; border-top:1px solid var(--line); background:rgba(5,15,8,.94); backdrop-filter:blur(12px); }
     input, textarea {
       flex:1;
@@ -198,6 +235,56 @@
     .usage-table th, .usage-table td { padding:7px 8px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
     .usage-table th { color:var(--secondary); white-space:nowrap; }
     .usage-note { color:var(--muted); font-size:12px; }
+    #developmentReviews { display:grid; gap:10px; }
+    .review-entry {
+      overflow:hidden;
+      border:1px solid var(--line);
+      border-radius:11px;
+      background:rgba(5,16,12,.54);
+    }
+    .review-entry summary {
+      display:flex;
+      align-items:center;
+      justify-content:space-between;
+      gap:10px;
+      padding:12px;
+      cursor:pointer;
+      list-style:none;
+    }
+    .review-entry summary::-webkit-details-marker { display:none; }
+    .review-entry summary::after { content:'+'; color:var(--secondary); font-size:18px; }
+    .review-entry[open] summary::after { content:'−'; }
+    .review-heading { display:grid; gap:3px; min-width:0; }
+    .review-heading strong { color:var(--text); font-size:13px; }
+    .review-heading small { color:var(--muted); font-size:11px; overflow-wrap:anywhere; }
+    .review-status {
+      flex:0 0 auto;
+      padding:3px 8px;
+      border:1px solid var(--line);
+      border-radius:999px;
+      color:var(--secondary);
+      font-size:10px;
+      font-weight:700;
+      text-transform:uppercase;
+    }
+    .review-status[data-status="failed"] { color:#f0a49a; border-color:rgba(240,164,154,.4); }
+    .review-status[data-status="skipped"] { color:var(--tertiary); border-color:rgba(217,181,109,.4); }
+    .review-body { display:grid; gap:12px; padding:0 12px 14px; }
+    .review-section { padding-top:10px; border-top:1px solid var(--line); }
+    .review-section-title {
+      margin:0 0 7px;
+      color:var(--secondary);
+      font-size:11px;
+      letter-spacing:.06em;
+      text-transform:uppercase;
+    }
+    .review-ideas, .review-markdown { display:grid; gap:7px; }
+    .review-ideas { margin:0; padding-left:19px; color:var(--muted); font-size:12px; }
+    .review-markdown { color:var(--text); font-size:13px; line-height:1.6; overflow-wrap:anywhere; }
+    .review-markdown p, .review-markdown ul, .review-markdown ol { margin:0; }
+    .review-markdown ul, .review-markdown ol { display:grid; gap:5px; padding-left:20px; }
+    .review-markdown h5 { margin:2px 0 0; color:var(--tertiary); font-size:12px; }
+    .review-markdown code { padding:1px 4px; border-radius:4px; background:rgba(169,219,199,.1); color:var(--secondary); }
     .system-summary { display:grid; gap:8px; }
     .system-summary p { margin:0; padding-bottom:7px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
     .system-summary strong { color:var(--secondary); }
@@ -205,17 +292,20 @@
     @media (max-width:980px) {
       header { padding:0 18px; }
       main { grid-template-columns:minmax(0,1fr); height:auto; min-height:calc(100vh - 76px); }
-      #chat { min-height:72vh; }
+      #chat { height:72vh; min-height:0; }
+      body[data-admin="false"] main { height:calc(100vh - 76px); min-height:0; }
+      body[data-admin="false"] #chat { height:100%; }
       section { border-right:0; }
       aside { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); border-top:1px solid var(--line); }
     }
     @media (max-width:560px) {
       header { height:68px; padding:0 13px; }
-      .brand-mark { width:40px; height:40px; }
+      .brand-mark { width:32px; height:40px; }
       .brand-copy strong { font-size:13px; }
       .brand-copy small { font-size:9px; }
       .system-status { font-size:11px; }
       main { min-height:calc(100vh - 68px); }
+      body[data-admin="false"] main { height:calc(100vh - 68px); }
       #messages { padding:16px; }
       .message { max-width:92%; }
       .agent-progress { max-width:92%; }
@@ -231,6 +321,7 @@
       }
       #input { min-width:0; padding:11px 10px; font-size:16px; }
       #form button { position:relative; min-width:82px; padding:10px 12px; }
+      #desktopMascot { display:none !important; }
       #mobileMascot {
         display:block;
         position:absolute;
@@ -243,22 +334,23 @@
         pointer-events:none;
       }
       #mobileMascot img { width:38px; height:30px; image-rendering:pixelated; }
-      #mascot { display:none !important; }
+      #maintenanceScheduleForm { grid-template-columns:repeat(2,minmax(0,1fr)); }
       #messages { padding-bottom:100px; }
+      #newMessageIndicator { bottom:92px; }
       body[data-admin="true"] aside { padding-bottom:95px; }
     }
     @media (prefers-reduced-motion:reduce) {
-      .progress-spinner, #mascot img { animation:none; }
+      .progress-spinner, #newMessageIndicator { animation:none; }
     }
   </style>
 </head>
 <body data-admin="__IS_ADMIN__">
   <header>
     <div class="brand">
-      <img class="brand-mark" src="/static/logo.jpg" alt="Dafne Construction logosu">
+      <img class="brand-mark" src="/static/dafne-logo-mark.jpg" alt="Dafne Mühendislik logosu">
       <div class="brand-copy">
-        <strong>Dafne Construction</strong>
-        <small>AI Operations Center</small>
+        <strong>Nora <span class="brand-sparkle" aria-hidden="true">◆</span></strong>
+        <small>Dafne Mühendislik Asistanı</small>
       </div>
     </div>
     <div class="system-status">
@@ -275,20 +367,33 @@
       <form id="form">
         <input id="input" placeholder="Bir kontrol veya e-posta isteğinizi yazın..." autocomplete="off">
         <button type="submit">
+          <span id="desktopMascot" aria-hidden="true">
+            <img src="/static/agent-mascot.svg" alt="">
+          </span>
           <span id="mobileMascot" aria-hidden="true">
             <img src="/static/agent-mascot-head.svg" alt="">
           </span>
           <span>Gönder</span>
         </button>
       </form>
+      <button id="newMessageIndicator" type="button" aria-label="Yeni mesajlara aşağı kaydır">
+        <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M12 4v15m0 0 6-6m-6 6-6-6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </button>
     </section>
     <!-- ADMIN_PANEL_START -->
     <aside>
       <div class="card">
         <h3>Bakım modu</h3>
         <p id="maintenanceState">Bakım durumu yükleniyor...</p>
-        <textarea id="maintenanceMessage" rows="2" maxlength="500" placeholder="Kullanıcılara gösterilecek bakım mesajı"></textarea>
-        <button id="toggleMaintenance" type="button">Bakım modunu aç</button>
+        <div class="maintenance-controls">
+          <label class="maintenance-message-field" for="maintenanceMessage">
+            Kullanıcılara gösterilecek mesaj
+            <textarea id="maintenanceMessage" rows="2" maxlength="500" placeholder="Bakım mesajı"></textarea>
+          </label>
+          <button id="toggleMaintenance" type="button">Bakım modunu aç</button>
+        </div>
         <h4>Bakım zamanla</h4>
         <form id="maintenanceScheduleForm">
           <label>Başlangıç <input id="maintenanceStart" type="datetime-local" required></label>
@@ -309,6 +414,13 @@
         <div id="clientUsage">IP kullanım ölçümleri yükleniyor...</div>
       </div>
       <div class="card">
+        <h3>Gelen posta kontrolü</h3>
+        <p id="mailScanSchedule">Kontrol zamanları yükleniyor...</p>
+        <p id="mailScanStatus" role="status">Posta worker durumu yükleniyor...</p>
+        <button id="scanMailNow" type="button">Şimdi kontrol et</button>
+        <p class="usage-note">Bu işlem yalnızca ileti üst bilgilerini tarar; e-posta gövdelerini okumaz veya yanıt göndermez.</p>
+      </div>
+      <div class="card">
         <h3>Planlanmış E-posta Taslakları</h3>
         <button id="refreshMailDrafts" type="button">Taslakları yenile</button>
         <div id="scheduledMailDrafts">Taslaklar yükleniyor...</div>
@@ -326,20 +438,112 @@
         <div id="agenticPlans">Plan yükleniyor...</div>
       </div>
       <div class="card">
+        <h3>Nora'yı Besle</h3>
+        <p>Bu kayıtlar kalıcıdır. Atanan planlar yönetici sohbetine bağlam olur; otomatik kod değişikliği veya dağıtım başlatmaz.</p>
+        <h4>Plan ata</h4>
+        <form id="adminPlanForm" class="management-form">
+          <label>Başlık<input id="adminPlanTitle" maxlength="200" required></label>
+          <label>Amaç<textarea id="adminPlanRationale" rows="2" maxlength="1000" required></textarea></label>
+          <label>Sınırlı kapsam<textarea id="adminPlanScope" rows="3" maxlength="3000" required></textarea></label>
+          <label>Kabul ölçütleri (her satıra bir tane)<textarea id="adminPlanCriteria" rows="3" maxlength="3000" required></textarea></label>
+          <button type="submit">Planı ata</button>
+          <div id="adminPlanState" class="management-state" role="status"></div>
+        </form>
+        <div id="adminPlans" class="management-list">Atamalar yükleniyor...</div>
+
+        <h4>Geliştirme fikri ekle</h4>
+        <form id="adminIdeaForm" class="management-form">
+          <label>Başlık<input id="adminIdeaTitle" maxlength="200" required></label>
+          <label>Açıklama<textarea id="adminIdeaDescription" rows="3" maxlength="4000" required></textarea></label>
+          <button type="submit">Fikri kaydet</button>
+          <div id="adminIdeaState" class="management-state" role="status"></div>
+        </form>
+        <div id="adminIdeas" class="management-list">Fikirler yükleniyor...</div>
+
+        <h4>Google Sheet kaydet</h4>
+        <p>Kaydetmeden önce erişim doğrulanır. Yeni kaynaklar yalnızca yönetici sohbetlerinde kullanılabilir.</p>
+        <form id="adminSheetForm" class="management-form">
+          <label>Görünen ad<input id="adminSheetName" maxlength="120" required></label>
+          <label>Spreadsheet ID<input id="adminSheetId" minlength="20" maxlength="128" required></label>
+          <label>Amacı ve içerik özeti<textarea id="adminSheetDescription" rows="2" maxlength="2000" required></textarea></label>
+          <button type="submit">Sheet'i doğrula ve kaydet</button>
+          <div id="adminSheetState" class="management-state" role="status"></div>
+        </form>
+        <div id="adminSheets" class="management-list">Kaynaklar yükleniyor...</div>
+
+        <h4>Kurum içi kişileri ekle</h4>
+        <p>Her satıra <code>Ad Soyad, e-posta</code> yazın. Yalnızca kurum içi adresler kabul edilir.</p>
+        <form id="adminContactForm" class="management-form">
+          <label>Kişi listesi<textarea id="adminContactEntries" rows="4" placeholder="Ayşe Demir, ayse.demir@dafneconstruction.com" required></textarea></label>
+          <button type="submit">Kişileri kaydet</button>
+          <div id="adminContactState" class="management-state" role="status"></div>
+        </form>
+        <div id="adminContacts" class="management-list">Kişiler yükleniyor...</div>
+      </div>
+      <div class="card">
         <h3>Üst Akıl İnceleme Raporları</h3>
         <div id="developmentReviews">Raporlar yükleniyor...</div>
       </div>
     </aside>
     <!-- ADMIN_PANEL_END -->
   </main>
-  <div id="mascot" aria-hidden="true">
-    <img src="/static/agent-mascot.svg" alt="">
-  </div>
   <script>
     const IS_ADMIN = document.body.dataset.admin === 'true';
     const messages = document.querySelector('#messages');
     const form = document.querySelector('#form');
     const input = document.querySelector('#input');
+    const newMessageIndicator = document.querySelector('#newMessageIndicator');
+    let pendingResponseIndicator = false;
+    let userScrolledUp = false;
+
+    function isNearMessageBottom() {
+      return messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
+    }
+
+    function isAtMessageBottom() {
+      return messages.scrollHeight - messages.scrollTop - messages.clientHeight <= 4;
+    }
+
+    function scrollToLatestMessage() {
+      userScrolledUp = false;
+      pendingResponseIndicator = false;
+      newMessageIndicator.classList.remove('is-visible');
+      messages.scrollTo({
+        top: messages.scrollHeight,
+        behavior: 'auto'
+      });
+    }
+
+    function showLatestMessageIndicator(message) {
+      const messageRect = message.getBoundingClientRect();
+      const messagesRect = messages.getBoundingClientRect();
+      const visibleTop = messagesRect.top + messages.clientTop;
+      let visibleBottom = visibleTop + messages.clientHeight;
+      const formRect = form.getBoundingClientRect();
+      if (getComputedStyle(form).position === 'fixed' && formRect.top < visibleBottom) {
+        visibleBottom = Math.min(visibleBottom, formRect.top);
+      }
+      pendingResponseIndicator =
+        messageRect.top < visibleTop || messageRect.bottom > visibleBottom;
+      newMessageIndicator.classList.toggle('is-visible', pendingResponseIndicator);
+    }
+
+    function handleNewMessage(message) {
+      if (userScrolledUp) {
+        showLatestMessageIndicator(message);
+      } else {
+        scrollToLatestMessage();
+      }
+    }
+
+    newMessageIndicator.addEventListener('click', scrollToLatestMessage);
+    messages.addEventListener('scroll', () => {
+      userScrolledUp = !isAtMessageBottom();
+      if (isNearMessageBottom() && pendingResponseIndicator) {
+        pendingResponseIndicator = false;
+        newMessageIndicator.classList.remove('is-visible');
+      }
+    });
     let sessionId = localStorage.getItem('agentSessionId');
     if (!sessionId) {
       sessionId = window.crypto && crypto.randomUUID
@@ -362,12 +566,41 @@
         status.classList.toggle('is-offline', !data.gas?.ok);
         document.querySelector('#status').textContent =
           data.gas?.ok ? 'GAS çevrimiçi' : 'GAS bekliyor';
+        renderMailScanStatus(data.morningMail);
         refreshScheduledMailDrafts();
         refreshAgenticPlans();
         refreshDevelopmentReviews();
         refreshMaintenanceControls();
       } catch (error) {
         summary.textContent = `Sistem durumu alınamadı: ${error.message}`;
+      }
+    }
+
+    function renderMailScanStatus(mail) {
+      const schedule = document.querySelector('#mailScanSchedule');
+      const state = document.querySelector('#mailScanStatus');
+      if (!schedule || !state) return;
+      const lastScan = mail?.lastScanAt
+        ? new Date(mail.lastScanAt).toLocaleString()
+        : 'henüz yok';
+      const nextScan = mail?.nextScanAt
+        ? new Date(mail.nextScanAt).toLocaleString()
+        : 'belirsiz';
+      schedule.textContent = `Son kontrol: ${lastScan} · Sonraki otomatik kontrol: ${nextScan}`;
+      if (mail?.manualScanState === 'queued') {
+        state.textContent = 'Yönetici kontrol isteği mevcut posta işi bitince sıraya alınacak.';
+      } else if (mail?.activePhase === 'manual_scan') {
+        state.textContent = 'Yönetici isteğiyle posta üst bilgileri kontrol ediliyor.';
+      } else if (mail?.activePhase === 'scan') {
+        state.textContent = 'Zamanlanmış posta kontrolü sürüyor.';
+      } else if (mail?.activePhase === 'draft') {
+        state.textContent = 'E-posta yanıt planlaması sürüyor.';
+      } else if (mail?.lastScanStatus === 'FAILED') {
+        state.textContent = 'Son posta kontrolü başarısız oldu.';
+      } else if (mail?.lastScanStatus === 'COMPLETED') {
+        state.textContent = 'Son posta kontrolü tamamlandı.';
+      } else {
+        state.textContent = 'Posta kontrolü henüz çalışmadı.';
       }
     }
 
@@ -569,19 +802,128 @@
       }
     }
 
+    function appendReviewInlineText(target, text) {
+      const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+      for (const part of parts) {
+        if (part.startsWith('**') && part.endsWith('**')) {
+          const strong = document.createElement('strong');
+          strong.textContent = part.slice(2, -2);
+          target.appendChild(strong);
+        } else if (part.startsWith('`') && part.endsWith('`')) {
+          const code = document.createElement('code');
+          code.textContent = part.slice(1, -1);
+          target.appendChild(code);
+        } else if (part) {
+          target.appendChild(document.createTextNode(part));
+        }
+      }
+    }
+
+    function renderReviewMarkdown(target, markdown) {
+      let activeList = null;
+      const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n');
+      for (const line of lines) {
+        const heading = line.match(/^#{1,4}\s+(.+)$/);
+        const bullet = line.match(/^\s*[-*]\s+(.+)$/);
+        const numbered = line.match(/^\s*\d+[.)]\s+(.+)$/);
+        if (heading) {
+          activeList = null;
+          const title = document.createElement('h5');
+          appendReviewInlineText(title, heading[1]);
+          target.appendChild(title);
+        } else if (bullet || numbered) {
+          const listType = numbered ? 'ol' : 'ul';
+          if (!activeList || activeList.tagName.toLowerCase() !== listType) {
+            activeList = document.createElement(listType);
+            target.appendChild(activeList);
+          }
+          const item = document.createElement('li');
+          appendReviewInlineText(item, (bullet || numbered)[1]);
+          activeList.appendChild(item);
+        } else if (line.trim()) {
+          activeList = null;
+          const paragraph = document.createElement('p');
+          appendReviewInlineText(paragraph, line.trim());
+          target.appendChild(paragraph);
+        } else {
+          activeList = null;
+        }
+      }
+    }
+
+    function createDevelopmentReviewCard(review, index) {
+      const card = document.createElement('details');
+      card.className = 'review-entry';
+      card.open = index === 0;
+
+      const summary = document.createElement('summary');
+      const heading = document.createElement('span');
+      heading.className = 'review-heading';
+      const title = document.createElement('strong');
+      title.textContent = review.run_date || 'Tarih belirtilmedi';
+      const metadata = document.createElement('small');
+      metadata.textContent =
+        `${review.model_name || 'Model bilgisi yok'} · ${review.idea_count ?? 0} fikir`;
+      heading.append(title, metadata);
+
+      const status = document.createElement('span');
+      status.className = 'review-status';
+      status.dataset.status = String(review.status || 'unknown').toLowerCase();
+      status.textContent = ({
+        COMPLETED: 'Tamamlandı',
+        SKIPPED: 'Atlandı',
+        FAILED: 'Başarısız'
+      })[review.status] || review.status || 'Bilinmiyor';
+      summary.append(heading, status);
+      card.appendChild(summary);
+
+      const body = document.createElement('div');
+      body.className = 'review-body';
+      if (Array.isArray(review.ideas) && review.ideas.length) {
+        const ideasSection = document.createElement('section');
+        ideasSection.className = 'review-section';
+        const ideasTitle = document.createElement('h4');
+        ideasTitle.className = 'review-section-title';
+        ideasTitle.textContent = 'İncelenen fikirler';
+        const ideas = document.createElement('ul');
+        ideas.className = 'review-ideas';
+        for (const idea of review.ideas) {
+          const item = document.createElement('li');
+          item.textContent = idea.title || 'Başlıksız fikir';
+          ideas.appendChild(item);
+        }
+        ideasSection.append(ideasTitle, ideas);
+        body.appendChild(ideasSection);
+      }
+
+      const reportSection = document.createElement('section');
+      reportSection.className = 'review-section';
+      const reportTitle = document.createElement('h4');
+      reportTitle.className = 'review-section-title';
+      reportTitle.textContent = 'Değerlendirme';
+      const report = document.createElement('div');
+      report.className = 'review-markdown';
+      renderReviewMarkdown(report, review.report || 'Rapor içeriği yok.');
+      reportSection.append(reportTitle, report);
+      body.appendChild(reportSection);
+      card.appendChild(body);
+      return card;
+    }
+
     async function refreshDevelopmentReviews() {
       const target = document.querySelector('#developmentReviews');
       try {
         const response = await fetch('/api/development-reviews');
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || 'Raporlar alınamadı.');
-        target.textContent = data.reviews.length
-          ? data.reviews.map(review => {
-              const ideas = review.ideas.map(idea => `- ${idea.title}`).join('\n');
-              return `${review.run_date} · ${review.status} · ` +
-                `${review.model_name || 'model yok'}\n${ideas}\n${review.report}`;
-            }).join('\n\n---\n\n')
-          : 'Henüz değerlendirme raporu yok.';
+        target.textContent = '';
+        if (Array.isArray(data.reviews) && data.reviews.length) {
+          data.reviews.forEach((review, index) => {
+            target.appendChild(createDevelopmentReviewCard(review, index));
+          });
+        } else {
+          target.textContent = 'Henüz değerlendirme raporu yok.';
+        }
       } catch (error) {
         target.textContent = `Raporlar alınamadı: ${error.message}`;
       }
@@ -701,12 +1043,269 @@
       }
     }
 
+    async function adminRequest(url, method = 'GET', body = undefined) {
+      const options = {method};
+      if (body !== undefined) {
+        options.headers = {'Content-Type':'application/json'};
+        options.body = JSON.stringify(body);
+      }
+      const response = await fetch(url, options);
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.detail || data.error || 'İşlem tamamlanamadı.');
+      }
+      return data;
+    }
+
+    async function refreshAdminManagement() {
+      if (!IS_ADMIN) return;
+      await Promise.all([
+        refreshAdminPlans(),
+        refreshAdminIdeas(),
+        refreshAdminSheets(),
+        refreshAdminContacts()
+      ]);
+    }
+
+    async function refreshAdminPlans() {
+      const target = document.querySelector('#adminPlans');
+      try {
+        const data = await adminRequest('/api/admin/plans');
+        target.replaceChildren();
+        if (!data.plans?.length) {
+          target.textContent = 'Atanmış plan yok.';
+          return;
+        }
+        for (const plan of data.plans) {
+          const entry = document.createElement('article');
+          entry.className = 'management-entry';
+          const title = document.createElement('strong');
+          title.textContent = `${plan.title} · ${plan.status === 'OPEN' ? 'Açık' : 'Tamamlandı'}`;
+          entry.appendChild(title);
+          const summary = document.createElement('p');
+          summary.textContent = `${plan.rationale}\nKapsam: ${plan.boundedScope}`;
+          entry.appendChild(summary);
+          const criteria = document.createElement('p');
+          criteria.textContent = `Kabul ölçütleri: ${(plan.acceptanceCriteria || []).join(' · ')}`;
+          entry.appendChild(criteria);
+          if (plan.status === 'OPEN') {
+            const complete = document.createElement('button');
+            complete.type = 'button';
+            complete.textContent = 'Tamamlandı olarak işaretle';
+            complete.addEventListener('click', async () => {
+              const state = document.querySelector('#adminPlanState');
+              try {
+                await adminRequest(`/api/admin/plans/${encodeURIComponent(plan.id)}/complete`, 'POST');
+                state.textContent = 'Plan tamamlandı olarak işaretlendi.';
+                await refreshAdminPlans();
+              } catch (error) {
+                state.textContent = `Plan güncellenemedi: ${error.message}`;
+              }
+            });
+            entry.appendChild(complete);
+          }
+          target.appendChild(entry);
+        }
+      } catch (error) {
+        target.textContent = `Planlar alınamadı: ${error.message}`;
+      }
+    }
+
+    async function refreshAdminIdeas() {
+      const target = document.querySelector('#adminIdeas');
+      try {
+        const data = await adminRequest('/api/development-ideas');
+        target.replaceChildren();
+        if (!data.openIdeas?.length) {
+          target.textContent = 'Açık geliştirme fikri yok.';
+          return;
+        }
+        for (const idea of data.openIdeas) {
+          const entry = document.createElement('article');
+          entry.className = 'management-entry';
+          const title = document.createElement('strong');
+          title.textContent = idea.title;
+          const description = document.createElement('p');
+          description.textContent = idea.description;
+          entry.append(title, description);
+          target.appendChild(entry);
+        }
+      } catch (error) {
+        target.textContent = `Fikirler alınamadı: ${error.message}`;
+      }
+    }
+
+    async function refreshAdminSheets() {
+      const target = document.querySelector('#adminSheets');
+      try {
+        const data = await adminRequest('/api/admin/sheets');
+        target.replaceChildren();
+        if (!data.sheets?.length) {
+          target.textContent = 'Kayıtlı Sheet kaynağı yok.';
+          return;
+        }
+        for (const sheet of data.sheets) {
+          const entry = document.createElement('article');
+          entry.className = 'management-entry';
+          const title = document.createElement('strong');
+          title.textContent = sheet.displayName;
+          const description = document.createElement('p');
+          description.textContent =
+            `${sheet.description}\nID: ${sheet.spreadsheetId} · Erişim: yönetici`;
+          const remove = document.createElement('button');
+          remove.type = 'button';
+          remove.textContent = 'Kaydı kaldır';
+          remove.addEventListener('click', async () => {
+            const state = document.querySelector('#adminSheetState');
+            try {
+              await adminRequest(
+                `/api/admin/sheets/${encodeURIComponent(sheet.spreadsheetId)}`,
+                'DELETE'
+              );
+              state.textContent = 'Sheet kaydı kaldırıldı.';
+              await refreshAdminSheets();
+            } catch (error) {
+              state.textContent = `Sheet kaldırılamadı: ${error.message}`;
+            }
+          });
+          entry.append(title, description, remove);
+          target.appendChild(entry);
+        }
+      } catch (error) {
+        target.textContent = `Sheet kaynakları alınamadı: ${error.message}`;
+      }
+    }
+
+    async function refreshAdminContacts() {
+      const target = document.querySelector('#adminContacts');
+      try {
+        const data = await adminRequest('/api/admin/contacts');
+        target.replaceChildren();
+        if (!data.contacts?.length) {
+          target.textContent = 'Kayıtlı kişi yok.';
+          return;
+        }
+        for (const contact of data.contacts) {
+          const entry = document.createElement('div');
+          entry.className = 'management-entry';
+          entry.textContent = `${contact.displayName} · ${contact.email}`;
+          target.appendChild(entry);
+        }
+      } catch (error) {
+        target.textContent = `Kişiler alınamadı: ${error.message}`;
+      }
+    }
+
     if (IS_ADMIN) {
+      document.querySelector('#adminPlanForm').addEventListener('submit', async event => {
+        event.preventDefault();
+        const state = document.querySelector('#adminPlanState');
+        const criteria = document.querySelector('#adminPlanCriteria').value
+          .split(/\r?\n/)
+          .map(item => item.trim().replace(/^[-*]\s*/, ''))
+          .filter(Boolean);
+        try {
+          await adminRequest('/api/admin/plans', 'POST', {
+            title: document.querySelector('#adminPlanTitle').value,
+            rationale: document.querySelector('#adminPlanRationale').value,
+            bounded_scope: document.querySelector('#adminPlanScope').value,
+            acceptance_criteria: criteria
+          });
+          event.target.reset();
+          state.textContent = 'Plan atandı ve yönetici sohbeti bağlamına eklendi.';
+          await refreshAdminPlans();
+        } catch (error) {
+          state.textContent = `Plan atanamadı: ${error.message}`;
+        }
+      });
+      document.querySelector('#adminIdeaForm').addEventListener('submit', async event => {
+        event.preventDefault();
+        const state = document.querySelector('#adminIdeaState');
+        try {
+          await adminRequest('/api/admin/ideas', 'POST', {
+            title: document.querySelector('#adminIdeaTitle').value,
+            description: document.querySelector('#adminIdeaDescription').value
+          });
+          event.target.reset();
+          state.textContent = 'Geliştirme fikri kalıcı kuyruğa eklendi.';
+          await refreshAdminIdeas();
+        } catch (error) {
+          state.textContent = `Fikir kaydedilemedi: ${error.message}`;
+        }
+      });
+      document.querySelector('#adminSheetForm').addEventListener('submit', async event => {
+        event.preventDefault();
+        const state = document.querySelector('#adminSheetState');
+        try {
+          const result = await adminRequest('/api/admin/sheets', 'POST', {
+            display_name: document.querySelector('#adminSheetName').value,
+            spreadsheet_id: document.querySelector('#adminSheetId').value,
+            description: document.querySelector('#adminSheetDescription').value
+          });
+          event.target.reset();
+          state.textContent =
+            `Sheet doğrulandı; ${result.tabs.length} sekme bulundu ve yönetici kapsamına kaydedildi.`;
+          await refreshAdminSheets();
+        } catch (error) {
+          state.textContent = `Sheet kaydedilemedi: ${error.message}`;
+        }
+      });
+      document.querySelector('#adminContactForm').addEventListener('submit', async event => {
+        event.preventDefault();
+        const state = document.querySelector('#adminContactState');
+        const contacts = document.querySelector('#adminContactEntries').value
+          .split(/\r?\n/)
+          .map(line => line.trim())
+          .filter(Boolean)
+          .map(line => {
+            const parts = line.split(',');
+            const email = parts.pop().trim();
+            return {display_name: parts.join(',').trim(), email};
+          });
+        try {
+          const result = await adminRequest('/api/admin/contacts', 'POST', {contacts});
+          event.target.reset();
+          state.textContent = `${contacts.length} satır işlendi; ${result.contacts.length} kişi listelendi.`;
+          await refreshAdminContacts();
+        } catch (error) {
+          state.textContent = `Kişiler kaydedilemedi: ${error.message}`;
+        }
+      });
       document.querySelector('#refreshSystem').addEventListener('click', refreshStatus);
       document.querySelector('#refreshMailDrafts').addEventListener(
         'click',
         refreshScheduledMailDrafts,
       );
+      document.querySelector('#scanMailNow').addEventListener('click', async event => {
+        const button = event.currentTarget;
+        const state = document.querySelector('#mailScanStatus');
+        button.disabled = true;
+        state.textContent = 'Kontrol isteği gönderiliyor; mevcut posta işi varsa bitmesi bekleniyor...';
+        try {
+          const response = await fetch('/api/gmail/scan', {method: 'POST'});
+          const result = await response.json();
+          if (!response.ok) {
+            throw new Error(result.detail || 'Posta kontrolü başlatılamadı.');
+          }
+          if (result.requestStatus === 'already_running') {
+            state.textContent = 'Posta kontrolü zaten sürüyor.';
+          } else if (result.requestStatus === 'already_queued') {
+            state.textContent = 'Kontrol isteği zaten sırada.';
+          } else {
+            const queued = result.requestStatus === 'queued'
+              ? 'Mevcut iş bitince çalıştı. '
+              : '';
+            state.textContent =
+              `${queued}Kontrol tamamlandı: ${result.internal || 0} kurum içi, ` +
+              `${result.external || 0} kurum dışı yeni ileti.`;
+          }
+          await refreshStatus();
+        } catch (error) {
+          state.textContent = `Posta kontrolü başarısız: ${error.message}`;
+        } finally {
+          button.disabled = false;
+        }
+      });
       document.querySelector('#toggleMaintenance').addEventListener('click', async () => {
         const state = document.querySelector('#maintenanceState');
         try {
@@ -919,6 +1518,7 @@
         if (currentIndex < labels.length - 1) {
           currentIndex += 1;
           render();
+          if (!userScrolledUp) scrollToLatestMessage();
         }
       }, 2400);
 
@@ -940,6 +1540,7 @@
       const message = input.value.trim();
       if (!message) return;
       input.value = '';
+      userScrolledUp = false;
       const submit = form.querySelector('button');
       submit.disabled = true;
       const user = document.createElement('div');
@@ -948,7 +1549,7 @@
       messages.appendChild(user);
       const progress = createProgressMessage();
       messages.appendChild(progress.element);
-      messages.scrollTop = messages.scrollHeight;
+      scrollToLatestMessage();
 
       try {
         const response = await fetch('/api/chat', {
@@ -963,6 +1564,7 @@
           assistant.className = 'message';
           assistant.textContent = data.answer;
           messages.appendChild(assistant);
+          handleNewMessage(assistant);
           return;
         }
         if (!response.ok) {
@@ -975,6 +1577,7 @@
         messages.appendChild(assistant);
         renderPendingContactChoice(data.pendingChoice);
         renderPendingEmails(data.pendingEmails);
+        handleNewMessage(messages.lastElementChild);
         if (IS_ADMIN && data.trace) {
           document.querySelector('#trace').textContent = JSON.stringify(data.trace, null, 2);
         }
@@ -986,15 +1589,16 @@
         assistant.className = 'message';
         assistant.textContent = 'İsteğinizi şu anda tamamlayamadım. Lütfen yeniden deneyin.';
         messages.appendChild(assistant);
+        handleNewMessage(assistant);
       } finally {
         submit.disabled = false;
-        messages.scrollTop = messages.scrollHeight;
       }
     });
 
     if (IS_ADMIN) {
       refreshStatus();
       refreshEscalations();
+      refreshAdminManagement();
     }
     refreshPublicMaintenanceStatus();
   </script>

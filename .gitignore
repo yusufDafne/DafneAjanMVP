@@ -9,6 +9,7 @@ __pycache__/
 workspace/escalations/*.md
 workspace/audit_logs.jsonl
 workspace/contacts.sqlite3*
+workspace/admin_registry.sqlite3*
 workspace/gemini_model_usage.sqlite3*
 workspace/conversation_context.sqlite3*
 workspace/reminders.sqlite3*
@@ -18,4 +19,6 @@ workspace/data_quality_monitor.sqlite3*
 workspace/scheduled_mail.sqlite3*
 workspace/client_usage.sqlite3*
 workspace/maintenance_mode.sqlite3*
+workspace/agentic_reviews/
+workspace/agentic_plans/
 

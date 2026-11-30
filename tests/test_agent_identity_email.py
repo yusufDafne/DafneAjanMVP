@@ -1,3 +1,4 @@
+import base64
 import sys
 import unittest
 from pathlib import Path
@@ -33,6 +34,16 @@ class AgentIdentityEmailTests(unittest.TestCase):
         self.assertEqual(rendered["senderName"], "Nora")
         self.assertTrue(rendered["inlineImageBase64"])
         self.assertIn("Nora", rendered["body"])
+        avatar = (
+            Path(__file__).resolve().parents[1]
+            / "server"
+            / "static"
+            / "agent-avatar.png"
+        )
+        self.assertEqual(
+            base64.b64decode(rendered["inlineImageBase64"]),
+            avatar.read_bytes(),
+        )
 
     def test_system_instruction_keeps_personalization_subtle_and_does_not_assume_identity(self):
         with patch(

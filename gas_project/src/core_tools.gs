@@ -65,11 +65,22 @@ function getUniqueAllowedRootSheet(name) {
   return selected;
 }
 
-function assertAllowedRootSheet(spreadsheetId) {
+function assertAllowedRootSheet(spreadsheetId, approvedSpreadsheetIds) {
+  const requestedId = String(spreadsheetId || '').trim();
+  // The local service sends one ID only after checking its admin registry.
+  if (
+    requestedId &&
+    Array.isArray(approvedSpreadsheetIds) &&
+    approvedSpreadsheetIds.length === 1 &&
+    String(approvedSpreadsheetIds[0] || '').trim() === requestedId
+  ) {
+    return SpreadsheetApp.openById(requestedId);
+  }
+
   const allowedNames = ['KASA_LBY_SHAHAT', 'PROCUREMENT_DATA'];
   for (let i = 0; i < allowedNames.length; i++) {
     const file = getUniqueAllowedRootSheet(allowedNames[i]);
-    if (file && file.getId() === String(spreadsheetId)) {
+    if (file && file.getId() === requestedId) {
       return SpreadsheetApp.openById(file.getId());
     }
   }
@@ -77,7 +88,10 @@ function assertAllowedRootSheet(spreadsheetId) {
 }
 
 function sheetGetMetadata(params) {
-  const sheet = assertAllowedRootSheet(params.spreadsheetId);
+  const sheet = assertAllowedRootSheet(
+    params.spreadsheetId,
+    params.approvedSpreadsheetIds
+  );
   return sheet.getSheets().map(function(item) {
     return {
       name: item.getName(),
@@ -176,7 +190,10 @@ function getMonitorSpreadsheetFile_(spreadsheetId) {
 }
 
 function sheetReadRange(params) {
-  const sheet = assertAllowedRootSheet(params.spreadsheetId);
+  const sheet = assertAllowedRootSheet(
+    params.spreadsheetId,
+    params.approvedSpreadsheetIds
+  );
   const range = sheet.getSheetByName(params.sheetName).getRange(params.rangeA1);
   return range.getValues();
 }

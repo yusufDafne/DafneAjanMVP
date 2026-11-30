@@ -1,10 +1,11 @@
 import asyncio
 import logging
+import random
 import sqlite3
 import time
 import uuid
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import datetime
 from email.utils import parseaddr
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -18,7 +19,8 @@ DEFAULT_MAIL_DB = ROOT / "workspace" / "scheduled_mail.sqlite3"
 INTERNAL_DOMAIN = "@dafneconstruction.com"
 INBOX_BATCH_SIZE = 10
 MAX_DRAFTS_PER_MORNING = 3
-INBOX_POLL_INTERVAL = 20 * 60
+INBOX_POLL_MIN_DELAY_SECONDS = 30
+INBOX_POLL_MAX_DELAY_SECONDS = 23 * 60
 LOGGER = logging.getLogger(__name__)
 
 
@@ -100,6 +102,29 @@ class ScheduledMailStore:
                         PRIMARY KEY (job_date, phase)
                     )
                     """
+                )
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS mail_scan_state (
+                        id INTEGER PRIMARY KEY CHECK(id = 1),
+                        last_scan_at REAL,
+                        last_status TEXT,
+                        next_scan_at REAL
+                    )
+                    """
+                )
+                scan_state_columns = {
+                    row[1]
+                    for row in connection.execute(
+                        "PRAGMA table_info(mail_scan_state)"
+                    ).fetchall()
+                }
+                if "next_scan_at" not in scan_state_columns:
+                    connection.execute(
+                        "ALTER TABLE mail_scan_state ADD COLUMN next_scan_at REAL"
+                    )
+                connection.execute(
+                    "INSERT OR IGNORE INTO mail_scan_state (id) VALUES (1)"
                 )
 
     def record_inbox_messages(self, messages: list[dict]) -> dict[str, int]:
@@ -478,6 +503,57 @@ class ScheduledMailStore:
             ),
         }
 
+    def update_scan_state(
+        self,
+        status: str,
+        next_scan_at: float | None = None,
+    ) -> None:
+        if status not in {"RUNNING", "COMPLETED", "FAILED"}:
+            raise ValueError("Invalid mail scan status")
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                if status == "RUNNING":
+                    connection.execute(
+                        "UPDATE mail_scan_state SET last_status = ? WHERE id = 1",
+                        (status,),
+                    )
+                else:
+                    connection.execute(
+                        """
+                        UPDATE mail_scan_state
+                        SET last_scan_at = ?, last_status = ?, next_scan_at = ?
+                        WHERE id = 1
+                        """,
+                        (time.time(), status, next_scan_at),
+                    )
+
+    def schedule_next_scan(self, next_scan_at: float) -> None:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                connection.execute(
+                    "UPDATE mail_scan_state SET next_scan_at = ? WHERE id = 1",
+                    (next_scan_at,),
+                )
+
+    def scan_state(self) -> dict:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            row = connection.execute(
+                """
+                SELECT last_scan_at, last_status, next_scan_at
+                FROM mail_scan_state WHERE id = 1
+                """
+            ).fetchone()
+        return (
+            dict(row)
+            if row
+            else {
+                "last_scan_at": None,
+                "last_status": None,
+                "next_scan_at": None,
+            }
+        )
+
 
 class MorningMailWorker:
     def __init__(
@@ -492,17 +568,98 @@ class MorningMailWorker:
         self.reply_generator = reply_generator
         self.idea_store = idea_store
         self._stop_event = asyncio.Event()
+        self._schedule_changed = asyncio.Event()
+        self._mail_work_lock = asyncio.Lock()
+        self._active_phase: str | None = None
+        self._manual_scan_pending = False
         self.running = False
 
-    async def scan_inbox(self) -> dict:
-        messages = await self.gas.call(
-            "gmail_search_inbox",
-            {"maxResults": INBOX_BATCH_SIZE},
+    async def scan_inbox(self, manual: bool = False) -> dict:
+        async with self._mail_work_lock:
+            self._active_phase = "manual_scan" if manual else "scan"
+            self.store.update_scan_state("RUNNING")
+            try:
+                messages = await self.gas.call(
+                    "gmail_search_inbox",
+                    {"maxResults": INBOX_BATCH_SIZE},
+                )
+                result = self.store.record_inbox_messages(messages)
+                self.store.update_scan_state(
+                    "COMPLETED",
+                    _next_scan_timestamp(),
+                )
+                return {"status": "scanned", **result}
+            except BaseException:
+                self.store.update_scan_state(
+                    "FAILED",
+                    _next_scan_timestamp(),
+                )
+                raise
+            finally:
+                self._active_phase = None
+                self._schedule_changed.set()
+
+    async def request_manual_scan(self) -> dict:
+        if self._manual_scan_pending:
+            return {
+                "status": "queued",
+                "requestStatus": "already_queued",
+            }
+        if self._active_phase == "scan":
+            return {
+                "status": "already_running",
+                "requestStatus": "already_running",
+            }
+
+        request_status = (
+            "queued" if self._mail_work_lock.locked() else "started"
         )
-        result = self.store.record_inbox_messages(messages)
-        return {"status": "scanned", **result}
+        self._manual_scan_pending = True
+        try:
+            result = await self.scan_inbox(manual=True)
+            return {**result, "requestStatus": request_status}
+        finally:
+            self._manual_scan_pending = False
+
+    def status(self, now: datetime | None = None) -> dict:
+        current = now or datetime.now().astimezone()
+        current = current.astimezone()
+        scan_state = self.store.scan_state()
+        last_scan_at = scan_state.get("last_scan_at")
+        next_scan_at = scan_state.get("next_scan_at")
+        next_scan = (
+            datetime.fromtimestamp(next_scan_at).astimezone()
+            if next_scan_at is not None
+            else current
+        )
+        if next_scan < current:
+            next_scan = current
+
+        return {
+            "nextScanAt": next_scan.isoformat(),
+            "lastScanAt": (
+                datetime.fromtimestamp(last_scan_at).astimezone().isoformat()
+                if last_scan_at is not None
+                else None
+            ),
+            "lastScanStatus": scan_state.get("last_status"),
+            "activePhase": self._active_phase,
+            "manualScanState": (
+                "queued" if self._manual_scan_pending and self._active_phase != "manual_scan"
+                else "running" if self._active_phase == "manual_scan"
+                else None
+            ),
+        }
 
     async def draft_replies(self, date_key: str | None = None) -> dict:
+        async with self._mail_work_lock:
+            self._active_phase = "draft"
+            try:
+                return await self._draft_replies(date_key)
+            finally:
+                self._active_phase = None
+
+    async def _draft_replies(self, date_key: str | None = None) -> dict:
         run_date = date_key or datetime.now().astimezone().date().isoformat()
         if not self.store.claim_draft_phase(run_date):
             return {"status": "already_planned", "runDate": run_date}
@@ -707,60 +864,69 @@ class MorningMailWorker:
         phase: str | None = None,
     ) -> dict:
         current = now or datetime.now().astimezone()
-        if phase == "scan" or (
-            phase is None and 7 <= current.hour < 8
-        ):
+        if phase is None or phase == "scan":
             return await self.scan_inbox()
-        if phase == "draft" or (
-            phase is None
-            and (current.hour > 8 or current.hour == 8 and current.minute >= 30)
-            and current.hour < 19
-        ):
+        if phase == "draft":
             return await self.draft_replies(current.date().isoformat())
         return {"status": "outside_schedule"}
 
     async def run(self) -> None:
         self.running = True
         try:
+            scan_state = self.store.scan_state()
+            if scan_state.get("next_scan_at") is None:
+                self.store.schedule_next_scan(time.time())
             while not self._stop_event.is_set():
                 current = datetime.now().astimezone()
-                try:
-                    if 7 <= current.hour < 8:
-                        await self.scan_inbox()
-                        delay = min(
-                            INBOX_POLL_INTERVAL,
-                            _seconds_until(current, hour=8, minute=0),
-                        )
-                    elif current.hour == 8 and current.minute < 30:
-                        delay = _seconds_until(current, hour=8, minute=30)
-                    elif (
-                        current.hour > 8
-                        or current.hour == 8 and current.minute >= 30
-                    ) and current.hour < 19:
-                        date_key = current.date().isoformat()
-                        if not self.store.draft_phase_claimed(date_key):
-                            await self.draft_replies(date_key)
-                            continue
-                        delay = _seconds_until_next_morning(current)
-                    else:
-                        delay = _seconds_until_next_morning(current)
-                    await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
-                except asyncio.TimeoutError:
-                    continue
-                except Exception:
-                    LOGGER.exception("Morning email review failed")
+                scan_state = self.store.scan_state()
+                next_scan_at = scan_state.get("next_scan_at")
+                if next_scan_at is None or next_scan_at <= time.time():
                     try:
-                        await asyncio.wait_for(
-                            self._stop_event.wait(),
-                            timeout=INBOX_POLL_INTERVAL,
-                        )
-                    except asyncio.TimeoutError:
-                        pass
+                        await self.scan_inbox()
+                    except Exception:
+                        LOGGER.exception("Scheduled email inbox scan failed")
+                    self._schedule_changed.clear()
+                    continue
+
+                date_key = current.date().isoformat()
+                draft_due = (
+                    current.hour > 8
+                    or current.hour == 8 and current.minute >= 30
+                ) and current.hour < 19
+                if draft_due and not self.store.draft_phase_claimed(date_key):
+                    try:
+                        await self.draft_replies(date_key)
+                    except Exception:
+                        LOGGER.exception("Scheduled email reply planning failed")
+                    continue
+
+                next_wake_at = next_scan_at
+                draft_time = current.replace(
+                    hour=8,
+                    minute=30,
+                    second=0,
+                    microsecond=0,
+                )
+                if (
+                    current < draft_time
+                    and not self.store.draft_phase_claimed(date_key)
+                ):
+                    next_wake_at = min(next_wake_at, draft_time.timestamp())
+                delay = max(0.1, next_wake_at - time.time())
+                try:
+                    await asyncio.wait_for(
+                        self._schedule_changed.wait(),
+                        timeout=delay,
+                    )
+                except asyncio.TimeoutError:
+                    pass
+                self._schedule_changed.clear()
         finally:
             self.running = False
 
     async def stop(self) -> None:
         self._stop_event.set()
+        self._schedule_changed.set()
 
 
 def _validate_internal_address(address: str) -> str:
@@ -775,20 +941,6 @@ def _bounded_string(value, field: str, limit: int) -> str:
     return value.strip()
 
 
-def _seconds_until(current: datetime, hour: int, minute: int) -> float:
-    scheduled = current.replace(
-        hour=hour,
-        minute=minute,
-        second=0,
-        microsecond=0,
-    )
-    if current >= scheduled:
-        return 0
-    return max(1.0, (scheduled - current).total_seconds())
-
-
-def _seconds_until_next_morning(current: datetime) -> float:
-    scheduled = current.replace(hour=7, minute=0, second=0, microsecond=0)
-    if current >= scheduled:
-        scheduled += timedelta(days=1)
-    return max(1.0, (scheduled - current).total_seconds())
+def _next_scan_timestamp() -> float:
+    delay = random.randint(0, INBOX_POLL_MAX_DELAY_SECONDS)
+    return time.time() + max(INBOX_POLL_MIN_DELAY_SECONDS, delay)

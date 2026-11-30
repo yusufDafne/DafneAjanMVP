@@ -10,7 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 from server.contact_store import (
     find_contact_for_interests,
     get_contact_profile,
+    list_internal_contacts,
     register_internal_contact,
+    register_internal_contacts,
     resolve_recipient,
     save_contact_profile,
 )
@@ -84,6 +86,50 @@ class ContactStoreTests(unittest.TestCase):
         self.assertEqual(profile["displayName"], "Ayşe Demir")
         self.assertEqual(profile["profile"]["expertise"], [])
         self.assertEqual(profile["profile"]["characteristics"], [])
+
+    def test_bulk_contact_registration_is_listed_and_rejects_external_or_duplicate_emails(self):
+        contacts = register_internal_contacts(
+            [
+                {
+                    "displayName": "Ayşe Demir",
+                    "email": "ayse.demir@dafneconstruction.com",
+                },
+                {
+                    "displayName": "Mehmet Kaya",
+                    "email": "mehmet.kaya@dafneconstruction.com",
+                },
+            ],
+            self.db_path,
+        )
+        self.assertTrue(
+            any(contact["email"] == "ayse.demir@dafneconstruction.com" for contact in contacts)
+        )
+        before = list_internal_contacts(self.db_path)
+        with self.assertRaisesRegex(ValueError, "Yalnızca"):
+            register_internal_contacts(
+                [
+                    {
+                        "displayName": "External",
+                        "email": "external@example.com",
+                    }
+                ],
+                self.db_path,
+            )
+        with self.assertRaisesRegex(ValueError, "yinelenen"):
+            register_internal_contacts(
+                [
+                    {
+                        "displayName": "Ayşe",
+                        "email": "ayse.demir@dafneconstruction.com",
+                    },
+                    {
+                        "displayName": "Ayşe",
+                        "email": "AYSE.DEMIR@DAFNECONSTRUCTION.COM",
+                    },
+                ],
+                self.db_path,
+            )
+        self.assertEqual(list_internal_contacts(self.db_path), before)
 
     def test_profile_updates_are_bounded_and_keep_personalization_weak(self):
         updated = save_contact_profile(

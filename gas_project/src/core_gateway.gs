@@ -21,6 +21,8 @@ function doPost(e) {
       procurement_get_latest: procurementGetLatest,
       procurement_quality_summary: procurementQualitySummary,
       sheet_export_csv: sheetExportCsv,
+      create_analysis_spreadsheet: createAnalysisSpreadsheet,
+      create_analysis_document: createAnalysisDocument,
       gmail_search_threads: gmailSearchThreads,
       gmail_search_inbox: gmailSearchInbox,
       gmail_get_messages: gmailGetMessages,

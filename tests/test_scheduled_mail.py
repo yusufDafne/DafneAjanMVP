@@ -1,11 +1,12 @@
+import asyncio
 import sqlite3
 import sys
 import tempfile
 import unittest
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 
@@ -24,6 +25,32 @@ class ScheduledMailStoreTests(unittest.TestCase):
 
     def tearDown(self):
         self.temporary.cleanup()
+
+    def test_existing_scan_state_schema_is_migrated(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            db_path = Path(temporary) / "mail.sqlite3"
+            with closing(sqlite3.connect(db_path)) as connection:
+                connection.execute(
+                    """
+                    CREATE TABLE mail_scan_state (
+                        id INTEGER PRIMARY KEY CHECK(id = 1),
+                        last_scan_at REAL,
+                        last_status TEXT
+                    )
+                    """
+                )
+                connection.execute(
+                    "INSERT INTO mail_scan_state (id, last_scan_at, last_status) "
+                    "VALUES (1, 123.0, 'COMPLETED')"
+                )
+                connection.commit()
+
+            store = ScheduledMailStore(db_path, Path(temporary) / "contacts.sqlite3")
+
+            state = store.scan_state()
+            self.assertEqual(state["last_scan_at"], 123.0)
+            self.assertEqual(state["last_status"], "COMPLETED")
+            self.assertIsNone(state["next_scan_at"])
 
     def test_scans_and_remembers_internal_and_external_senders_without_external_body(self):
         messages = [
@@ -120,9 +147,20 @@ class ScheduledMailStoreTests(unittest.TestCase):
         self.assertEqual(draft["to_email"], "partner@example.com")
         self.assertEqual(len(self.store.list_pending_drafts()), 1)
 
+    def test_scan_state_records_completion_without_storing_message_content(self):
+        self.store.update_scan_state("RUNNING")
+        running = self.store.scan_state()
+        self.assertEqual(running["last_status"], "RUNNING")
+        self.assertIsNone(running["last_scan_at"])
+
+        self.store.update_scan_state("COMPLETED")
+        completed = self.store.scan_state()
+        self.assertEqual(completed["last_status"], "COMPLETED")
+        self.assertIsInstance(completed["last_scan_at"], float)
+
 
 class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
-    async def test_poll_and_draft_windows_follow_the_configured_local_schedule(self):
+    async def test_scan_phase_can_run_at_any_hour_and_draft_remains_explicit(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             store = ScheduledMailStore(
@@ -133,17 +171,196 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
             gas.call = AsyncMock(return_value=[])
             worker = MorningMailWorker(gas, store, AsyncMock())
 
-            poll = await worker.run_once(datetime(2026, 6, 1, 7, 0))
-            before_draft = await worker.run_once(datetime(2026, 6, 1, 8, 29))
-            draft = await worker.run_once(datetime(2026, 6, 1, 8, 30))
+            poll = await worker.run_once(
+                datetime(2026, 6, 1, 13, 0),
+                phase="scan",
+            )
+            draft = await worker.run_once(
+                datetime(2026, 6, 1, 13, 0),
+                phase="draft",
+            )
 
             self.assertEqual(poll["status"], "scanned")
-            self.assertEqual(before_draft["status"], "outside_schedule")
             self.assertEqual(draft["status"], "completed")
             gas.call.assert_awaited_once_with(
                 "gmail_search_inbox",
                 {"maxResults": 10},
             )
+
+    async def test_scan_persists_randomized_next_poll_time(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(
+                root / "mail.sqlite3",
+                root / "contacts.sqlite3",
+            )
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(return_value=[])
+            worker = MorningMailWorker(gas, store, AsyncMock())
+
+            with patch("scheduled_mail.random.randint", return_value=7 * 60):
+                await worker.scan_inbox()
+
+            state = store.scan_state()
+            self.assertAlmostEqual(
+                state["next_scan_at"] - state["last_scan_at"],
+                7 * 60,
+                delta=1,
+            )
+
+    async def test_zero_minute_poll_delay_uses_safety_floor(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(
+                root / "mail.sqlite3",
+                root / "contacts.sqlite3",
+            )
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(return_value=[])
+            worker = MorningMailWorker(gas, store, AsyncMock())
+
+            with patch("scheduled_mail.random.randint", return_value=0):
+                await worker.scan_inbox()
+
+            state = store.scan_state()
+            self.assertAlmostEqual(
+                state["next_scan_at"] - state["last_scan_at"],
+                30,
+                delta=1,
+            )
+
+    async def test_worker_starts_polling_immediately_and_does_not_block_chat_work(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(
+                root / "mail.sqlite3",
+                root / "contacts.sqlite3",
+            )
+            scan_started = asyncio.Event()
+            finish_scan = asyncio.Event()
+            gas = type("Gas", (), {})()
+
+            async def blocked_gas_call(*_args, **_kwargs):
+                scan_started.set()
+                await finish_scan.wait()
+                return []
+
+            gas.call = AsyncMock(side_effect=blocked_gas_call)
+            worker = MorningMailWorker(gas, store, AsyncMock())
+
+            with patch("scheduled_mail.random.randint", return_value=23 * 60):
+                task = asyncio.create_task(worker.run())
+                try:
+                    await asyncio.wait_for(scan_started.wait(), timeout=1)
+                    chat_result = await asyncio.wait_for(
+                        asyncio.sleep(0, result="chat completed"),
+                        timeout=0.1,
+                    )
+                    self.assertEqual(chat_result, "chat completed")
+                    self.assertTrue(worker.running)
+                finally:
+                    finish_scan.set()
+                    await worker.stop()
+                    await task
+
+    async def test_admin_scan_runs_now_and_reports_new_headers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(
+                root / "mail.sqlite3",
+                root / "contacts.sqlite3",
+            )
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(return_value=[{
+                "messageId": "msg-1",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Durum",
+                "date": "2026-06-01T07:00:00Z",
+            }])
+            worker = MorningMailWorker(gas, store, AsyncMock())
+
+            result = await worker.request_manual_scan()
+            status = worker.status()
+
+            self.assertEqual(result["status"], "scanned")
+            self.assertEqual(result["requestStatus"], "started")
+            self.assertEqual(result["internal"], 1)
+            self.assertEqual(status["lastScanStatus"], "COMPLETED")
+            self.assertIsNotNone(status["lastScanAt"])
+            self.assertEqual(gas.call.await_count, 1)
+
+    async def test_admin_scan_waits_for_active_mail_work(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(
+                root / "mail.sqlite3",
+                root / "contacts.sqlite3",
+            )
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(return_value=[])
+            worker = MorningMailWorker(gas, store, AsyncMock())
+            await worker._mail_work_lock.acquire()
+            try:
+                task = asyncio.create_task(worker.request_manual_scan())
+                await asyncio.sleep(0)
+                self.assertFalse(task.done())
+                self.assertEqual(worker.status()["manualScanState"], "queued")
+                gas.call.assert_not_awaited()
+            finally:
+                worker._mail_work_lock.release()
+
+            result = await task
+            self.assertEqual(result["requestStatus"], "queued")
+            self.assertEqual(gas.call.await_count, 1)
+
+    async def test_duplicate_manual_scan_requests_do_not_queue_duplicate_reads(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(
+                root / "mail.sqlite3",
+                root / "contacts.sqlite3",
+            )
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(return_value=[])
+            worker = MorningMailWorker(gas, store, AsyncMock())
+            await worker._mail_work_lock.acquire()
+            try:
+                first = asyncio.create_task(worker.request_manual_scan())
+                await asyncio.sleep(0)
+                second = await worker.request_manual_scan()
+                self.assertEqual(second["requestStatus"], "already_queued")
+                gas.call.assert_not_awaited()
+            finally:
+                worker._mail_work_lock.release()
+
+            await first
+            self.assertEqual(gas.call.await_count, 1)
+
+    async def test_status_uses_persisted_next_scan_time(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(
+                root / "mail.sqlite3",
+                root / "contacts.sqlite3",
+            )
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(return_value=[])
+            worker = MorningMailWorker(gas, store, AsyncMock())
+            timezone = datetime.now().astimezone().tzinfo
+            now = datetime(2026, 6, 1, 13, 25, tzinfo=timezone)
+            next_scan = now + timedelta(minutes=7)
+            with closing(sqlite3.connect(store.db_path)) as connection:
+                connection.execute(
+                    "UPDATE mail_scan_state SET last_scan_at = ?, last_status = 'COMPLETED', "
+                    "next_scan_at = ? "
+                    "WHERE id = 1",
+                    (now.timestamp(), next_scan.timestamp()),
+                )
+                connection.commit()
+
+            actual_next_scan = datetime.fromisoformat(worker.status(now)["nextScanAt"])
+
+            self.assertEqual(actual_next_scan, next_scan)
 
     async def test_internal_reply_is_automatically_sent(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -265,7 +482,7 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
             result = await worker.draft_replies("2026-06-01")
 
             self.assertEqual(result["draftCount"], 1)
-            self.assertEqual(idea_store.open_count(), 7)
+            self.assertEqual(idea_store.open_count(), 8)
             self.assertEqual(len(store.list_pending_drafts()), 1)
             self.assertTrue(store.status()["externalReviewCount"] >= 0)
 
