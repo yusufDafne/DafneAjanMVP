@@ -30,10 +30,16 @@ async def set_manual_maintenance(
     services: AppServices = Depends(get_services),
 ):
     try:
-        return services.maintenance_store.set_manual(
+        status = services.maintenance_store.set_manual(
             request.enabled,
             request.message,
         )
+        if request.enabled:
+            status["activatedAdminFeedbackCount"] = (
+                services.agent.capability_store
+                .activate_admin_feedback_proposals()
+            )
+        return status
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 

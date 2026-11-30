@@ -201,6 +201,19 @@ class AgentCapabilityStore:
                 ).fetchone()
         return self._from_row(row) if row else None
 
+    def activate_admin_feedback_proposals(self) -> int:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                cursor = connection.execute(
+                    """
+                    UPDATE agent_capabilities
+                    SET status = 'ACTIVE', updated_at = ?
+                    WHERE status = 'PROPOSED' AND source = 'admin-feedback'
+                    """,
+                    (time.time(),),
+                )
+        return cursor.rowcount
+
     @staticmethod
     def _from_row(row: sqlite3.Row) -> dict:
         return {

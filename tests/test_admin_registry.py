@@ -1,9 +1,10 @@
+import asyncio
 import sys
 import tempfile
 import unittest
 import sqlite3
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
@@ -43,6 +44,7 @@ class AdminRegistryStoreTests(unittest.TestCase):
             spreadsheet_id,
             "Satın alma verisi",
             "Satın alma analizleri için kaynak.",
+            tabs=[{"name": "Data", "rows": 10, "columns": 5}],
         )
 
         self.assertEqual(sheet["accessScope"], "all_users")
@@ -52,6 +54,7 @@ class AdminRegistryStoreTests(unittest.TestCase):
         )
         self.assertTrue(self.store.remove_sheet(spreadsheet_id))
         self.assertIsNone(self.store.get_sheet(spreadsheet_id))
+        self.assertIsNone(self.store.cached_sheet_metadata(spreadsheet_id))
 
     def test_registered_sheet_supports_long_auto_detected_names(self):
         spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
@@ -175,6 +178,10 @@ class AdminRegistryStoreTests(unittest.TestCase):
         ):
             admin_prompt = engine.load_system_instruction(public_user=False)
             public_prompt = engine.load_system_instruction(public_user=True)
+            maintenance_prompt = engine.load_system_instruction(
+                public_user=False,
+                self_patch_enabled=True,
+            )
 
         self.assertIn("Özel plan başlığı", admin_prompt)
         self.assertNotIn(spreadsheet_id, admin_prompt)
@@ -182,6 +189,10 @@ class AdminRegistryStoreTests(unittest.TestCase):
         self.assertNotIn(spreadsheet_id, public_prompt)
         self.assertIn("find_registered_sources aracını kullan", public_prompt)
         self.assertIn("SQLite kayıt defterinde", public_prompt)
+        self.assertIn("bitişik/camelCase yazımı", public_prompt)
+        self.assertIn("önceki kaynak, tarih ve toplamı", public_prompt)
+        self.assertIn("Yönetici Bakım Modunda Davranış Yaması", maintenance_prompt)
+        self.assertNotIn("Yönetici Bakım Modunda Davranış Yaması", admin_prompt)
         self.assertNotIn("KASA_LBY_SHAHAT", admin_prompt + public_prompt)
         self.assertNotIn("PROCUREMENT_DATA", admin_prompt + public_prompt)
         self.assertNotIn("192.168.1.54", admin_prompt + public_prompt)
@@ -263,6 +274,126 @@ class AdminRegistryStoreTests(unittest.TestCase):
             self.store.search_sheets(" ")
         with self.assertRaisesRegex(ValueError, "tam sayı"):
             self.store.search_sheets("Puantaj", limit="not-an-integer")
+
+    def test_registered_sources_search_generic_tab_names_and_avoid_test_sources(self):
+        test_id = "abcdefghijklmnopqrstuvwx1234567890"
+        production_id = "zyxwvutsrqponmlkjihgfedcba987654"
+        self.store.register_sheet(
+            test_id,
+            "PROJE1PUANTAJ TEST",
+            "Puantaj test verileri",
+            business_unit="Puantaj",
+            tabs=[{"name": "Puantaj", "rows": 100, "columns": 8}],
+        )
+        self.store.register_sheet(
+            production_id,
+            "Puantaj ana veri",
+            "Güncel personel ve puantaj verileri",
+            business_unit="Operasyon",
+            tabs=[{"name": "IdariKadro", "rows": 300, "columns": 24}],
+        )
+
+        tab_results = self.store.search_sheets("İdari Kadro")
+        production_results = self.store.search_sheets("puantaj")
+
+        self.assertEqual(
+            [sheet["spreadsheetId"] for sheet in tab_results],
+            [production_id],
+        )
+        self.assertEqual(tab_results[0]["tabs"][0]["name"], "IdariKadro")
+        self.assertEqual(
+            production_results[0]["spreadsheetId"],
+            production_id,
+        )
+        self.assertEqual(
+            self.store.search_sheets("puantaj test")[0]["spreadsheetId"],
+            test_id,
+        )
+        self.assertEqual(
+            self.store.cached_sheet_metadata(production_id)["tabs"][0]["name"],
+            "IdariKadro",
+        )
+
+    def test_invalid_tab_metadata_does_not_register_a_source(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+
+        with self.assertRaisesRegex(ValueError, "boyutları geçersiz"):
+            self.store.register_sheet(
+                spreadsheet_id,
+                "Kaynak",
+                "Amaç",
+                tabs=[{"name": "Data", "rows": 0, "columns": 2}],
+            )
+
+        self.assertIsNone(self.store.get_sheet(spreadsheet_id))
+
+    def test_source_discovery_refreshes_metadata_after_local_access_check(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+        self.store.register_sheet(
+            spreadsheet_id,
+            "Libya personel kayıtları",
+            "Güncel personel ve puantaj verileri",
+            tabs=[{"name": "IdariKadro", "rows": 10, "columns": 4}],
+        )
+        engine = AgentEngine.__new__(AgentEngine)
+        engine.admin_registry = self.store
+
+        async def run_discovery():
+            with patch(
+                "nora.modules.conversations.agent_engine.gas.call",
+                new=AsyncMock(
+                    return_value=[
+                        {"name": "IdariKadro", "rows": 12, "columns": 5}
+                    ]
+                ),
+            ) as gas_call:
+                sources = await engine.discover_registered_sources(
+                    "İdari Kadro",
+                    public_user=True,
+                )
+            return sources, gas_call
+
+        sources, gas_call = asyncio.run(run_discovery())
+
+        self.assertEqual(sources[0]["metadataStatus"], "refreshed")
+        self.assertEqual(sources[0]["tabs"][0]["rows"], 12)
+        self.assertEqual(
+            gas_call.await_args.args[1]["approvedSpreadsheetIds"],
+            [spreadsheet_id],
+        )
+
+    def test_admin_feedback_capabilities_activate_without_agent_proposals(self):
+        store = AgentCapabilityStore(
+            Path(self.temp_dir.name) / "capabilities.sqlite3"
+        )
+        admin_proposal = store.propose(
+            "Tablo kaynağını doğrula",
+            "data-analysis",
+            "Her veri sorusunda kaynak ve sekme adını doğrula.",
+            source="admin-feedback",
+        )
+        agent_proposal = store.propose(
+            "Başka öğrenme",
+            "data-analysis",
+            "Bir genel kural.",
+            source="agent",
+        )
+
+        self.assertEqual(store.activate_admin_feedback_proposals(), 1)
+        self.assertTrue(
+            any(
+                item["id"] == admin_proposal["id"]
+                for item in store.list_capabilities(status="ACTIVE")
+            )
+        )
+        self.assertEqual(
+            next(
+                item
+                for item in store.list_capabilities(status="PROPOSED")
+                if item["id"] == agent_proposal["id"]
+            )["status"],
+            "PROPOSED",
+        )
 
 
 if __name__ == "__main__":

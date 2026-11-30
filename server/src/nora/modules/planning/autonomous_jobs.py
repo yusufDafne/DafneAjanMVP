@@ -23,13 +23,16 @@ class NightlyImprovementWorker:
         notify_completion: Callable[..., Awaitable[dict]] | None = None,
         plans_dir: Path | None = None,
         review_dir: Path | None = None,
+        nightly_maintenance: Callable[[], Awaitable[dict]] | None = None,
     ):
         self.idea_store = idea_store
         self.reviewer = reviewer
         self.notify_completion = notify_completion
         self.plans_dir = plans_dir or WORKSPACE_DIR / "agentic_plans"
         self.review_dir = review_dir or WORKSPACE_DIR / "agentic_reviews"
+        self.nightly_maintenance = nightly_maintenance
         self._stop_event = asyncio.Event()
+        self._last_nightly_maintenance_date: str | None = None
         self.running = False
 
     async def run_once(self, run_date: str | None = None) -> dict:
@@ -38,9 +41,14 @@ class NightlyImprovementWorker:
             date_key = run_date
         else:
             date_key = _night_session_date(current).isoformat()
+        maintenance_result = await self._run_nightly_maintenance(date_key)
         existing = self.idea_store.review_for_date(date_key)
         if existing and existing["status"] in {"COMPLETED", "SKIPPED", "FAILED"}:
-            return {"status": "already_reviewed", "runDate": date_key}
+            return {
+                "status": "already_reviewed",
+                "runDate": date_key,
+                "nightlyMaintenance": maintenance_result,
+            }
 
         ideas = self.idea_store.open_ideas()
         if not ideas:
@@ -62,6 +70,7 @@ class NightlyImprovementWorker:
                 "status": "skipped",
                 "runDate": date_key,
                 "reviewReport": str(review_path) if review_path else None,
+                "nightlyMaintenance": maintenance_result,
             }
 
         try:
@@ -118,6 +127,7 @@ class NightlyImprovementWorker:
                 "agenticPlan": str(plan_path) if plan_path else None,
                 "reviewReport": str(review_path),
                 "notification": notification,
+                "nightlyMaintenance": maintenance_result,
             }
         except Exception as error:
             LOGGER.exception("Nightly improvement review failed")
@@ -159,6 +169,23 @@ class NightlyImprovementWorker:
                 "runDate": date_key,
                 "reviewReport": str(review_path) if review_path else None,
                 "notification": notification,
+                "nightlyMaintenance": maintenance_result,
+            }
+
+    async def _run_nightly_maintenance(self, run_date: str) -> dict | None:
+        if (
+            self.nightly_maintenance is None
+            or self._last_nightly_maintenance_date == run_date
+        ):
+            return None
+        self._last_nightly_maintenance_date = run_date
+        try:
+            return await self.nightly_maintenance()
+        except Exception as error:
+            LOGGER.exception("Nightly maintenance refresh failed")
+            return {
+                "status": "failed",
+                "errorType": type(error).__name__,
             }
 
     def _write_review_packet(
@@ -269,6 +296,7 @@ class NightlyImprovementWorker:
                         except Exception:
                             LOGGER.exception("Nightly improvement worker failed")
                         continue
+                    await self._run_nightly_maintenance(session_date)
                 try:
                     await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
                 except asyncio.TimeoutError:

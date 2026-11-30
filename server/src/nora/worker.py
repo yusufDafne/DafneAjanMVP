@@ -19,6 +19,7 @@ async def _run() -> None:
         agent.development_ideas,
         agent.review_development_ideas,
         agent.notify_upper_mind,
+        nightly_maintenance=agent.run_nightly_maintenance,
     )
 
     async def run_development_review(payload: dict) -> dict:

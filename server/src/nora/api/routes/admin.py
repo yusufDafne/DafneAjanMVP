@@ -240,6 +240,7 @@ async def register_admin_sheet(
             business_unit=body.business_unit,
             owner_name=body.owner_name,
             owner_email=body.owner_email,
+            tabs=inspection["tabs"],
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error

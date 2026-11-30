@@ -28,21 +28,20 @@ async def chat(
 ):
     client_ip = client_ip_from_request(http_request)
     is_admin = is_admin_request(http_request)
-    if not is_admin:
-        maintenance = services.maintenance_store.status()
-        if maintenance["active"]:
-            services.client_usage_store.record(
-                client_ip,
-                len(request.message),
-                len(maintenance["message"]),
-            )
-            return JSONResponse(
-                status_code=503,
-                content={
-                    "maintenance": True,
-                    "answer": maintenance["message"],
-                },
-            )
+    maintenance = services.maintenance_store.status()
+    if not is_admin and maintenance["active"]:
+        services.client_usage_store.record(
+            client_ip,
+            len(request.message),
+            len(maintenance["message"]),
+        )
+        return JSONResponse(
+            status_code=503,
+            content={
+                "maintenance": True,
+                "answer": maintenance["message"],
+            },
+        )
     context_token = client_ip_context.set(client_ip)
     try:
         memory_key = None
@@ -55,6 +54,7 @@ async def chat(
             request.session_id,
             memory_key=memory_key,
             public_user=not is_admin,
+            self_patch_enabled=is_admin and maintenance["active"],
         )
     finally:
         client_ip_context.reset(context_token)

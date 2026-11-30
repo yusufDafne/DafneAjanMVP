@@ -43,6 +43,8 @@ from nora.platform.config import DIRECTIVES_DIR, PROJECT_ROOT, WORKSPACE_DIR, se
 ROOT = PROJECT_ROOT
 
 LOGGER = logging.getLogger(__name__)
+SOURCE_METADATA_DISCOVERY_LIMIT = 5
+SOURCE_METADATA_REFRESH_BATCH = 20
 
 
 def build_gemini_contents(
@@ -167,7 +169,11 @@ class AgentEngine:
         )
         return response
 
-    def load_system_instruction(self, public_user: bool = False) -> str:
+    def load_system_instruction(
+        self,
+        public_user: bool = False,
+        self_patch_enabled: bool = False,
+    ) -> str:
         parts = []
         identity = load_agent_identity()
         parts.append(
@@ -251,6 +257,23 @@ class AgentEngine:
             "geçme. Tutar kolonlarında KDV dahil/hariç anlamını da başlıktan doğrula."
         )
         parts.append(
+            "# Kaynak Keşfi ve Düzeltmeler\n"
+            "Tabloyla ilgili her yeni soruda önce find_registered_sources ile hem "
+            "kullanıcının belirttiği kaynak/sekme adını hem de konu/birim terimlerini "
+            "ara. Araç izinli kayıtlı kaynakların sekme adlarını ve boyutlarını "
+            "güncel keşfeder; doğru kaynağı ve sekmeyi birlikte doğrulamadan veri "
+            "okuma veya sonuç verme. Türkçe ekleri, boşlukları, noktalama ve "
+            "bitişik/camelCase yazımı kaynak aramasında eşdeğer kabul et. Sekme "
+            "adıyla kaynak adı farklıysa ikisini karıştırma. Kaynak test olarak "
+            "işaretliyse gerçek/üretim verisi sorularında kullanma; yalnızca kullanıcı "
+            "özellikle test verisini istediyse kullan. Kullanıcı kaynağı düzelttiğinde "
+            "veya aynı soruyu yeniden sorduğunda önceki kaynak, tarih ve toplamı "
+            "geçersiz say; düzeltilen ifade ile konu terimlerini tekrar ara, sekme "
+            "metadata'sını ve ilgili veriyi yeniden oku, toplamı baştan hesapla. "
+            "İstenen ad kayıtlı kaynak veya keşfedilen sekmeler arasında yoksa benzer "
+            "görünen/test kaynağını yerine koyma; izinli kaynak bulunamadığını açıkla."
+        )
+        parts.append(
             "# Zamanlama, Tetikleyiciler ve Yetkinliklerin Gelişimi\n"
             "Tek seferlik zamanlı hatırlatmalar kalıcı Python kuyruğuna yazılır; "
             "bunlar için GAS trigger'ı kurma. GAS spreadsheet onEdit trigger'ı "
@@ -300,13 +323,29 @@ class AgentEngine:
             "görme. Tekrarlanan bir iş akışından genellenebilir, güvenli bir yöntem "
             "öğrendiğinde veya yeni bir yetenek gerektiğinde record_agent_capability "
             "aracıyla hassas veri içermeyen, tekrar kullanılabilir bir yetenek önerisi "
-            "kaydet. Öneriler kalıcı hafızada taslak olarak tutulur; yönetici "
-            "etkinleştirene kadar aktif yetenek veya tamamlanmış gelişim diye sunma. "
+            "kaydet. Öneriler kalıcı hafızada taslak olarak tutulur; yalnızca kaynağı "
+            "doğrulanmış yönetici geri bildirimleri gece veya bakım modunda otomatik "
+            "etkinleşebilir. Diğer önerileri yönetici etkinleştirene kadar aktif "
+            "yetenek veya tamamlanmış gelişim diye sunma. "
             "Etkin yetenekleri her oturumda kullan; kaynak ve erişim kurallarını "
             "önceliklendir. Ham iş verisini, kişi verisini, e-posta içeriğini veya "
-            "sırları öğrenme kaydı olarak saklama. Kendi kaynak kodunu veya keyfi "
-            "çalıştırılabilir kodu üretip çalıştırma, değiştirme ya da dağıtma."
+            "sırları öğrenme kaydı olarak saklama. Yönetici bir doğrulamayı veya "
+            "kaynak seçimini düzelttiğinde, genellenebilir dersi ham veri olmadan "
+            "record_agent_capability ile kaydet. Yalnızca bu yönetici geri bildirimleri "
+            "gece otomatik olarak veya bakım modu açıkken anında etkinleştirilebilir; "
+            "etkinleştirilen kayıtlar yalnızca SQLite playbook yönergelerini değiştirir. "
+            "Kendi kaynak kodunu, erişim izinlerini veya keyfi çalıştırılabilir kodu "
+            "otomatik üretme, çalıştırma, değiştirme ya da dağıtma."
         )
+        if self_patch_enabled and not public_user:
+            parts.append(
+                "# Yönetici Bakım Modunda Davranış Yaması\n"
+                "Yönetici bakım modunu açmış. Genellenebilir, verisiz bir davranış "
+                "düzeltmesini record_agent_capability ile kalıcı olarak etkinleştir. "
+                "Yama sonraki isteklerde uygulanır ve yalnızca tekrar kullanılabilir "
+                "SQLite playbook talimatıdır; kaynak kodu, izinler veya dış sistemler "
+                "değiştirilemez."
+            )
         capability_store = getattr(self, "capability_store", None)
         if capability_store is None:
             capability_store = AgentCapabilityStore()
@@ -407,6 +446,120 @@ class AgentEngine:
             await self._notify_sheet_revocation(access["sheet"])
             return None
         return None
+
+    async def discover_registered_sources(
+        self,
+        query: str,
+        public_user: bool = False,
+        limit: int = SOURCE_METADATA_DISCOVERY_LIMIT,
+    ) -> list[dict]:
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ValueError("Kaynak arama limiti tam sayı olmalıdır")
+        bounded_limit = min(max(1, limit), SOURCE_METADATA_DISCOVERY_LIMIT)
+        candidates = self.admin_registry.search_sheets(query, bounded_limit)
+        refreshed_sources = {}
+        if not candidates:
+            for source in self.admin_registry.metadata_refresh_candidates(
+                bounded_limit,
+            ):
+                refreshed_sources[source["spreadsheetId"]] = (
+                    await self._refresh_source_metadata(source, public_user)
+                )
+            candidates = self.admin_registry.search_sheets(query, bounded_limit)
+        results = []
+        for source in candidates:
+            result = refreshed_sources.get(source["spreadsheetId"])
+            if result is None:
+                result = await self._refresh_source_metadata(source, public_user)
+            results.append(result)
+        if any(
+            result.get("metadataErrorType") not in {None, "ValueError"}
+            for result in results
+        ):
+            await self.notify_upper_mind("service_outage", "GAS")
+        return results
+
+    async def refresh_registered_source_metadata(
+        self,
+        limit: int = SOURCE_METADATA_REFRESH_BATCH,
+    ) -> dict:
+        candidates = self.admin_registry.metadata_refresh_candidates(limit)
+        refreshed = 0
+        unavailable = 0
+        processed = 0
+        for source in candidates:
+            result = await self._refresh_source_metadata(source, public_user=False)
+            processed += 1
+            if result["metadataStatus"] == "refreshed":
+                refreshed += 1
+            else:
+                unavailable += 1
+            if result.get("metadataErrorType") not in {None, "ValueError"}:
+                await self.notify_upper_mind("service_outage", "GAS")
+                break
+        return {
+            "refreshedCount": refreshed,
+            "unavailableCount": unavailable,
+            "processedCount": processed,
+        }
+
+    async def run_nightly_maintenance(self) -> dict:
+        activated_capability_count = (
+            self.capability_store.activate_admin_feedback_proposals()
+        )
+        metadata_refresh = await self.refresh_registered_source_metadata()
+        return {
+            "activatedAdminFeedbackCount": activated_capability_count,
+            "sourceMetadata": metadata_refresh,
+        }
+
+    async def _refresh_source_metadata(
+        self,
+        source: dict,
+        public_user: bool,
+    ) -> dict:
+        spreadsheet_id = source["spreadsheetId"]
+        gas_args = await self._check_authorized_sheet_access(
+            {"spreadsheetId": spreadsheet_id},
+            public_user,
+        )
+        if gas_args is None:
+            return {
+                **source,
+                "tabs": [],
+                "metadataStatus": "access_unavailable",
+            }
+        try:
+            tabs = await gas.call("sheet_get_metadata", gas_args)
+            if not isinstance(tabs, list):
+                raise ValueError("Sekme metadata yanıtı liste değil")
+            inventory = self.admin_registry.cache_sheet_metadata(
+                spreadsheet_id,
+                tabs,
+            )
+        except (RuntimeError, ValueError, httpx.HTTPError) as error:
+            self.audit(
+                "source_metadata_discovery_failed",
+                {
+                    "displayName": source["displayName"],
+                    "errorType": type(error).__name__,
+                },
+            )
+            return {
+                **source,
+                "tabs": [],
+                "metadataStatus": "unavailable",
+                "metadataErrorType": type(error).__name__,
+                "metadataError": (
+                    "Sekme metadata'sı alınamadı; kaynağın yapısını varsayma."
+                ),
+            }
+        return {
+            **source,
+            "tabs": inventory["tabs"],
+            "metadataRefreshedAt": inventory["refreshedAt"],
+            "metadataStatus": "refreshed",
+        }
 
     async def _notify_sheet_revocation(self, sheet: dict) -> None:
         display_name = str(sheet.get("displayName") or "Bilinmeyen dosya")
@@ -939,6 +1092,7 @@ class AgentEngine:
         session_id: str | None = None,
         memory_key: str | None = None,
         public_user: bool = False,
+        self_patch_enabled: bool = False,
     ) -> dict:
         session_id = session_id.strip() if session_id else ""
         session_id = session_id or secrets.token_urlsafe(24)
@@ -1076,7 +1230,10 @@ class AgentEngine:
                                 "aktif dosyaları ad, birim veya amaç metnine göre bul. "
                                 "Bütün Drive'ı taramaz; kayıt dışı ve duyurulmamış "
                                 "paylaşımları listelemez. Sonuçta dosya adı, açıklama, "
-                                "iş birimi ve içerik araçlarında kullanılması gereken tam ID döner."
+                                "iş birimi, test/şablon sınıflandırması, kayıtlı sekme "
+                                "adları/boyutları ve içerik araçlarında kullanılması "
+                                "gereken tam ID döner. Türkçe ekleri ve boşluk/camelCase "
+                                "varyantlarını eşleştir; kaynak adıyla sekme adını ayır."
                             ),
                             parameters={
                                 "type": "object",
@@ -1368,9 +1525,12 @@ class AgentEngine:
                             description=(
                                 "Ajana tekrar kullanılabilir yeni bir analiz yöntemi "
                                 "gerektiğinde veya güvenli/genellenebilir bir iş akışı "
-                                "öğrendiğinde bunu yönetici onayına sunulan kalıcı bir "
-                                "yetenek önerisi olarak kaydet. Ham tablo, kişi, e-posta "
-                                "veya gizli veri ekleme. Bu işlem yeteneği etkinleştirmez."
+                                "öğrendiğinde yalnızca yönetici sohbetinde ham verisiz "
+                                "bir playbook geri bildirimi olarak kaydet. Bakım "
+                                "modunda kayıt hemen etkinleşebilir; diğer yönetici "
+                                "geri bildirimleri geceleri etkinleştirilir. Normal "
+                                "kullanıcılar bu kalıcı yama yetkisine sahip değildir. "
+                                "Bu araç çalıştırılabilir kod veya erişim izni değiştirmez."
                             ),
                             parameters={
                                 "type": "object",
@@ -1469,7 +1629,10 @@ class AgentEngine:
                 complexity = classify_request(message)
                 available_models = await self._available_model_names()
                 config = types.GenerateContentConfig(
-                    system_instruction=self.load_system_instruction(public_user),
+                    system_instruction=self.load_system_instruction(
+                        public_user,
+                        self_patch_enabled,
+                    ),
                     tools=tools,
                 )
                 response = self._generate_content(
@@ -1577,15 +1740,19 @@ class AgentEngine:
                                     "error": "Kaynak araması için metin sorgusu gereklidir."
                                 }
                             else:
+                                current_service = "GAS"
                                 try:
                                     result = {
-                                        "sources": self.admin_registry.search_sheets(
+                                        "sources": await self.discover_registered_sources(
                                             query,
-                                            args.get("limit", 20),
+                                            public_user,
+                                            args.get("limit", SOURCE_METADATA_DISCOVERY_LIMIT),
                                         )
                                     }
                                 except ValueError as error:
                                     result = {"error": str(error)}
+                                finally:
+                                    current_service = "Gemini"
                         elif name == "drive_search_files":
                             current_service = "GAS"
                             result = await gas.call("drive_search_files", args)
@@ -1935,18 +2102,41 @@ class AgentEngine:
                             except ValueError as error:
                                 result = {"error": str(error)}
                         elif name == "record_agent_capability":
-                            try:
+                            if public_user:
                                 result = {
-                                    "status": "proposed",
-                                    **self.capability_store.propose(
-                                        args.get("title"),
-                                        args.get("domain"),
-                                        args.get("instructions"),
-                                        source="agent",
-                                    ),
+                                    "error": (
+                                        "Kalıcı playbook geri bildirimi yalnızca "
+                                        "yönetici oturumlarında kaydedilebilir."
+                                    )
                                 }
-                            except ValueError as error:
-                                result = {"error": str(error)}
+                            else:
+                                try:
+                                    if self_patch_enabled:
+                                        capability = (
+                                            self.capability_store.create_active(
+                                                args.get("title"),
+                                                args.get("domain"),
+                                                args.get("instructions"),
+                                                source="admin-maintenance",
+                                            )
+                                        )
+                                        result = {
+                                            "status": "activated",
+                                            "capability": capability,
+                                        }
+                                    else:
+                                        capability = self.capability_store.propose(
+                                            args.get("title"),
+                                            args.get("domain"),
+                                            args.get("instructions"),
+                                            source="admin-feedback",
+                                        )
+                                        result = {
+                                            "status": "queued_for_nightly_activation",
+                                            "capability": capability,
+                                        }
+                                except ValueError as error:
+                                    result = {"error": str(error)}
                         else:
                             result = {"error": "Unknown tool"}
                         function_responses.append(types.Part(

@@ -71,6 +71,15 @@ class AdminRegistryStore:
                     )
                     """
                 )
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS spreadsheet_source_inventory (
+                        spreadsheet_id TEXT PRIMARY KEY,
+                        tabs_json TEXT NOT NULL,
+                        refreshed_at REAL NOT NULL
+                    )
+                    """
+                )
                 for table, column in (
                     ("spreadsheet_sources", "business_unit"),
                     ("spreadsheet_access_history", "business_unit"),
@@ -213,6 +222,7 @@ class AdminRegistryStore:
         business_unit: str | None = None,
         owner_name: str | None = None,
         owner_email: str | None = None,
+        tabs: list[dict] | None = None,
     ) -> dict:
         if not isinstance(spreadsheet_id, str) or not SHEET_ID_PATTERN.fullmatch(
             spreadsheet_id.strip()
@@ -226,6 +236,7 @@ class AdminRegistryStore:
             if isinstance(business_unit, str) and business_unit.strip()
             else ""
         )
+        clean_tabs = self._clean_sheet_tabs(tabs) if tabs is not None else None
         now = time.time()
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             connection.row_factory = sqlite3.Row
@@ -308,7 +319,130 @@ class AdminRegistryStore:
                     """,
                     (clean_id,),
                 ).fetchone()
+                if clean_tabs is not None:
+                    connection.execute(
+                        """
+                        INSERT INTO spreadsheet_source_inventory (
+                            spreadsheet_id, tabs_json, refreshed_at
+                        ) VALUES (?, ?, ?)
+                        ON CONFLICT(spreadsheet_id) DO UPDATE SET
+                            tabs_json = excluded.tabs_json,
+                            refreshed_at = excluded.refreshed_at
+                        """,
+                        (
+                            clean_id,
+                            json.dumps(clean_tabs, ensure_ascii=False),
+                            now,
+                        ),
+                    )
         return self._sheet_from_row(row)
+
+    @classmethod
+    def _clean_sheet_tabs(cls, tabs: list[dict]) -> list[dict]:
+        if not isinstance(tabs, list) or len(tabs) > 500:
+            raise ValueError("Sekme metadata listesi geçersiz veya çok büyük")
+        clean_tabs = []
+        seen_names = set()
+        for tab in tabs:
+            if not isinstance(tab, dict):
+                raise ValueError("Sekme metadata öğesi nesne olmalıdır")
+            name = cls._bounded_text(tab.get("name"), "Sekme adı", 200)
+            normalized_name = _normalize_search_text(name)
+            if normalized_name in seen_names:
+                raise ValueError("Sekme adları yinelenemez")
+            seen_names.add(normalized_name)
+            rows = tab.get("rows")
+            columns = tab.get("columns")
+            if (
+                isinstance(rows, bool)
+                or not isinstance(rows, int)
+                or rows < 1
+                or isinstance(columns, bool)
+                or not isinstance(columns, int)
+                or columns < 1
+            ):
+                raise ValueError("Sekme satır ve sütun boyutları geçersiz")
+            clean_tabs.append({
+                "name": name,
+                "rows": rows,
+                "columns": columns,
+            })
+        return clean_tabs
+
+    def cache_sheet_metadata(
+        self,
+        spreadsheet_id: str,
+        tabs: list[dict],
+    ) -> dict:
+        clean_id = spreadsheet_id.strip() if isinstance(spreadsheet_id, str) else ""
+        if not self.get_sheet(clean_id):
+            raise ValueError("Sekme metadata'sı yalnızca kayıtlı kaynakta saklanabilir")
+        clean_tabs = self._clean_sheet_tabs(tabs)
+        refreshed_at = time.time()
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                connection.execute(
+                    """
+                    INSERT INTO spreadsheet_source_inventory (
+                        spreadsheet_id, tabs_json, refreshed_at
+                    ) VALUES (?, ?, ?)
+                    ON CONFLICT(spreadsheet_id) DO UPDATE SET
+                        tabs_json = excluded.tabs_json,
+                        refreshed_at = excluded.refreshed_at
+                    """,
+                    (
+                        clean_id,
+                        json.dumps(clean_tabs, ensure_ascii=False),
+                        refreshed_at,
+                    ),
+                )
+        return {
+            "spreadsheetId": clean_id,
+            "tabs": clean_tabs,
+            "refreshedAt": refreshed_at,
+        }
+
+    def cached_sheet_metadata(self, spreadsheet_id: str) -> dict | None:
+        if not isinstance(spreadsheet_id, str):
+            return None
+        clean_id = spreadsheet_id.strip()
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            row = connection.execute(
+                """
+                SELECT tabs_json, refreshed_at
+                FROM spreadsheet_source_inventory
+                WHERE spreadsheet_id = ?
+                """,
+                (clean_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "spreadsheetId": clean_id,
+            "tabs": json.loads(row["tabs_json"]),
+            "refreshedAt": row["refreshed_at"],
+        }
+
+    def metadata_refresh_candidates(self, limit: int = 20) -> list[dict]:
+        bounded_limit = max(1, min(int(limit), 100))
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                """
+                SELECT source.spreadsheet_id, source.display_name,
+                    source.description, source.business_unit,
+                    source.created_at, source.updated_at
+                FROM spreadsheet_sources AS source
+                LEFT JOIN spreadsheet_source_inventory AS inventory
+                    ON inventory.spreadsheet_id = source.spreadsheet_id
+                ORDER BY COALESCE(inventory.refreshed_at, 0),
+                    source.display_name COLLATE NOCASE
+                LIMIT ?
+                """,
+                (bounded_limit,),
+            ).fetchall()
+        return [self._sheet_from_row(row) for row in rows]
 
     def list_sheets(
         self,
@@ -357,37 +491,87 @@ class AdminRegistryStore:
         ]
         if not terms:
             raise ValueError("Kaynak arama sorgusu geçerli terim içermelidir")
-        conditions = []
-        params: list[str | int] = []
-        for term in terms:
-            conditions.append(
-                """
-                (instr(normalize_search_text(display_name), ?) > 0
-                    OR instr(normalize_search_text(description), ?) > 0
-                    OR instr(normalize_search_text(business_unit), ?) > 0)
-                """
-            )
-            params.extend((term, term, term))
-        params.append(max(1, min(limit, 50)))
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
-            connection.create_function(
-                "normalize_search_text",
-                1,
-                _normalize_search_text,
-            )
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
-                f"""
-                SELECT spreadsheet_id, display_name, description,
-                    business_unit, created_at, updated_at
-                FROM spreadsheet_sources
-                WHERE {" AND ".join(conditions)}
-                ORDER BY display_name COLLATE NOCASE, spreadsheet_id
-                LIMIT ?
+                """
+                SELECT source.spreadsheet_id, source.display_name,
+                    source.description, source.business_unit,
+                    source.created_at, source.updated_at,
+                    inventory.tabs_json
+                FROM spreadsheet_sources AS source
+                LEFT JOIN spreadsheet_source_inventory AS inventory
+                    ON inventory.spreadsheet_id = source.spreadsheet_id
                 """,
-                params,
             ).fetchall()
-        return [self._sheet_from_row(row) for row in rows]
+        ranked = []
+        test_markers = {
+            "test",
+            "testing",
+            "sablon",
+            "template",
+            "sample",
+            "demo",
+            "ornek",
+            "simulasyon",
+        }
+        explicit_test_query = any(
+            term in test_markers for term in terms
+        )
+        for row in rows:
+            tabs = json.loads(row["tabs_json"]) if row["tabs_json"] else []
+            fields = [
+                row["display_name"],
+                row["description"],
+                row["business_unit"],
+                *(tab["name"] for tab in tabs),
+            ]
+            matched_terms = [
+                term for term in terms
+                if any(_term_matches(term, field) for field in fields)
+            ]
+            if not matched_terms:
+                continue
+            name_matches = sum(
+                _term_matches(term, row["display_name"])
+                for term in terms
+            )
+            tab_matches = sum(
+                any(_term_matches(term, tab["name"]) for tab in tabs)
+                for term in terms
+            )
+            result = {
+                **self._sheet_from_row(row),
+                "tabs": tabs[:50],
+                "tabsTruncated": len(tabs) > 50,
+                "matchedTerms": matched_terms,
+                "matchType": (
+                    "all_terms"
+                    if len(matched_terms) == len(terms)
+                    else "partial"
+                ),
+            }
+            ranked.append(
+                (
+                    len(matched_terms) != len(terms),
+                    -len(matched_terms),
+                    (
+                        0
+                        if explicit_test_query
+                        or result["sourceKind"] != "test"
+                        else 1
+                    ),
+                    -name_matches,
+                    -tab_matches,
+                    row["display_name"].casefold(),
+                    result,
+                )
+            )
+        ranked.sort(key=lambda item: item[:-1])
+        return [
+            item[-1]
+            for item in ranked[:max(1, min(limit, 50))]
+        ]
 
     def get_sheet(self, spreadsheet_id: str) -> dict | None:
         if not isinstance(spreadsheet_id, str):
@@ -416,6 +600,13 @@ class AdminRegistryStore:
                     (clean_id,),
                 )
                 if cursor.rowcount > 0:
+                    connection.execute(
+                        """
+                        DELETE FROM spreadsheet_source_inventory
+                        WHERE spreadsheet_id = ?
+                        """,
+                        (clean_id,),
+                    )
                     connection.execute(
                         """
                         UPDATE spreadsheet_access_history
@@ -547,12 +738,46 @@ class AdminRegistryStore:
 
     @staticmethod
     def _sheet_from_row(row: sqlite3.Row) -> dict:
+        source_text = _normalize_search_text(
+            " ".join(
+                str(row[key] or "")
+                for key in ("display_name", "description", "business_unit")
+            )
+        )
+        source_tokens = set(re.findall(r"[\w-]+", source_text))
+        test_markers = {
+            "test",
+            "testing",
+            "sablon",
+            "template",
+            "sample",
+            "demo",
+            "ornek",
+            "simulasyon",
+        }
         return {
             "spreadsheetId": row["spreadsheet_id"],
             "displayName": row["display_name"],
             "description": row["description"],
             "businessUnit": row["business_unit"],
             "accessScope": "all_users",
+            "sourceKind": (
+                "test"
+                if source_tokens & test_markers
+                else "unspecified"
+            ),
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
         }
+
+
+def _term_matches(term: str, value: str) -> bool:
+    normalized_value = _normalize_search_text(value)
+    if term in normalized_value:
+        return True
+    tokens = re.findall(r"[\w-]+", normalized_value)
+    return any(
+        min(len(term), len(token)) >= 4
+        and (term.startswith(token) or token.startswith(term))
+        for token in tokens
+    )

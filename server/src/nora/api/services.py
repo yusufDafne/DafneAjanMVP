@@ -43,6 +43,7 @@ def build_services() -> AppServices:
             development_ideas,
             agent.review_development_ideas,
             agent.notify_upper_mind,
+            nightly_maintenance=agent.run_nightly_maintenance,
         ),
         data_quality_monitor=ProactiveDataQualityMonitor(
             gas,

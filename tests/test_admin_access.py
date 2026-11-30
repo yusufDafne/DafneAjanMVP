@@ -291,7 +291,9 @@ class AdminAccessTests(unittest.TestCase):
                         return_value={
                             "spreadsheetId": "abcdefghijklmnopqrstuvwx1234567890",
                             "spreadsheetName": "Otomatik bulunan tablo adı",
-                            "tabs": [{"name": "Data"}],
+                            "tabs": [
+                                {"name": "Data", "rows": 100, "columns": 10}
+                            ],
                         }
                     ),
                 ) as gas_call,
