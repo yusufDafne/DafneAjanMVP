@@ -12,6 +12,7 @@ import nora.modules.contacts.contact_store as contact_store
 import nora.api.app as main
 import nora.api.routes.admin as admin_routes
 from nora.modules.administration.admin_registry import AdminRegistryStore
+from nora.modules.conversations.capability_store import AgentCapabilityStore
 from nora.modules.planning.development_backlog import DevelopmentIdeaStore
 
 
@@ -253,10 +254,12 @@ class AdminAccessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             admin_registry = AdminRegistryStore(root / "admin.sqlite3")
+            capabilities = AgentCapabilityStore(root / "admin.sqlite3")
             ideas = DevelopmentIdeaStore(root / "ideas.sqlite3")
             contacts_db = root / "contacts.sqlite3"
             with (
                 patch.object(self.services.agent, "admin_registry", admin_registry),
+                patch.object(self.services.agent, "capability_store", capabilities),
                 patch.object(self.services.agent, "development_ideas", ideas),
                 patch.object(
                     admin_routes,
@@ -270,6 +273,14 @@ class AdminAccessTests(unittest.TestCase):
                     admin_routes,
                     "list_internal_contacts",
                     side_effect=lambda: contact_store.list_internal_contacts(
+                        contacts_db,
+                    ),
+                ),
+                patch.object(
+                    admin_routes,
+                    "remove_internal_contact",
+                    side_effect=lambda email: contact_store.remove_internal_contact(
+                        email,
                         contacts_db,
                     ),
                 ),
@@ -312,12 +323,50 @@ class AdminAccessTests(unittest.TestCase):
                 self.assertEqual(idea.status_code, 200)
                 self.assertEqual(idea.json()["idea"]["source"], "admin-panel")
 
+                capability = client.post(
+                    "/api/v1/admin/capabilities",
+                    json={
+                        "title": "Puantaj test analizi",
+                        "domain": "puantaj",
+                        "instructions": "Başlıkları doğrula, test verisini production diye sunma.",
+                    },
+                )
+                self.assertEqual(capability.status_code, 200)
+                capability_id = capability.json()["capability"]["id"]
+                self.assertEqual(
+                    capability.json()["capability"]["status"],
+                    "ACTIVE",
+                )
+                proposal = capabilities.propose(
+                    "Yeni rapor kuralı",
+                    "puantaj",
+                    "Onaydan sonra aktif edilecek.",
+                )
+                activated = client.post(
+                    f"/api/v1/admin/capabilities/{proposal['id']}/activate",
+                )
+                self.assertEqual(activated.status_code, 200)
+                self.assertEqual(
+                    activated.json()["capability"]["status"],
+                    "ACTIVE",
+                )
+                self.assertIn(
+                    capability_id,
+                    [
+                        item["id"]
+                        for item in client.get(
+                            "/api/v1/admin/capabilities"
+                        ).json()["capabilities"]
+                    ],
+                )
+
                 spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
                 sheet = client.post(
                     "/api/v1/admin/sheets",
                     json={
                         "spreadsheet_id": spreadsheet_id,
                         "description": "Yönetici analizleri için.",
+                        "business_unit": "Puantaj",
                     },
                 )
                 self.assertEqual(sheet.status_code, 200)
@@ -328,6 +377,10 @@ class AdminAccessTests(unittest.TestCase):
                 self.assertEqual(
                     sheet.json()["sheet"]["displayName"],
                     "Otomatik bulunan tablo adı",
+                )
+                self.assertEqual(
+                    sheet.json()["sheet"]["businessUnit"],
+                    "Puantaj",
                 )
                 gas_call.assert_awaited_once_with(
                     "sheet_inspect_by_id",
@@ -371,6 +424,10 @@ class AdminAccessTests(unittest.TestCase):
                             {
                                 "display_name": "Ayşe Demir",
                                 "email": "ayse.demir@dafneconstruction.com",
+                                "title": "Puantaj Yetkilisi",
+                                "department": "Puantaj",
+                                "work_areas": ["Mesai", "Puantaj"],
+                                "is_temporary": True,
                             }
                         ]
                     },
@@ -379,9 +436,15 @@ class AdminAccessTests(unittest.TestCase):
                 self.assertTrue(
                     any(
                         item["email"] == "ayse.demir@dafneconstruction.com"
+                        and item["department"] == "Puantaj"
+                        and item["isTemporary"] is True
                         for item in contacts.json()["contacts"]
                     )
                 )
+                removed_contact = client.delete(
+                    "/api/v1/admin/contacts/ayse.demir%40dafneconstruction.com",
+                )
+                self.assertEqual(removed_contact.status_code, 200)
 
     def test_chat_response_redacts_admin_network_identifier_for_all_users(self):
         for address in ("192.168.1.54", "192.168.1.55"):

@@ -25,6 +25,14 @@ with `python -m nora.worker`.
   `nora.platform.config`; do not recreate paths from a module's `__file__`.
 - The default SQLite file is `workspace/nora.sqlite3`. Store test databases in
   temporary directories; never access or modify live workspace data in tests.
+- All production stores share the configured `DATABASE_PATH` (override:
+  `NORA_DATABASE_PATH`). Do not create module-specific `*.sqlite3` files.
+  Legacy files were consolidated on 2026-11-30; any future data movement needs
+  an explicit migration and verification before deleting its source.
+- `workspace/agentic_reviews/` and `workspace/agentic_plans/` are active
+  nightly-worker outputs. `workspace/escalations/` is an active ticket queue
+  written by the GAS bridge and read by the admin API; do not remove these
+  directories just because they are empty.
 - Admin routes use `nora.api.dependencies.require_admin`, which checks the
   transport peer IP and never trusts forwarded headers.
 - Keep personal content, secrets, and raw external-service errors out of logs.

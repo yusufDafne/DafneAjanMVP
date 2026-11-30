@@ -43,6 +43,7 @@ class AdminIdeaRequest(BaseModel):
 class AdminSheetRequest(BaseModel):
     spreadsheet_id: str = Field(min_length=20, max_length=128)
     description: str = Field(min_length=1, max_length=2000)
+    business_unit: str = Field(default="", max_length=120)
     owner_name: str = Field(default="", max_length=120)
     owner_email: str = Field(default="", max_length=320)
 
@@ -50,10 +51,20 @@ class AdminSheetRequest(BaseModel):
 class AdminContactEntry(BaseModel):
     display_name: str = Field(default="", max_length=120)
     email: str = Field(min_length=1, max_length=320)
+    title: str | None = Field(default=None, max_length=120)
+    department: str | None = Field(default=None, max_length=120)
+    work_areas: list[str] | None = Field(default=None, max_length=20)
+    is_temporary: bool | None = None
 
 
 class AdminContactImportRequest(BaseModel):
     contacts: list[AdminContactEntry] = Field(min_length=1, max_length=100)
+
+
+class AdminCapabilityRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    domain: str = Field(min_length=1, max_length=100)
+    instructions: str = Field(min_length=1, max_length=4000)
 
 
 class DirectiveUpdateRequest(BaseModel):

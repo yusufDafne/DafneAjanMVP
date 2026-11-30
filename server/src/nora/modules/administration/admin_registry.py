@@ -2,6 +2,7 @@ import json
 import re
 import sqlite3
 import time
+import unicodedata
 import uuid
 from contextlib import closing
 from pathlib import Path
@@ -12,6 +13,11 @@ from nora.platform.config import DATABASE_PATH, PROJECT_ROOT
 ROOT = PROJECT_ROOT
 DEFAULT_ADMIN_REGISTRY_DB = DATABASE_PATH
 SHEET_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{20,128}$")
+
+
+def _normalize_search_text(value: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", value).casefold().replace("ı", "i")
+    return "".join(char for char in decomposed if not unicodedata.combining(char))
 
 
 class AdminRegistryStore:
@@ -41,6 +47,7 @@ class AdminRegistryStore:
                         spreadsheet_id TEXT PRIMARY KEY,
                         display_name TEXT NOT NULL,
                         description TEXT NOT NULL,
+                        business_unit TEXT NOT NULL DEFAULT '',
                         created_at REAL NOT NULL,
                         updated_at REAL NOT NULL
                     )
@@ -52,6 +59,7 @@ class AdminRegistryStore:
                         spreadsheet_id TEXT PRIMARY KEY,
                         display_name TEXT NOT NULL,
                         description TEXT NOT NULL,
+                        business_unit TEXT NOT NULL DEFAULT '',
                         owner_name TEXT,
                         owner_email TEXT,
                         active INTEGER NOT NULL DEFAULT 1,
@@ -63,14 +71,29 @@ class AdminRegistryStore:
                     )
                     """
                 )
+                for table, column in (
+                    ("spreadsheet_sources", "business_unit"),
+                    ("spreadsheet_access_history", "business_unit"),
+                ):
+                    columns = {
+                        row[1]
+                        for row in connection.execute(
+                            f"PRAGMA table_info({table})"
+                        ).fetchall()
+                    }
+                    if column not in columns:
+                        connection.execute(
+                            f"ALTER TABLE {table} ADD COLUMN {column} "
+                            "TEXT NOT NULL DEFAULT ''"
+                        )
                 connection.execute(
                     """
                     INSERT OR IGNORE INTO spreadsheet_access_history (
-                        spreadsheet_id, display_name, description,
+                        spreadsheet_id, display_name, description, business_unit,
                         active, first_granted_at, last_granted_at, last_access_at
                     )
                     SELECT
-                        spreadsheet_id, display_name, description,
+                        spreadsheet_id, display_name, description, business_unit,
                         1, created_at, updated_at, NULL
                     FROM spreadsheet_sources
                     """
@@ -187,6 +210,7 @@ class AdminRegistryStore:
         display_name: str,
         description: str,
         *,
+        business_unit: str | None = None,
         owner_name: str | None = None,
         owner_email: str | None = None,
     ) -> dict:
@@ -197,6 +221,11 @@ class AdminRegistryStore:
         clean_id = spreadsheet_id.strip()
         clean_name = self._bounded_text(display_name, "Tablo adı", 500)
         clean_description = self._bounded_text(description, "Tablo amacı", 2000)
+        clean_business_unit = (
+            business_unit.strip()[:120]
+            if isinstance(business_unit, str) and business_unit.strip()
+            else ""
+        )
         now = time.time()
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             connection.row_factory = sqlite3.Row
@@ -204,57 +233,79 @@ class AdminRegistryStore:
                 connection.execute(
                     """
                     INSERT INTO spreadsheet_sources (
-                        spreadsheet_id, display_name, description,
+                        spreadsheet_id, display_name, description, business_unit,
                         created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(spreadsheet_id) DO UPDATE SET
                         display_name = excluded.display_name,
                         description = excluded.description,
+                        business_unit = CASE
+                            WHEN excluded.business_unit != ''
+                            THEN excluded.business_unit
+                            ELSE spreadsheet_sources.business_unit
+                        END,
                         updated_at = excluded.updated_at
                     """,
-                    (clean_id, clean_name, clean_description, now, now),
+                    (
+                        clean_id,
+                        clean_name,
+                        clean_description,
+                        clean_business_unit,
+                        now,
+                        now,
+                    ),
                 )
                 clean_owner_name = (
-                owner_name.strip()[:120]
-                if isinstance(owner_name, str) and owner_name.strip()
-                else None
+                    owner_name.strip()[:120]
+                    if isinstance(owner_name, str) and owner_name.strip()
+                    else None
                 )
                 clean_owner_email = (
-                owner_email.strip().lower()[:320]
-                if isinstance(owner_email, str) and owner_email.strip()
-                else None
+                    owner_email.strip().lower()[:320]
+                    if isinstance(owner_email, str) and owner_email.strip()
+                    else None
                 )
                 connection.execute(
-                """
-                INSERT INTO spreadsheet_access_history (
-                    spreadsheet_id, display_name, description,
-                    owner_name, owner_email, active,
-                    first_granted_at, last_granted_at, last_access_at,
-                    revoked_at, revoke_reason
-                ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, NULL)
-                ON CONFLICT(spreadsheet_id) DO UPDATE SET
-                    display_name = excluded.display_name,
-                    description = excluded.description,
-                    owner_name = COALESCE(excluded.owner_name, spreadsheet_access_history.owner_name),
-                    owner_email = COALESCE(excluded.owner_email, spreadsheet_access_history.owner_email),
-                    active = 1,
-                    last_granted_at = excluded.last_granted_at,
-                    revoked_at = NULL,
-                    revoke_reason = NULL
-                """,
-                (
-                    clean_id,
-                    clean_name,
-                    clean_description,
-                    clean_owner_name,
-                    clean_owner_email,
-                    now,
-                    now,
-                    now,
-                ),
+                    """
+                    INSERT INTO spreadsheet_access_history (
+                        spreadsheet_id, display_name, description, business_unit,
+                        owner_name, owner_email, active,
+                        first_granted_at, last_granted_at, last_access_at,
+                        revoked_at, revoke_reason
+                    ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, NULL)
+                    ON CONFLICT(spreadsheet_id) DO UPDATE SET
+                        display_name = excluded.display_name,
+                        description = excluded.description,
+                        business_unit = CASE
+                            WHEN excluded.business_unit != ''
+                            THEN excluded.business_unit
+                            ELSE spreadsheet_access_history.business_unit
+                        END,
+                        owner_name = COALESCE(excluded.owner_name, spreadsheet_access_history.owner_name),
+                        owner_email = COALESCE(excluded.owner_email, spreadsheet_access_history.owner_email),
+                        active = 1,
+                        last_granted_at = excluded.last_granted_at,
+                        revoked_at = NULL,
+                        revoke_reason = NULL
+                    """,
+                    (
+                        clean_id,
+                        clean_name,
+                        clean_description,
+                        clean_business_unit,
+                        clean_owner_name,
+                        clean_owner_email,
+                        now,
+                        now,
+                        now,
+                    ),
                 )
                 row = connection.execute(
-                    "SELECT * FROM spreadsheet_sources WHERE spreadsheet_id = ?",
+                    """
+                    SELECT spreadsheet_id, display_name, description, business_unit,
+                        created_at, updated_at
+                    FROM spreadsheet_sources WHERE spreadsheet_id = ?
+                    """,
                     (clean_id,),
                 ).fetchone()
         return self._sheet_from_row(row)
@@ -275,12 +326,66 @@ class AdminRegistryStore:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
                 f"""
-                SELECT spreadsheet_id, display_name, description, created_at, updated_at
+                SELECT spreadsheet_id, display_name, description, business_unit,
+                    created_at, updated_at
                 FROM spreadsheet_sources
                 ORDER BY {ordering}
                 LIMIT ?
                 """,
                 (bounded_limit,),
+            ).fetchall()
+        return [self._sheet_from_row(row) for row in rows]
+
+    def count_sheets(self) -> int:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            row = connection.execute(
+                "SELECT COUNT(*) FROM spreadsheet_sources"
+            ).fetchone()
+        return int(row[0])
+
+    def search_sheets(self, query: str, limit: int = 20) -> list[dict]:
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("Kaynak araması için bir sorgu gereklidir")
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ValueError("Kaynak arama limiti tam sayı olmalıdır")
+        clean_query = query.strip()
+        if len(clean_query) > 160:
+            raise ValueError("Kaynak arama sorgusu 160 karakteri aşamaz")
+        terms = [
+            _normalize_search_text(term)
+            for term in re.findall(r"[\w-]+", clean_query, flags=re.UNICODE)[:8]
+        ]
+        if not terms:
+            raise ValueError("Kaynak arama sorgusu geçerli terim içermelidir")
+        conditions = []
+        params: list[str | int] = []
+        for term in terms:
+            conditions.append(
+                """
+                (instr(normalize_search_text(display_name), ?) > 0
+                    OR instr(normalize_search_text(description), ?) > 0
+                    OR instr(normalize_search_text(business_unit), ?) > 0)
+                """
+            )
+            params.extend((term, term, term))
+        params.append(max(1, min(limit, 50)))
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.create_function(
+                "normalize_search_text",
+                1,
+                _normalize_search_text,
+            )
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                f"""
+                SELECT spreadsheet_id, display_name, description,
+                    business_unit, created_at, updated_at
+                FROM spreadsheet_sources
+                WHERE {" AND ".join(conditions)}
+                ORDER BY display_name COLLATE NOCASE, spreadsheet_id
+                LIMIT ?
+                """,
+                params,
             ).fetchall()
         return [self._sheet_from_row(row) for row in rows]
 
@@ -291,7 +396,8 @@ class AdminRegistryStore:
             connection.row_factory = sqlite3.Row
             row = connection.execute(
                 """
-                SELECT spreadsheet_id, display_name, description, created_at, updated_at
+                SELECT spreadsheet_id, display_name, description, business_unit,
+                    created_at, updated_at
                 FROM spreadsheet_sources
                 WHERE spreadsheet_id = ?
                 """,
@@ -333,7 +439,8 @@ class AdminRegistryStore:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
                 """
-                SELECT spreadsheet_id, display_name, description, created_at, updated_at
+                SELECT spreadsheet_id, display_name, description, business_unit,
+                    created_at, updated_at
                 FROM spreadsheet_sources
                 WHERE display_name COLLATE NOCASE = ?
                 """,
@@ -444,6 +551,7 @@ class AdminRegistryStore:
             "spreadsheetId": row["spreadsheet_id"],
             "displayName": row["display_name"],
             "description": row["description"],
+            "businessUnit": row["business_unit"],
             "accessScope": "all_users",
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],

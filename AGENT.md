@@ -5,11 +5,15 @@ Bu rehber yalnızca `kurumsal-ajan-mvp/` içindeki işler içindir. Kod ile belg
 ## TL;DR
 
 - FastAPI, yerel SQLite ve Apps Script geçidi üzerinden kurumsal ajan sunulur. Çalıştırma, kurulum ve veri izinlerinin güncel özeti [README.md](README.md)'dedir.
+- Uygulamanın tek etkin SQLite veritabanı `settings.database_path`'tir; varsayılan `workspace/nora.sqlite3`, `NORA_DATABASE_PATH` ile değiştirilebilir. Modüller için ayrı SQLite dosyaları oluşturma.
+- `workspace/agentic_reviews/` ve `workspace/agentic_plans/` gece worker'ı ve admin API tarafından kullanılır. `workspace/escalations/` GAS köprüsü tarafından ticket yazmak, admin API tarafından okumak için kullanılır; boş görünseler bile bu dizinleri kaldırma.
 - Yönetici cihazı `192.168.1.54`'tür. Yetki sunucuda kaynak IP ile doğrulanır; `X-Forwarded-For` kimlik kanıtı değildir.
 - Sohbet, `spreadsheet_sources` kayıt defterindeki dinamik tam ID kaynaklarını okuyabilir. İzin kaldırılırsa kayıt ve SQLite erişim geçmişi güncellenir; önceki kaynağa istek gönderilmez. Diğer Drive dosyalarında yalnızca ad araması yapılabilir.
+- Ajanın tekrar kullanılabilir analiz playbook'ları SQLite'ta sürümlü yetenek kayıtlarıdır. Ajan yeni yöntem önerebilir; öneri yönetici etkinleştirene kadar aktif değildir. Kaynak kodu veya keyfi kod ajan tarafından çalışma anında değiştirilmez/çalıştırılmaz.
 - E-posta taslağı otomatik gönderilmez; onay, alıcı ve kurum politikası kontrollerini koru. Mevcut kullanıcı dosyalarına yazma ve dağıtım için operatör onayı gerekir; kullanıcı açıkça isterse yalnızca yeni sınırlı analiz çıktıları oluşturulabilir.
 - Gece worker'ı fikirleri değerlendirir, rapor/plan yazar ve bildirim gönderebilir; kaynak kodu harici modele vermez, kod veya komut çalıştırmaz, commit/push/deploy yapmaz.
 - `workspace/` yerel çalışma verisi içerir. Veritabanlarını, logları, kimlik bilgilerini veya kullanıcı içeriğini commit etme.
+- Eski modül-özel veritabanları 2026-11-30'da ana DB'ye uzlaştırıldı ve kaldırıldı. İzinli kaynaklarla eşleşmeyen eski izleme metadata'sı taşınmadı; erişim kaydı olmayan dosyaların izleme durumunu yeniden etkinleştirme.
 
 ## Görev → önce bak
 
@@ -30,6 +34,7 @@ Bu rehber yalnızca `kurumsal-ajan-mvp/` içindeki işler içindir. Kod ile belg
 - Kullanıcı, geliştirme öneri/raporlarının üst akıl tarafından görülebilmesini; denetimsiz kaynak değişikliği ve yayına çıkış olmamasını istedi. İnceleme paketleri `workspace/agentic_reviews/`, büyük işler için sınırlı planlar `workspace/agentic_plans/` altındadır.
 - Nora yalnızca açık kullanıcı talebiyle yeni analiz Sheet/Docs dosyalarını sabit çıktı klasöründe oluşturabilir. Var olan Drive dosyalarına yazamaz; paylaşım varsayılan kapalıdır ve yalnızca doğrulanmış kurum içi kişiye açık istekle verilir (Sheet düzenleyici, Docs görüntüleyici).
 - Admin panelinde Sheet kaydı için tam Spreadsheet ID, açıklama ve isteğe bağlı dosya sahibi bilgisi alınır. GAS bu tek ID'yi açarak dosya adını ve sekme metadata'sını alır; içerik kaydetme sırasında okunmaz. Doğrulanan kaynak, bütün sohbet kullanıcıları için salt-okunur allowlist'e girer. Kayıt kaldırıldığında erişim geçmişi `revoked` kabul edilir. Tüm Drive veya paylaşılan dosyaların keşfi devre dışıdır.
+- Kaynak birimi ve kişi defterindeki unvan/birim/çalışma alanları dosya sahibinden bağımsızdır; analiz bildirimlerinin yönlendirmesi iş birimi ve doğrulanmış temas kaydına dayanır. Geçici kişi kayıtları `isTemporary` ile işaretlenip admin panelinden kaldırılabilir.
 - Bakım kalıcı manuel kip veya zaman aralığı olabilir. Normal kullanıcı bakımdaysa `503` ve bakım mesajı alır; admin sohbeti açık kalır. Bakım, Python sürecini kapatmak değildir.
 - Yerel sunucunun `7000` portundaki mevcut örneğini kullanıcı açıkça istemeden başlatma, durdurma veya yeniden başlatma. Testleri ayrı süreçle ve geçici kaynaklarla yürüt.
 - Repo post-commit hook'u upstream varsa push dener. Kullanıcı açıkça istemedikçe commit/push/clasp/deploy çalıştırma; inceleme için değişiklikleri çalışma ağacında bırak.

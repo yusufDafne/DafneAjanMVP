@@ -13,6 +13,7 @@ from nora.adapters.google_apps_script.mcp_bridge import (
 )
 from nora.api.dependencies import get_services, require_admin
 from nora.api.schemas.requests import (
+    AdminCapabilityRequest,
     AdminContactImportRequest,
     AdminIdeaRequest,
     AdminPlanRequest,
@@ -24,6 +25,7 @@ from nora.api.services import AppServices
 from nora.modules.administration.admin_access import ADMIN_IP
 from nora.modules.contacts.contact_store import (
     list_internal_contacts,
+    remove_internal_contact,
     register_internal_contacts,
 )
 from nora.platform.config import (
@@ -235,6 +237,7 @@ async def register_admin_sheet(
             spreadsheet_id,
             inspection["spreadsheetName"],
             body.description,
+            business_unit=body.business_unit,
             owner_name=body.owner_name,
             owner_email=body.owner_email,
         )
@@ -264,7 +267,14 @@ async def admin_contacts():
 @router.post("/admin/contacts", dependencies=[Depends(require_admin)])
 async def add_admin_contacts(body: AdminContactImportRequest):
     entries = [
-        {"displayName": contact.display_name, "email": contact.email}
+        {
+            "displayName": contact.display_name,
+            "email": contact.email,
+            "title": contact.title,
+            "department": contact.department,
+            "workAreas": contact.work_areas,
+            "isTemporary": contact.is_temporary,
+        }
         for contact in body.contacts
     ]
     try:
@@ -272,6 +282,86 @@ async def add_admin_contacts(body: AdminContactImportRequest):
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     return {"contacts": contacts}
+
+
+@router.delete(
+    "/admin/contacts/{email}",
+    dependencies=[Depends(require_admin)],
+)
+async def delete_admin_contact(email: str):
+    try:
+        removed = remove_internal_contact(email)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    if not removed:
+        raise HTTPException(status_code=404, detail="Kişi bulunamadı")
+    return {"removed": True}
+
+
+@router.get("/admin/capabilities", dependencies=[Depends(require_admin)])
+async def list_admin_capabilities(services: AppServices = Depends(get_services)):
+    return {
+        "capabilities": services.agent.capability_store.list_capabilities(
+            limit=100,
+        )
+    }
+
+
+@router.post("/admin/capabilities", dependencies=[Depends(require_admin)])
+async def create_admin_capability(
+    body: AdminCapabilityRequest,
+    services: AppServices = Depends(get_services),
+):
+    try:
+        capability = services.agent.capability_store.create_active(
+            body.title,
+            body.domain,
+            body.instructions,
+            source="admin",
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {"capability": capability}
+
+
+@router.post(
+    "/admin/capabilities/{capability_id}/activate",
+    dependencies=[Depends(require_admin)],
+)
+async def activate_admin_capability(
+    capability_id: str,
+    services: AppServices = Depends(get_services),
+):
+    try:
+        capability = services.agent.capability_store.set_status(
+            capability_id,
+            "ACTIVE",
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    if capability is None:
+        raise HTTPException(status_code=404, detail="Yetkinlik önerisi bulunamadı")
+    return {"capability": capability}
+
+
+@router.post(
+    "/admin/capabilities/{capability_id}/disable",
+    dependencies=[Depends(require_admin)],
+)
+async def disable_admin_capability(
+    capability_id: str,
+    services: AppServices = Depends(get_services),
+):
+    try:
+        capability = services.agent.capability_store.set_status(
+            capability_id,
+            "DISABLED",
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    if capability is None:
+        raise HTTPException(status_code=404, detail="Yetkinlik bulunamadı")
+    return {"capability": capability}
 
 
 @router.get("/gemini/models", dependencies=[Depends(require_admin)])

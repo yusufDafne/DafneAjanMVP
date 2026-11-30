@@ -159,6 +159,33 @@ class CriticalNotificationTests(unittest.IsolatedAsyncioTestCase):
             "SYSTEM_DATA",
         )
 
+        notify.reset_mock()
+        with (
+            patch(
+                "nora.modules.conversations.agent_engine.find_contact_for_interests",
+                return_value={
+                    "status": "resolved",
+                    "contact": {
+                        "displayName": "Dafne Erp",
+                        "email": "system@dafneconstruction.com",
+                    },
+                    "matched": True,
+                },
+            ) as find_contact,
+            patch.object(agent, "notify_upper_mind", notify),
+        ):
+            await agent.notify_data_quality_contact(
+                "data_quality_review",
+                "Puantaj",
+            )
+        self.assertIn("puantaj", find_contact.call_args.args[0])
+        self.assertIn("mesai", find_contact.call_args.args[0])
+        notify.assert_awaited_once_with(
+            "data_quality_review",
+            "Puantaj",
+            "system@dafneconstruction.com",
+        )
+
     def test_error_categories_cover_limits_outages_and_repeats(self):
         agent = AgentEngine()
         self.assertEqual(

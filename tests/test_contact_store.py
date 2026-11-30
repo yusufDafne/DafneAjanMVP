@@ -13,6 +13,7 @@ from nora.modules.contacts.contact_store import (
     list_internal_contacts,
     register_internal_contact,
     register_internal_contacts,
+    remove_internal_contact,
     resolve_recipient,
     save_contact_profile,
 )
@@ -130,6 +131,51 @@ class ContactStoreTests(unittest.TestCase):
                 self.db_path,
             )
         self.assertEqual(list_internal_contacts(self.db_path), before)
+
+    def test_contact_roles_route_interest_notifications_and_temporary_contacts_can_be_removed(self):
+        contacts = register_internal_contacts(
+            [
+                {
+                    "displayName": "Dafne Erp",
+                    "email": "system@dafneconstruction.com",
+                    "title": "Geçici Puantaj Yetkilisi",
+                    "department": "Puantaj",
+                    "workAreas": ["Puantaj", "Mesai"],
+                    "isTemporary": True,
+                }
+            ],
+            self.db_path,
+        )
+        temporary_contact = next(
+            item
+            for item in contacts
+            if item["email"] == "system@dafneconstruction.com"
+        )
+        self.assertEqual(temporary_contact["department"], "Puantaj")
+        self.assertTrue(temporary_contact["isTemporary"])
+
+        selected = find_contact_for_interests(["puantaj", "mesai"], self.db_path)
+        self.assertEqual(selected["status"], "resolved")
+        self.assertEqual(
+            selected["contact"]["email"],
+            "system@dafneconstruction.com",
+        )
+
+        self.assertTrue(
+            remove_internal_contact(
+                "system@dafneconstruction.com",
+                self.db_path,
+            )
+        )
+        self.assertEqual(
+            resolve_recipient("system@dafneconstruction.com", self.db_path)["status"],
+            "not_found",
+        )
+        with self.assertRaisesRegex(ValueError, "Birincil yönetici"):
+            remove_internal_contact(
+                "yusufakcakaya@dafneconstruction.com",
+                self.db_path,
+            )
 
     def test_profile_updates_are_bounded_and_keep_personalization_weak(self):
         updated = save_contact_profile(

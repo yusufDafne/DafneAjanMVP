@@ -517,6 +517,21 @@
           </form>
         </details>
         <div id="adminIdeas" class="management-list">Fikirler yükleniyor...</div>
+        <details class="management-disclosure">
+          <summary>Yetenek playbook'u ekle</summary>
+          <p>Aktif playbook ajan yönergelerine eklenir; erişim, e-posta ve güvenlik kurallarını geçersiz kılamaz.</p>
+          <form id="adminCapabilityForm" class="management-form">
+            <label>Başlık<input id="adminCapabilityTitle" maxlength="200" required></label>
+            <label>Alan<input id="adminCapabilityDomain" maxlength="100" placeholder="ör. puantaj" required></label>
+            <label>Tekrar kullanılabilir yöntem<textarea id="adminCapabilityInstructions" rows="3" maxlength="4000" required></textarea></label>
+            <button type="submit">Yeteneği etkin ekle</button>
+            <div id="adminCapabilityState" class="management-state" role="status"></div>
+          </form>
+        </details>
+        <details class="management-disclosure list-disclosure">
+          <summary>Ajanın yetenekleri ve önerileri <span id="adminCapabilityCount"></span></summary>
+          <div id="adminCapabilities" class="management-list">Yetenekler yükleniyor...</div>
+        </details>
 
         <details class="management-disclosure">
           <summary>Google Sheet ekle</summary>
@@ -524,6 +539,7 @@
           <form id="adminSheetForm" class="management-form">
             <label>Spreadsheet ID<input id="adminSheetId" minlength="20" maxlength="128" required></label>
             <label>Açıklama ve kullanım amacı<textarea id="adminSheetDescription" rows="2" maxlength="2000" required></textarea></label>
+            <label>İlgili birim<input id="adminSheetBusinessUnit" maxlength="120"></label>
             <label>Dosya sahibi adı (opsiyonel)<input id="adminSheetOwnerName" maxlength="120"></label>
             <label>Dosya sahibi kurumiçi e-posta (opsiyonel)<input id="adminSheetOwnerEmail" type="email" maxlength="320"></label>
             <button type="submit">ID'yi keşfet ve ekle</button>
@@ -537,9 +553,9 @@
 
         <details class="management-disclosure">
           <summary>Kurum içi kişileri ekle</summary>
-          <p>Her satıra <code>Ad Soyad, e-posta</code> yazın. Yalnızca kurum içi adresler kabul edilir.</p>
+          <p>Her satırda <code>Ad | e-posta | unvan | birim | çalışma alanları (; ile) | geçici</code> kullanın. Sonraki alanlar isteğe bağlıdır.</p>
           <form id="adminContactForm" class="management-form">
-            <label>Kişi listesi<textarea id="adminContactEntries" rows="4" placeholder="Ayşe Demir, ayse.demir@dafneconstruction.com" required></textarea></label>
+            <label>Kişi listesi<textarea id="adminContactEntries" rows="4" placeholder="Dafne Erp | system@dafneconstruction.com | Geçici Puantaj Yetkilisi | Puantaj | Puantaj; Mesai | geçici" required></textarea></label>
             <button type="submit">Kişileri kaydet</button>
             <div id="adminContactState" class="management-state" role="status"></div>
           </form>
@@ -1156,6 +1172,7 @@
       await Promise.all([
         refreshAdminPlans(),
         refreshAdminIdeas(),
+        refreshAdminCapabilities(),
         refreshAdminSheets(),
         refreshAdminContacts()
       ]);
@@ -1251,10 +1268,12 @@
           title.textContent = sheet.displayName;
           const id = document.createElement('small');
           id.textContent = sheet.description || 'Dosya açıklaması yok';
+          const unit = document.createElement('small');
+          unit.textContent = sheet.businessUnit || 'İlgili birim belirtilmedi';
           const added = document.createElement('small');
           added.textContent =
             `Dizine eklendi: ${new Date(Number(sheet.createdAt) * 1000).toLocaleDateString('tr-TR')}`;
-          details.append(title, id, added);
+          details.append(title, id, unit, added);
           const remove = document.createElement('button');
           remove.type = 'button';
           remove.className = 'compact-remove';
@@ -1300,12 +1319,83 @@
           name.textContent = contact.displayName;
           const email = document.createElement('small');
           email.textContent = contact.email;
-          details.append(name, email);
+          const role = document.createElement('small');
+          role.textContent = [
+            contact.title,
+            contact.department,
+            ...(contact.workAreas || [])
+          ].filter(Boolean).join(' · ');
+          if (contact.isTemporary) role.textContent += ' · geçici';
+          details.append(name, email, role);
+          const remove = document.createElement('button');
+          remove.type = 'button';
+          remove.className = 'compact-remove';
+          remove.textContent = 'Kişiyi kaldır';
+          remove.addEventListener('click', async () => {
+            try {
+              await adminRequest(
+                `/api/v1/admin/contacts/${encodeURIComponent(contact.email)}`,
+                'DELETE'
+              );
+              await refreshAdminContacts();
+            } catch (error) {
+              target.textContent = `Kişi kaldırılamadı: ${error.message}`;
+            }
+          });
           entry.appendChild(details);
+          entry.appendChild(remove);
           target.appendChild(entry);
         }
       } catch (error) {
         target.textContent = `Kişiler alınamadı: ${error.message}`;
+      }
+    }
+
+    async function refreshAdminCapabilities() {
+      const target = document.querySelector('#adminCapabilities');
+      try {
+        const data = await adminRequest('/api/v1/admin/capabilities');
+        target.replaceChildren();
+        document.querySelector('#adminCapabilityCount').textContent =
+          `(${data.capabilities.length})`;
+        if (!data.capabilities?.length) {
+          target.textContent = 'Kayıtlı yetenek yok.';
+          return;
+        }
+        for (const capability of data.capabilities) {
+          const entry = document.createElement('article');
+          entry.className = 'management-entry compact-entry';
+          const details = document.createElement('div');
+          details.className = 'compact-entry-main';
+          const title = document.createElement('strong');
+          title.textContent = capability.title;
+          const metadata = document.createElement('small');
+          metadata.textContent = `${capability.domain} · ${capability.status} · ${capability.source}`;
+          const instructions = document.createElement('small');
+          instructions.textContent = capability.instructions;
+          details.append(title, metadata, instructions);
+          const action = document.createElement('button');
+          action.type = 'button';
+          action.className = 'compact-remove';
+          const enable = capability.status !== 'ACTIVE';
+          action.textContent = enable ? 'Etkinleştir' : 'Devre dışı bırak';
+          action.addEventListener('click', async () => {
+            try {
+              const actionName = enable ? 'activate' : 'disable';
+              await adminRequest(
+                `/api/v1/admin/capabilities/${encodeURIComponent(capability.id)}/${actionName}`,
+                'POST'
+              );
+              await refreshAdminCapabilities();
+            } catch (error) {
+              target.textContent = `Yetenek güncellenemedi: ${error.message}`;
+            }
+          });
+          entry.append(details, action);
+          target.appendChild(entry);
+        }
+      } catch (error) {
+        target.textContent = `Yetenekler alınamadı: ${error.message}`;
       }
     }
 
@@ -1352,6 +1442,25 @@
           state.textContent = `Fikir kaydedilemedi: ${error.message}`;
         }
       });
+      document.querySelector('#adminCapabilityForm').addEventListener('submit', async event => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const state = document.querySelector('#adminCapabilityState');
+        try {
+          await withSubmitSpinner(form, async () => {
+            await adminRequest('/api/v1/admin/capabilities', 'POST', {
+              title: document.querySelector('#adminCapabilityTitle').value,
+              domain: document.querySelector('#adminCapabilityDomain').value,
+              instructions: document.querySelector('#adminCapabilityInstructions').value
+            });
+            form.reset();
+            state.textContent = 'Yetenek playbook’u etkinleştirildi.';
+            await refreshAdminCapabilities();
+          });
+        } catch (error) {
+          state.textContent = `Yetenek kaydedilemedi: ${error.message}`;
+        }
+      });
       document.querySelector('#adminSheetForm').addEventListener('submit', async event => {
         event.preventDefault();
         const form = event.currentTarget;
@@ -1361,6 +1470,7 @@
             const result = await adminRequest('/api/v1/admin/sheets', 'POST', {
               spreadsheet_id: document.querySelector('#adminSheetId').value,
               description: document.querySelector('#adminSheetDescription').value,
+              business_unit: document.querySelector('#adminSheetBusinessUnit').value,
               owner_name: document.querySelector('#adminSheetOwnerName').value,
               owner_email: document.querySelector('#adminSheetOwnerEmail').value
             });
@@ -1382,9 +1492,24 @@
           .map(line => line.trim())
           .filter(Boolean)
           .map(line => {
-            const parts = line.split(',');
-            const email = parts.pop().trim();
-            return {display_name: parts.join(',').trim(), email};
+            const parts = line.includes('|')
+              ? line.split('|').map(part => part.trim())
+              : line.split(',').map(part => part.trim());
+            const email = parts[1] || '';
+            const workAreas = parts[4]
+              ? parts[4].split(';').map(area => area.trim()).filter(Boolean)
+              : null;
+            const temporary = parts[5]
+              ? ['geçici', 'temporary', 'true'].includes(parts[5].toLocaleLowerCase('tr-TR'))
+              : null;
+            return {
+              display_name: parts[0] || '',
+              email,
+              title: parts[2] || null,
+              department: parts[3] || null,
+              work_areas: workAreas,
+              is_temporary: temporary
+            };
           });
         try {
           await withSubmitSpinner(form, async () => {

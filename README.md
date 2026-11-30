@@ -121,6 +121,9 @@ dökülmez. Gelecekte kullanıcı adı kimliği eklendiğinde aynı IP hafızas�
 edebilir.
 
 Uygulama durumu ve kalıcı iş kuyruğu `workspace\nora.sqlite3` içinde tutulur.
+Üretimdeki bütün modüller aynı yapılandırılmış SQLite dosyasını (`NORA_DATABASE_PATH`,
+varsayılan `workspace\nora.sqlite3`) kullanır; modül başına ayrı DB oluşturulmaz.
+Eski modül-özel DB'ler 2026-11-30'da uzlaştırılıp kaldırıldı.
 Hatırlatmalar vade zamanına kadar Python reminder worker'ında bekler; GAS trigger'ı
 veya periyodik GAS polling'i kullanılmaz. Yönetici geliştirme incelemesi işleri
 `/api/v1` altındaki iş kuyruğu API'sinden kaydedilir ve aynı ayrı worker sürecinde
@@ -170,6 +173,9 @@ sınırlandırılmıştır. Gece değerlendirmeleri `workspace\agentic_reviews\`
 `GET /api/v1/development-reviews` üzerinden görülebilir. Kaynak kodu harici modele
 gönderilmez; mevcut worker kod değiştirmez, komut çalıştırmaz veya commit/push/
 deploy yapmaz.
+`workspace\agentic_plans\` sınırlı agentic planlar için, `workspace\escalations\`
+ise GAS köprüsünün oluşturduğu ticket'lar ve admin API listesi için kullanılır;
+bu dizinler boş olsalar da uygulama tarafından kullanılır.
 
 Yönetici sistem paneli son kullanan IP'leri, en sık sohbet eden IP'leri ve IP
 başına girdi/çıktı karakter sayılarını gösterir; mesaj metni tutulmaz. Gemini
@@ -214,14 +220,15 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 - E-posta gönderimi yalnızca `@dafneconstruction.com` adreslerine açıktır. Gemini taslağı oluşturur; operatör Komuta Merkezi'nde alıcıyı ve içeriği inceleyip `GMAIL_SEND_APPROVAL_TOKEN` ile açıkça onaylamadan gönderim yapılmaz. CC, BCC ve ek desteklenmez.
 - Gelen e-posta worker'ı yerel sunucu çalışırken 24 saat boyunca her kontrolden sonra 0-23 dakika aralığında rastgele bekleyerek en fazla 10 okunmamış ileti metadata'sını kontrol eder; sıfır dakikalık seçimde yoğun döngüyü önlemek için 30 saniyelik alt sınır uygulanır. Admin paneli bu başlık taramasını elle öne alabilir; tarama ve yanıt planlama işleri aynı anda çalışmaz ve sohbet istekleri posta kilidini kullanmaz. Panel son ve sonraki kontrol zamanını gösterir. 08:30'da en fazla üç kurumiçi/kurumdışı yanıt hazırlanır. Kurumiçi yanıt doğrulanan alıcıya otomatik gönderilebilir; kurumdışı yanıt taslak olarak kalır ve yalnızca admin cihazındaki gönderim token/onay akışıyla gönderilir.
 - Kritik sistem uyarıları, `directives\ESCALATION_PROTOCOL.md` içindeki tetikleyicilerde yalnızca kişi defterindeki Yusuf Akçakaya'ya otomatik gönderilir; mesajda kullanıcı içeriği veya ham hata logları bulunmaz.
-- Veri kalitesi bildirimi yalnızca kişi profili alanlarıyla tekil eşleşen kurum içi kişiye yönelir; eşleşme yoksa Yusuf'a daha genel bir bildirim gider. Satır/hücre içeriği otomatik e-postaya eklenmez.
+- Veri kalitesi bildirimi kişi defterindeki doğrulanmış unvan, birim ve çalışma alanlarıyla yönlendirilebilir; eşleşme yoksa daha genel yönetici bildirimi kullanılır. Satır/hücre içeriği otomatik e-postaya eklenmez.
 - Gece geliştirme incelemesi 19:00'da çalışır; büyük işler için agentic oturum planı oluşturup Yusuf'u bilgilendirebilir, ancak kendi kendine kod değiştirmez, commit/push ya da GAS dağıtımı yapmaz.
 - Yönetici, panelden kalıcı manuel bakım modu açabilir veya başlangıç/bitiş zamanlı bakım planlayabilir. Bakımda normal sohbet istekleri mesaj içeren `503` yanıtı alır; yönetici erişimi korunur. Durum/pencere kayıtları `workspace\nora.sqlite3` içinde tutulur.
 - Her gece değerlendirmesi (açık fikir olmasa veya model başarısız olsa bile) `workspace\agentic_reviews\` altına inceleme paketi bırakır. Üst akıl bildirimleri yalnızca sınırlı özet ve yerel dosya adını içerir; admin paneli son değerlendirme geçmişini gösterir. Bu akış kaynak dosyaları modele göndermez ve kod çalıştırmaz.
 - Ajanın değiştirilebilir adı ve varsayılan diyalog profili `workspace\agent_profile.json` içindedir. Outlook uyumlu e-posta şablonu SVG kaynak avatarı PNG/CID olarak ekler.
 - Kullanmak için kök `.env` dosyasına güçlü ve benzersiz `GMAIL_SEND_APPROVAL_TOKEN` değeri ekleyin. Token'ı Komuta Merkezi'nde yalnızca gönderim onayı sırasında girin; sohbet mesajlarına yazmayın.
 - Alıcılar `workspace\nora.sqlite3` yerel kişi defterinde tutulur. Başlangıç kaydı `Yusuf Akçakaya` olarak eklenir; kişi adı veya e-posta adresi defterde doğrulanmadan taslak oluşturulmaz. Kayıt bulunmazsa adres tahmin edilmez; aynı ada birden fazla kişi eşleşirse kullanıcıdan numaralı seçim istenir.
-- Yönetici panelindeki **Nora'yı Besle** alanı kalıcı plan ataması, geliştirme fikri, Sheet kaydı ve toplu kurum içi kişi ekleme sağlar. Planlar yalnızca yönetici sohbetlerine bağlam olarak eklenir; kendiliğinden kod değiştirme veya dağıtım başlatmaz. Sheet kaydı için Spreadsheet ID ve açıklama yeterlidir; GAS Web App'i dağıtan Google hesabı yalnızca o ID'yi açıp erişimi, dosya adını ve sekme metadata'sını doğrular. Bu Google hesabına görüntüleme izni verilmiş olmalıdır. İçerik kayıt sırasında okunmaz. Kaydedilen dosyalar varsayılan olarak sadece admin sohbetinde ve talep üzerine kullanılabilir. Kayıtlar `workspace\nora.sqlite3` içinde tutulur.
+- Yönetici panelindeki **Nora'yı Besle** alanı kalıcı plan ataması, geliştirme fikri, Sheet kaydı, analiz yeteneği yönetimi ve toplu kurum içi kişi ekleme sağlar. Planlar yalnızca yönetici sohbetlerine bağlam olarak eklenir; kendiliğinden kod değiştirme veya dağıtım başlatmaz. Sheet kaydı için tam Spreadsheet ID ve açıklama yeterlidir; isteğe bağlı iş birimi ve dosya sahibi bilgisi de saklanabilir. GAS Web App'i dağıtan Google hesabı yalnızca o ID'yi açıp erişimi, dosya adını ve sekme metadata'sını doğrular; içerik kayıt sırasında okunmaz. Aktif kaynaklar sohbet analizlerinde salt okunur kullanılabilir. Kayıtlar `workspace\nora.sqlite3` içinde tutulur.
+- Ajanın beyni genişletilebilir: etkin analiz playbook'ları her oturumda SQLite'tan yüklenir. Ajan tekrar kullanılabilir yeni yöntemleri `record_agent_capability` ile önerir; admin panelinde incelenip etkinleştirilebilir/devre dışı bırakılabilir. Yeni çalıştırılabilir araç kodu hâlâ kontrollü kod değişikliği, test ve gerekirse dağıtım gerektirir. Başlangıç playbook'ları genel tablo analizi ve kayıtlı Puantaj kaynaklarının test/mesai incelemesidir.
 - Kayıtlı Sheet'lerin GAS tarafından açılabilmesi için `gas_project\src\modules\sheets\sheet_tools.js` değişikliğini mevcut `gas_project\deploy.ps1` betiğiyle yükleyip Web App deployment'ını güncelleyin. Uygulama yalnızca admin kayıt defterinde bulunan tam ID'yi tekil onay olarak GAS'a iletir; kayıt silinince Sheet artık ajan araçlarına açılmaz.
 - Yönetici erişim ağı/kimlik doğrulama ayrıntıları modele aktarılmaz ve sohbet API'sinden dönen yanıtlarda, izlerde ve e-posta taslaklarında filtrelenir.
 - Kullanıcının açıkça istediği hatırlatmalar kişi defterinde doğrulanmış kurumsal adrese, yerel SQLite kuyruğundan vadesinde gönderilir. GAS zamanlamayı değil teslimatı yapar; periyodik GAS scheduler trigger'ı kullanılmaz.

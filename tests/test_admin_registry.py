@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
 from nora.modules.administration.admin_registry import AdminRegistryStore
 from nora.modules.conversations.agent_engine import AgentEngine
+from nora.modules.conversations.capability_store import AgentCapabilityStore
 
 
 class AdminRegistryStoreTests(unittest.TestCase):
@@ -94,6 +95,9 @@ class AdminRegistryStoreTests(unittest.TestCase):
         self.store.register_sheet(spreadsheet_id, "Kaynak", "Amaç")
         engine = AgentEngine.__new__(AgentEngine)
         engine.admin_registry = self.store
+        engine.capability_store = AgentCapabilityStore(
+            Path(self.temp_dir.name) / "admin_registry.sqlite3"
+        )
 
         approved_args = {
             "spreadsheetId": spreadsheet_id,
@@ -136,7 +140,7 @@ class AdminRegistryStoreTests(unittest.TestCase):
         stored = next(iter(engine.pending_emails.values()))
         self.assertEqual(stored["body"], draft["body"])
 
-    def test_registered_sheets_are_in_all_prompts_but_plans_are_admin_only(self):
+    def test_source_catalog_is_dynamic_and_plans_are_admin_only(self):
         spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
         self.store.assign_plan(
             "Özel plan başlığı",
@@ -147,6 +151,9 @@ class AdminRegistryStoreTests(unittest.TestCase):
         self.store.register_sheet(spreadsheet_id, "Özel kaynak", "Kaynak amacı")
         engine = AgentEngine.__new__(AgentEngine)
         engine.admin_registry = self.store
+        engine.capability_store = AgentCapabilityStore(
+            Path(self.temp_dir.name) / "admin_registry.sqlite3"
+        )
         empty_profile = {"status": "not_found"}
         test_root = Path(self.temp_dir.name) / "empty-root"
 
@@ -170,11 +177,11 @@ class AdminRegistryStoreTests(unittest.TestCase):
             public_prompt = engine.load_system_instruction(public_user=True)
 
         self.assertIn("Özel plan başlığı", admin_prompt)
-        self.assertIn(spreadsheet_id, admin_prompt)
+        self.assertNotIn(spreadsheet_id, admin_prompt)
         self.assertNotIn("Özel plan başlığı", public_prompt)
-        self.assertIn(spreadsheet_id, public_prompt)
-        self.assertIn("ajan SQLite kayıt defterinde açıkça izinli", public_prompt)
-        self.assertIn("Dinamik kayıt", public_prompt)
+        self.assertNotIn(spreadsheet_id, public_prompt)
+        self.assertIn("find_registered_sources aracını kullan", public_prompt)
+        self.assertIn("SQLite kayıt defterinde", public_prompt)
         self.assertNotIn("KASA_LBY_SHAHAT", admin_prompt + public_prompt)
         self.assertNotIn("PROCUREMENT_DATA", admin_prompt + public_prompt)
         self.assertNotIn("192.168.1.54", admin_prompt + public_prompt)
@@ -225,6 +232,37 @@ class AdminRegistryStoreTests(unittest.TestCase):
             self.store.resolve_sheet(spreadsheet_id)["displayName"],
             "Genel Operasyon Kaynağı",
         )
+
+    def test_registered_sources_can_be_searched_by_name_purpose_and_unit(self):
+        matching_id = "abcdefghijklmnopqrstuvwx1234567890"
+        self.store.register_sheet(
+            matching_id,
+            "PROJE1PUANTAJ TEST",
+            "SGH-120 puantaj test şablonu",
+            business_unit="Puantaj",
+        )
+        self.store.register_sheet(
+            "zyxwvutsrqponmlkjihgfedcba987654",
+            "Satın Alma",
+            "Tedarik analizleri",
+            business_unit="Satın Alma",
+        )
+
+        results = self.store.search_sheets("puantaj test")
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["spreadsheetId"], matching_id)
+        self.assertEqual(results[0]["businessUnit"], "Puantaj")
+        localized_results = self.store.search_sheets("SATIN ALMA")
+        self.assertEqual(len(localized_results), 1)
+        self.assertEqual(
+            localized_results[0]["businessUnit"],
+            "Satın Alma",
+        )
+        self.assertEqual(self.store.count_sheets(), 2)
+        with self.assertRaisesRegex(ValueError, "sorgu gereklidir"):
+            self.store.search_sheets(" ")
+        with self.assertRaisesRegex(ValueError, "tam sayı"):
+            self.store.search_sheets("Puantaj", limit="not-an-integer")
 
 
 if __name__ == "__main__":

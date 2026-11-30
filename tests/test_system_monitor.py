@@ -6,10 +6,11 @@ import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
+from nora.modules.administration.admin_registry import AdminRegistryStore
 from nora.modules.monitoring.system_monitor import (
     DISCOVERY_MAX_INTERVAL,
     DISCOVERY_MIN_INTERVAL,
@@ -23,6 +24,17 @@ from nora.modules.monitoring.system_monitor import (
 
 
 class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        registry_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(registry_dir.cleanup)
+        registry = AdminRegistryStore(Path(registry_dir.name) / "registry.sqlite3")
+        registry_patch = patch(
+            "nora.modules.monitoring.system_monitor.AdminRegistryStore",
+            return_value=registry,
+        )
+        registry_patch.start()
+        self.addCleanup(registry_patch.stop)
+
     async def test_daytime_schedule_skips_lunch_and_enforces_office_hours(self):
         now = datetime.now().astimezone()
         cases = (
