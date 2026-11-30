@@ -98,6 +98,19 @@ class ModelRouterTests(unittest.TestCase):
             )
             self.assertNotIn("gemini-4-neon", candidates)
 
+    def test_retired_gemini_25_flash_is_never_routed(self):
+        retired_model = "gemini-2.5-flash"
+        with tempfile.TemporaryDirectory() as temporary:
+            router = self.make_router(
+                Path(temporary) / "usage.sqlite3",
+                [MODEL_A, retired_model],
+            )
+            candidates = router.candidates(
+                "complex",
+                {MODEL_A, retired_model},
+            )
+            self.assertNotIn(retired_model, candidates)
+
 
 if __name__ == "__main__":
     unittest.main()

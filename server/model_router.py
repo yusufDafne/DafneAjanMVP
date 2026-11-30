@@ -24,7 +24,7 @@ DEFAULT_MODEL_LIMITS = {
     "gemini-3-flash": {"rpm": 5, "tpm": 250000, "rpd": 20},
     "gemini-2-flash": {"rpm": 0, "tpm": 0, "rpd": 0},
     "gemini-2-flash-lite": {"rpm": 0, "tpm": 0, "rpd": 0},
-    "gemini-2.5-flash": {"rpm": 5, "tpm": 250000, "rpd": 20},
+    "gemini-2.5-flash": {"rpm": 0, "tpm": 0, "rpd": 0},
     "gemini-2.5-flash-lite": {"rpm": 10, "tpm": 250000, "rpd": 20},
     "gemini-2.5-pro": {"rpm": 0, "tpm": 0, "rpd": 0},
 }
@@ -37,7 +37,6 @@ MODEL_ORDER = {
         "gemini-3.8-flash",
         "gemini-3.6-flash",
         "gemini-4-hydrogen",
-        "gemini-2.5-flash",
     ),
     "standard": (
         "gemini-3.5-flash-lite",
@@ -46,13 +45,11 @@ MODEL_ORDER = {
         "gemini-3.8-flash",
         "gemini-3.6-flash",
         "gemini-4-hydrogen",
-        "gemini-2.5-flash",
     ),
     "complex": (
         "gemini-4-hydrogen",
         "gemini-3.8-flash",
         "gemini-3.6-flash",
-        "gemini-2.5-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
         "gemini-2.5-flash-lite",
