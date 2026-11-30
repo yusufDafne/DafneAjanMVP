@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server" / "src"))
 
+from nora.modules.administration.admin_registry import AdminRegistryStore
 from nora.modules.conversations.agent_engine import AgentEngine
 from nora.modules.conversations.conversation_store import ConversationStore
 
@@ -132,7 +133,11 @@ class ProcurementLatestAgentTests(unittest.TestCase):
     def test_latest_purchase_question_calls_deterministic_source_tool(self):
         function_call = SimpleNamespace(
             name="procurement_get_latest",
-            args={},
+            args={
+                "spreadsheetId": (
+                    "1PJ0UcbxTalVAm7J3cQIBn65QglJH3gWdw6VexiEDgoU"
+                )
+            },
         )
         tool_response = SimpleNamespace(
             candidates=[
@@ -168,6 +173,14 @@ class ProcurementLatestAgentTests(unittest.TestCase):
             agent = AgentEngine()
             agent.api_key = "test-key"
             agent.audit = Mock()
+            agent.admin_registry = AdminRegistryStore(
+                Path(temp_dir) / "admin_registry.sqlite3"
+            )
+            agent.admin_registry.register_sheet(
+                "1PJ0UcbxTalVAm7J3cQIBn65QglJH3gWdw6VexiEDgoU",
+                "Satın Alma POG",
+                "Merkez ofis satın alma tablosu.",
+            )
             agent.conversation_store = ConversationStore(
                 Path(temp_dir) / "conversation.sqlite3"
             )
@@ -211,7 +224,17 @@ class ProcurementLatestAgentTests(unittest.TestCase):
                     agent.chat("En son alım ne, kaç para?", "browser-session")
                 )
 
-        gas_call.assert_awaited_once_with("procurement_get_latest")
+        gas_call.assert_awaited_once_with(
+            "procurement_get_latest",
+            {
+                "spreadsheetId": (
+                    "1PJ0UcbxTalVAm7J3cQIBn65QglJH3gWdw6VexiEDgoU"
+                ),
+                "approvedSpreadsheetIds": [
+                    "1PJ0UcbxTalVAm7J3cQIBn65QglJH3gWdw6VexiEDgoU"
+                ],
+            },
+        )
         self.assertIn("ST-M0098", result["answer"])
 
 

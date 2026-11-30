@@ -32,6 +32,20 @@ IP_MEMORY_CUES = (
     "kimin",
 )
 
+ACCESS_SCOPE_RESOURCE_CUES = (
+    "hangi dosya",
+    "hangi drive",
+    "hangi sheet",
+    "hangi tablo",
+    "hangi e-tablo",
+)
+ACCESS_SCOPE_PERMISSION_CUES = (
+    "erişim",
+    "erişebili",
+    "açabili",
+    "okuyabili",
+)
+
 CONTEXT_CUES = (
     "bunu",
     "buna",
@@ -78,6 +92,14 @@ def needs_conversation_context(message: str) -> bool:
     return any(
         re.search(rf"(?<!\w){re.escape(cue)}(?!\w)", folded)
         for cue in CONTEXT_CUES
+    )
+
+
+def is_access_scope_question(message: str) -> bool:
+    folded = " ".join((message or "").casefold().split())
+    return (
+        any(cue in folded for cue in ACCESS_SCOPE_RESOURCE_CUES)
+        and any(cue in folded for cue in ACCESS_SCOPE_PERMISSION_CUES)
     )
 
 
@@ -175,7 +197,10 @@ class ConversationStore:
         session_id: str,
         current_message: str,
     ) -> list[dict[str, str]]:
-        if not needs_conversation_context(current_message):
+        if (
+            is_access_scope_question(current_message)
+            or not needs_conversation_context(current_message)
+        ):
             return []
 
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
@@ -275,6 +300,8 @@ class ConversationStore:
         current_message: str,
     ) -> list[dict[str, str]]:
         if not memory_key:
+            return []
+        if is_access_scope_question(current_message):
             return []
         folded = " ".join((current_message or "").casefold().split())
         if not any(cue in folded for cue in IP_MEMORY_CUES):

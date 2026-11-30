@@ -6,7 +6,7 @@ const MAX_SCRIPT_TRIGGERS = 20;
 
 function createSheetRowAlert(params) {
   const input = validateSheetRowAlertParams_(params);
-  const spreadsheet = assertAllowedRootSheet(
+  const spreadsheet = assertApprovedSpreadsheet(
     input.spreadsheetId,
     input.approvedSpreadsheetIds
   );

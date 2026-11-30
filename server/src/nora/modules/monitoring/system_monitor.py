@@ -17,7 +17,7 @@ from nora.platform.config import DATABASE_PATH, PROJECT_ROOT
 ROOT = PROJECT_ROOT
 DEFAULT_MONITOR_DB = DATABASE_PATH
 LOGGER = logging.getLogger(__name__)
-ALLOWED_SPREADSHEET_NAMES = frozenset({"KASA_LBY_SHAHAT", "PROCUREMENT_DATA"})
+ALLOWED_SPREADSHEET_NAMES = frozenset({"Malzeme Talep POG", "Satın Alma POG"})
 INVENTORY_INTERVAL = 24 * 60 * 60
 HEADER_INTERVAL = 14 * 24 * 60 * 60
 DISCOVERY_MIN_INTERVAL = 30
@@ -1029,11 +1029,14 @@ class ProactiveDataQualityMonitor:
             findings = []
             is_procurement_source = (
                 scope["approved_root_source"]
-                and scope["spreadsheet_name"] == "PROCUREMENT_DATA"
+                and scope["spreadsheet_name"] == "Satın Alma POG"
                 and scope["sheet_name"] == "Data_Proc"
             )
             if is_procurement_source:
-                summary = await self.gas.call("procurement_quality_summary")
+                summary = await self.gas.call(
+                    "procurement_quality_summary",
+                    {"spreadsheetId": scope["spreadsheet_id"]},
+                )
                 findings.extend(detect_procurement_data_quality_findings(summary))
             pending = self.store.record_scope_check(
                 scope,
@@ -1048,7 +1051,7 @@ class ProactiveDataQualityMonitor:
 
         notification = {"sent": False, "reason": "no_new_findings"}
         if pending:
-            source = "PROCUREMENT_DATA" if is_procurement_source else "SYSTEM_DATA"
+            source = "Satın Alma POG" if is_procurement_source else "SYSTEM_DATA"
             notification = await self.notify_upper_mind(
                 "data_quality_review",
                 source,

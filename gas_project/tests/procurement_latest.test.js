@@ -17,7 +17,7 @@ function iterator(items) {
 function loadTools(rows, files = null) {
   const file = {
     getId: () => "procurement-sheet-id",
-    getName: () => "PROCUREMENT_DATA",
+    getName: () => "Satın Alma POG",
     getMimeType: () => "application/vnd.google-apps.spreadsheet",
     getUrl: () => "https://drive.test/procurement-sheet-id",
     getParents: () => iterator([{ getId: () => "root" }]),
@@ -57,18 +57,7 @@ function loadTools(rows, files = null) {
         spreadsheetFiles.find((item) => item.getId() === id) || file,
       searchFiles: (query) => {
         searchQueries.push(query);
-        const allowedName = query.match(/title = '([^']+)'/);
-        if (!allowedName || !query.includes("'root' in parents")) {
-          throw new Error("Unrestricted Drive search is disabled");
-        }
-        return iterator(
-          spreadsheetFiles.filter(
-            (item) =>
-              item.getName() === allowedName[1] &&
-              item.rootQueryMatch !== false &&
-              item.rootAllowed !== false,
-          ),
-        );
+        return iterator(spreadsheetFiles);
       },
     },
     SpreadsheetApp: {
@@ -107,6 +96,10 @@ const headers = [
   "TESLİM ALINAN MİKTAR",
   "KALAN MİKTAR",
 ];
+const approvedSheet = {
+  spreadsheetId: "procurement-sheet-id",
+  approvedSpreadsheetIds: ["procurement-sheet-id"],
+};
 
 function record(requestNo, date, item, amount, eventDates = {}) {
   return [
@@ -137,7 +130,7 @@ test("latest procurement is selected by date, not the last sheet row", () => {
     record("ST-ROW-LAST", new Date("2026-04-01T00:00:00Z"), "Later row", 10),
   ]);
 
-  const result = tools.procurementGetLatest();
+  const result = tools.procurementGetLatest(approvedSheet);
   const group = result.latestByDateType.request;
 
   assert.equal(group.latest.date, "2099-12-11");
@@ -175,7 +168,7 @@ test("authenticated GAS gateway dispatches procurement latest action", () => {
         requestId: "procurement-latest",
         secret: "expected-secret",
         action: "sheets.procurement.latest",
-        params: {},
+        params: approvedSheet,
       }),
     },
   });
@@ -197,7 +190,7 @@ test("latest result includes all records on the newest date and skips invalid da
     record("ST-EMPTY", "  ", "Blank", 10),
   ]);
 
-  const result = tools.procurementGetLatest();
+  const result = tools.procurementGetLatest(approvedSheet);
 
   assert.equal(result.latestByDateType.request.latest.records.length, 2);
   assert.deepEqual(
@@ -224,7 +217,7 @@ test("request, delivery, and invoice dates are resolved independently", () => {
     }),
   ]);
 
-  const result = tools.procurementGetLatest().latestByDateType;
+  const result = tools.procurementGetLatest(approvedSheet).latestByDateType;
 
   assert.equal(result.request.latest.records[0].requestNo, "ST-REQUESTED");
   assert.equal(result.delivery.latest.records[0].requestNo, "ST-DELIVERED");
@@ -246,7 +239,7 @@ test("future and malformed date values are reported without replacing date meani
     }),
   ]);
 
-  const result = tools.procurementGetLatest().latestByDateType;
+  const result = tools.procurementGetLatest(approvedSheet).latestByDateType;
 
   assert.equal(result.delivery.latest.isFutureDate, true);
   assert.equal(result.delivery.latestNotFuture.date, "2026-06-02");
@@ -268,7 +261,7 @@ test("quality summary returns date counters without procurement records", () => 
     record("ST-BAD", "not a date", "Invalid", 40),
   ]);
 
-  const summary = tools.procurementQualitySummary();
+  const summary = tools.procurementQualitySummary(approvedSheet);
 
   assert.equal(summary.sourceSheet, "Data_Proc");
   assert.equal(summary.latestByDateType.request.futureDateRecordCount, 1);
@@ -304,7 +297,7 @@ test("authenticated GAS gateway dispatches procurement quality summary", () => {
         requestId: "procurement-quality",
         secret: "expected-secret",
         action: "sheets.procurement.quality_summary",
-        params: {},
+        params: approvedSheet,
       }),
     },
   });
@@ -318,156 +311,28 @@ test("authenticated GAS gateway dispatches procurement quality summary", () => {
   assert.equal("latest" in payload.data.latestByDateType.request, false);
 });
 
-test("monitor inventory finds only allowed spreadsheet tabs without row contents", () => {
+test("automatic Drive content monitoring is disabled", () => {
   const tools = loadTools([headers, record("ST-1", "2026-01-01", "Item", 10)]);
-  const inventory = tools.monitorListSpreadsheets();
-  const scopes = tools.monitorGetSheetScopes({
-    spreadsheetId: "procurement-sheet-id",
-  });
-
-  assert.equal(inventory.length, 1);
-  assert.equal(inventory[0].spreadsheetId, "procurement-sheet-id");
-  assert.equal(scopes.sheets[0].sheetId, "10");
-  assert.equal(scopes.sheets[0].rowCount, 2);
-  assert.equal("headers" in scopes.sheets[0], false);
-});
-
-test("Drive search is restricted to fixed root Sheet names", () => {
-  const context = loadTools([headers]);
-  const {searchQueries} = context;
-
-  assert.deepEqual(
-    Array.from(context.driveSearchFiles({query: "Staff Notes"})),
-    [],
-  );
-  assert.deepEqual(searchQueries, []);
-
-  const results = Array.from(
-    context.driveSearchFiles({query: "PROCUREMENT"}),
-    (item) => ({name: item.name, id: item.id}),
-  );
-  assert.deepEqual(results, [{
-    name: "PROCUREMENT_DATA",
-    id: "procurement-sheet-id",
-  }]);
-  assert.equal(searchQueries.length, 1);
-  assert.ok(searchQueries[0].includes("'root' in parents"));
-});
-
-test("monitor scope rejects spreadsheets outside the two approved root files", () => {
-  const outsideFile = {
-    getId: () => "outside-sheet-id",
-    getName: () => "PROCUREMENT_DATA",
-    getMimeType: () => "application/vnd.google-apps.spreadsheet",
-    getParents: () => {
-      throw new Error("unapproved file location must not be read");
-    },
-    rootAllowed: false,
-    isTrashed: () => false,
-  };
-  const tools = loadTools([headers], [outsideFile]);
-
-  assert.throws(
-    () => tools.monitorGetSheetScopes({ spreadsheetId: "outside-sheet-id" }),
-    /outside the monitoring scope/,
-  );
-  assert.throws(
-    () =>
-      tools.sheetReadRange({
-        spreadsheetId: "outside-sheet-id",
-        sheetName: "Data",
-        rangeA1: "A1",
-      }),
-    /izin verilen ana dizin tablolarından biri değil/,
-  );
-});
-
-test("root Sheet discovery checks candidate names before reading other metadata", () => {
-  const caseVariant = {
-    getName: () => "Procurement_Data",
-    getId: () => {
-      throw new Error("non-exact candidate id must not be read");
-    },
-    getLastUpdated: () => {
-      throw new Error("non-exact candidate timestamp must not be read");
-    },
-    getUrl: () => {
-      throw new Error("non-exact candidate url must not be read");
-    },
-    rootAllowed: true,
-    rootQueryMatch: true,
-  };
-  const tools = loadTools([headers], [caseVariant]);
 
   assert.deepEqual(Array.from(tools.monitorListSpreadsheets()), []);
-});
-
-test("authenticated GAS gateway dispatches monitor scope inventory", () => {
-  const tools = loadTools([headers]);
-  tools.PropertiesService = {
-    getScriptProperties: () => ({ getProperty: () => "expected-secret" }),
-  };
-  tools.initSystemSheets = () => ({ initialized: true });
-  tools.disableMasterSchedulerTrigger = () => ({ disabled: true });
-  tools.ContentService = {
-    MimeType: { JSON: "application/json" },
-    createTextOutput: (text) => ({
-      text,
-      setMimeType() {
-        return this;
-      },
+  assert.throws(
+    () => tools.monitorGetSheetScopes({spreadsheetId: "procurement-sheet-id"}),
+    /otomatik içerik izleme etkin değil/,
+  );
+  assert.throws(
+    () => tools.monitorSheetScope({
+      spreadsheetId: "procurement-sheet-id",
+      sheetId: "10",
     }),
-  };
-
-  const response = tools.doPost({
-    postData: {
-      contents: JSON.stringify({
-        version: 1,
-        requestId: "monitor-list",
-        secret: "expected-secret",
-        action: "monitor.spreadsheets.list",
-        params: {},
-      }),
-    },
-  });
-
-  const payload = JSON.parse(response.text);
-  assert.equal(payload.status, "ok", JSON.stringify(payload));
-  assert.equal(payload.data[0].spreadsheetId, "procurement-sheet-id");
+    /otomatik içerik izleme etkin değil/,
+  );
 });
 
-test("monitor scope returns headers only when requested and never row data", () => {
-  const tools = loadTools([headers, record("ST-1", "2026-01-01", "Item", 10)]);
-
-  const metadata = tools.monitorSheetScope({
-    spreadsheetId: "procurement-sheet-id",
-    sheetId: "10",
-  });
-  const withHeaders = tools.monitorSheetScope({
-    spreadsheetId: "procurement-sheet-id",
-    sheetId: "10",
-    includeHeaders: true,
-  });
-
-  assert.equal(metadata.rowCount, 2);
-  assert.equal("headers" in metadata, false);
-  assert.deepEqual(Array.from(withHeaders.headers), headers);
-  assert.equal("values" in withHeaders, false);
-  assert.equal("approvedRootSource" in withHeaders, false);
-});
-
-test("latest procurement cannot read a sheet outside the allowed Drive root", () => {
-  const outsideFile = {
-    getId: () => "outside-sheet-id",
-    getName: () => "PROCUREMENT_DATA",
-    getMimeType: () => "application/vnd.google-apps.spreadsheet",
-    getParents: () => iterator([{ getId: () => "another-folder" }]),
-    rootAllowed: false,
-  };
-  const tools = loadTools([headers], [outsideFile]);
+test("procurement analysis requires the exact source ID approval", () => {
+  const tools = loadTools([headers]);
 
   assert.throws(
-    () => tools.procurementGetLatest(),
-    /izinli PROCUREMENT_DATA Sheet bulunamadı/,
+    () => tools.procurementGetLatest({spreadsheetId: "procurement-sheet-id"}),
+    /tam ID allowlist onayında bulunmuyor/,
   );
 });

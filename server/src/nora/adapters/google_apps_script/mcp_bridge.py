@@ -4,6 +4,7 @@ from typing import Any, TypedDict
 import httpx
 
 from nora.modules.mail.email_templates import render_agent_email
+from nora.modules.administration.admin_registry import AdminRegistryStore
 from nora.platform.config import WORKSPACE_DIR, settings
 
 
@@ -68,7 +69,18 @@ class GasClient:
             raise RuntimeError("GAS_WEBAPP_URL is not configured")
         if action not in GAS_ACTION_NAMES:
             raise ValueError(f"Unsupported GAS action: {action}")
-        request_params = params or {}
+        request_params = dict(params or {})
+        if action in {
+            "sheet_get_metadata",
+            "sheet_read_range",
+            "sheet_export_csv",
+            "procurement_get_latest",
+            "procurement_quality_summary",
+        }:
+            spreadsheet_id = str(request_params.get("spreadsheetId", "")).strip()
+            if not AdminRegistryStore().get_sheet(spreadsheet_id):
+                raise ValueError("Spreadsheet ID kayıtlı içerik allowlist'inde değil")
+            request_params["approvedSpreadsheetIds"] = [spreadsheet_id]
         if action == "gmail_send_email":
             request_params = render_agent_email(request_params)
         request_id = uuid.uuid4().hex
@@ -149,8 +161,8 @@ if FastMCP:
         return await gas.call("ping")
 
     @mcp.tool()
-    async def drive_search_files(query: str, limit: int = 20) -> list:
-        """Search only the two approved spreadsheet names in the Drive root."""
+    async def drive_search_files(query: str = "", limit: int = 20) -> list:
+        """Search Drive file names; returns names only, without IDs or file contents."""
         return await gas.call("drive_search_files", {"query": query, "limit": limit})
 
     @mcp.tool()
@@ -165,9 +177,12 @@ if FastMCP:
         )
 
     @mcp.tool()
-    async def procurement_get_latest() -> dict:
-        """Get the latest dated procurement records from the Data_Proc source tab."""
-        return await gas.call("procurement_get_latest")
+    async def procurement_get_latest(spreadsheetId: str) -> dict:
+        """Get latest records from Data_Proc in a registered Sheet only."""
+        return await gas.call(
+            "procurement_get_latest",
+            {"spreadsheetId": spreadsheetId},
+        )
 
     @mcp.tool()
     async def sheet_analyze_large_csv(spreadsheetId: str, sheetName: str) -> dict:

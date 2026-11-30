@@ -84,15 +84,34 @@ test("registered Sheet access requires an exact single-ID approval from the loca
   assert.equal(opened.length, 2);
   assert.throws(
     () => context.sheetGetMetadata({spreadsheetId}),
-    /izin verilen ana dizin tablolarından biri değil/,
+    /tam ID allowlist onayında bulunmuyor/,
   );
   assert.throws(
     () => context.sheetGetMetadata({
       spreadsheetId,
       approvedSpreadsheetIds: [spreadsheetId, "another-approved-id"],
     }),
-    /izin verilen ana dizin tablolarından biri değil/,
+    /tam ID allowlist onayında bulunmuyor/,
   );
+});
+
+test("a root-named Sheet is not readable without the exact approved ID", () => {
+  const {context, opened, searchQueries} = createHarness();
+
+  assert.throws(
+    () => context.sheetReadRange({
+      spreadsheetId: "root-sheet-id",
+      sheetName: "Data",
+      rangeA1: "A1",
+    }),
+    /tam ID allowlist onayında bulunmuyor/,
+  );
+  assert.throws(
+    () => context.sheetExportCsv({spreadsheetId: "root-sheet-id"}),
+    /tam ID allowlist onayında bulunmuyor/,
+  );
+  assert.deepEqual(opened, []);
+  assert.deepEqual(searchQueries, []);
 });
 
 test("admin can inspect one approved shared Sheet ID and GAS detects its name without Drive search", () => {

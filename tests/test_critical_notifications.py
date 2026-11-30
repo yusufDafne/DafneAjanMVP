@@ -65,7 +65,7 @@ class CriticalNotificationTests(unittest.IsolatedAsyncioTestCase):
         ):
             result = await agent.notify_upper_mind(
                 "data_quality_review",
-                "PROCUREMENT_DATA",
+                "Satın Alma POG",
             )
 
         self.assertTrue(result["sent"])
@@ -133,12 +133,12 @@ class CriticalNotificationTests(unittest.IsolatedAsyncioTestCase):
         ):
             matched = await agent.notify_data_quality_contact(
                 "data_quality_review",
-                "PROCUREMENT_DATA",
+                "Satın Alma POG",
             )
         self.assertTrue(matched["sent"])
         notify.assert_awaited_once_with(
             "data_quality_review",
-            "PROCUREMENT_DATA",
+            "Satın Alma POG",
             "ayse.demir@dafneconstruction.com",
         )
 

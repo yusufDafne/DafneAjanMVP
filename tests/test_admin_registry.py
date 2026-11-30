@@ -35,7 +35,7 @@ class AdminRegistryStoreTests(unittest.TestCase):
         )
         self.assertEqual(self.store.open_plans(), [])
 
-    def test_registered_sheets_are_admin_only_and_removable(self):
+    def test_registered_sheets_are_shared_read_sources_and_removable(self):
         spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
         sheet = self.store.register_sheet(
             spreadsheet_id,
@@ -43,7 +43,7 @@ class AdminRegistryStoreTests(unittest.TestCase):
             "Satın alma analizleri için kaynak.",
         )
 
-        self.assertEqual(sheet["accessScope"], "admin_only")
+        self.assertEqual(sheet["accessScope"], "all_users")
         self.assertEqual(
             self.store.get_sheet(spreadsheet_id)["spreadsheetId"],
             spreadsheet_id,
@@ -88,27 +88,36 @@ class AdminRegistryStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Plan başlığı"):
             self.store.assign_plan("", "Amaç", "Kapsam", ["Ölçüt"])
 
-    def test_registered_sheet_call_is_admin_only_and_passes_single_approved_id(self):
+    def test_registered_sheet_read_is_allowed_and_passes_single_approved_id(self):
         spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
         self.store.register_sheet(spreadsheet_id, "Kaynak", "Amaç")
         engine = AgentEngine.__new__(AgentEngine)
         engine.admin_registry = self.store
 
-        self.assertIsNone(
+        approved_args = {
+            "spreadsheetId": spreadsheet_id,
+            "approvedSpreadsheetIds": [spreadsheet_id],
+        }
+        self.assertEqual(
             engine._authorized_sheet_call_args(
                 {"spreadsheetId": spreadsheet_id},
                 public_user=True,
-            )
+            ),
+            approved_args,
         )
         self.assertEqual(
             engine._authorized_sheet_call_args(
                 {"spreadsheetId": spreadsheet_id},
                 public_user=False,
             ),
-            {
-                "spreadsheetId": spreadsheet_id,
-                "approvedSpreadsheetIds": [spreadsheet_id],
-            },
+            approved_args,
+        )
+        self.assertIsNone(
+            engine._authorized_sheet_call_args(
+                {"spreadsheetId": spreadsheet_id},
+                public_user=True,
+                allow_registered_for_public=False,
+            )
         )
 
     def test_pending_email_sanitizes_admin_access_details_before_persistence(self):
@@ -126,7 +135,7 @@ class AdminRegistryStoreTests(unittest.TestCase):
         stored = next(iter(engine.pending_emails.values()))
         self.assertEqual(stored["body"], draft["body"])
 
-    def test_registered_plans_and_sheets_enter_admin_prompt_only(self):
+    def test_registered_sheets_are_in_all_prompts_but_plans_are_admin_only(self):
         spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
         self.store.assign_plan(
             "Özel plan başlığı",
@@ -162,7 +171,11 @@ class AdminRegistryStoreTests(unittest.TestCase):
         self.assertIn("Özel plan başlığı", admin_prompt)
         self.assertIn(spreadsheet_id, admin_prompt)
         self.assertNotIn("Özel plan başlığı", public_prompt)
-        self.assertNotIn(spreadsheet_id, public_prompt)
+        self.assertIn(spreadsheet_id, public_prompt)
+        self.assertIn("içeriği okunabilen tek Google Sheets", public_prompt)
+        self.assertIn("Diğer Drive dosyaları yalnızca adlarıyla", public_prompt)
+        self.assertNotIn("KASA_LBY_SHAHAT", admin_prompt + public_prompt)
+        self.assertNotIn("PROCUREMENT_DATA", admin_prompt + public_prompt)
         self.assertNotIn("192.168.1.54", admin_prompt + public_prompt)
 
 

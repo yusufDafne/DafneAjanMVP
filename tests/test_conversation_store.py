@@ -122,17 +122,43 @@ class ConversationStoreTests(unittest.TestCase):
             [],
         )
 
+    def test_access_scope_questions_do_not_reuse_stale_context_or_ip_memory(self):
+        old_answer = (
+            "KASA_LBY_SHAHAT ve PROCUREMENT_DATA kaynakları erişilebilir."
+        )
+        self.store.add_turn(
+            "browser-a",
+            "Hangi dosyalara erişimim var?",
+            old_answer,
+        )
+        self.store.add_ip_memory_turn(
+            "ip-sha256:test",
+            "Hangi dosyalara erişimim var?",
+            old_answer,
+        )
+
+        message = "Peki, hangi dosyalara erişimim var?"
+        self.assertEqual(self.store.recent_context("browser-a", message), [])
+        self.assertEqual(
+            self.store.recent_ip_memory("ip-sha256:test", message),
+            [],
+        )
+
     def test_public_answer_sanitizes_paths_names_and_internal_terms(self):
+        spreadsheet_id = "1Zazv0a2RUIyENmm8SqZ7wRokm6QhEikrDn6isEq9JJo"
         answer = (
             "C:\\Users\\Lenovo\\Documents\\SistemDafne\\dosya.xlsx "
-            "KASA_LBY_SHAHAT ve README.md adlı dosya yapısı görünmemeli."
+            "KASA_LBY_SHAHAT ve README.md adlı dosya yapısı görünmemeli. "
+            + spreadsheet_id
         )
 
         sanitized = sanitize_public_answer(answer)
 
         self.assertNotIn("C:\\Users", sanitized)
-        self.assertNotIn("KASA_LBY_SHAHAT", sanitized)
+        self.assertIn("KASA_LBY_SHAHAT", sanitized)
         self.assertNotIn("README.md", sanitized)
+        self.assertNotIn(spreadsheet_id, sanitized)
+        self.assertIn("[Spreadsheet ID gizli]", sanitized)
         self.assertIn("dizin gizli", sanitized)
 
 

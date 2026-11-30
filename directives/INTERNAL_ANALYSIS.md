@@ -52,7 +52,7 @@ Mevcut sabit/salt-okunur izleme ve gece fikir değerlendirmesi başlangıç alty
 ## Uygulama sırası
 
 1. Mevcut GAS/yerel yetenekleri ve erişim sınırlarını katalogla; henüz bağlı olmayan servisleri açıkça işaretle.
-2. Yerel iş kuyruğu, öncelik ve kapasite yöneticisini kur; önce sadece mevcut `PROCUREMENT_DATA` ve posta başlık taramasıyla test et.
+2. Yerel iş kuyruğu, öncelik ve kapasite yöneticisini kur; yalnızca kullanıcı tarafından açıkça izin verilen kaynaklarda test et.
 3. Harici analiz servisinin API/şema ve yetki sözleşmesini al; salt-okunur, sınırlandırılmış adapter ile ayrı ayrı entegre et.
 4. Gerçek iş örneklerinde sonuç doğruluğu, kullanıcıya dönüş süresi, token/GAS maliyeti ve yanlış alarm oranını ölç.
 5. Doğrulanmış ilgili kişi listesi ve bildirim politikası geldikten sonra alıcı yönlendirmesini etkinleştir; aylık/üç aylık incelemeyi onaylı rapor olarak ekle.

@@ -1,9 +1,11 @@
 import asyncio
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from nora.adapters.google_apps_script.mcp_bridge import GasClient
+from nora.modules.administration.admin_registry import AdminRegistryStore
 
 
 class FakeResponse:
@@ -35,6 +37,7 @@ class FakeAsyncClient:
 
 class GasContractTests(unittest.TestCase):
     def test_request_uses_versioned_namespaced_envelope(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
         client = FakeAsyncClient(
             FakeResponse({
                 "version": 1,
@@ -43,27 +46,37 @@ class GasContractTests(unittest.TestCase):
                 "data": {"result": True},
             })
         )
-        with (
-            patch(
-                "nora.adapters.google_apps_script.mcp_bridge.GAS_WEBAPP_URL",
-                "https://gas.example/exec",
-            ),
-            patch(
-                "nora.adapters.google_apps_script.mcp_bridge.GAS_SECRET_KEY",
-                "secret",
-            ),
-            patch(
-                "nora.adapters.google_apps_script.mcp_bridge.uuid.uuid4",
-                return_value=SimpleNamespace(hex="request-1"),
-            ),
-            patch(
-                "nora.adapters.google_apps_script.mcp_bridge.httpx.AsyncClient",
-                return_value=client,
-            ),
-        ):
-            result = asyncio.run(
-                GasClient().call("procurement_get_latest", {"limit": 1})
-            )
+        with tempfile.TemporaryDirectory() as temporary:
+            registry = AdminRegistryStore(f"{temporary}\\admin.sqlite3")
+            registry.register_sheet(spreadsheet_id, "Satın Alma POG", "Test")
+            with (
+                patch(
+                    "nora.adapters.google_apps_script.mcp_bridge.GAS_WEBAPP_URL",
+                    "https://gas.example/exec",
+                ),
+                patch(
+                    "nora.adapters.google_apps_script.mcp_bridge.GAS_SECRET_KEY",
+                    "secret",
+                ),
+                patch(
+                    "nora.adapters.google_apps_script.mcp_bridge.uuid.uuid4",
+                    return_value=SimpleNamespace(hex="request-1"),
+                ),
+                patch(
+                    "nora.adapters.google_apps_script.mcp_bridge.httpx.AsyncClient",
+                    return_value=client,
+                ),
+                patch(
+                    "nora.adapters.google_apps_script.mcp_bridge.AdminRegistryStore",
+                    return_value=registry,
+                ),
+            ):
+                result = asyncio.run(
+                    GasClient().call(
+                        "procurement_get_latest",
+                        {"spreadsheetId": spreadsheet_id},
+                    )
+                )
 
         self.assertEqual(result, {"result": True})
         self.assertEqual(
@@ -72,10 +85,35 @@ class GasContractTests(unittest.TestCase):
                 "version": 1,
                 "action": "sheets.procurement.latest",
                 "requestId": "request-1",
-                "params": {"limit": 1},
+                "params": {
+                    "spreadsheetId": spreadsheet_id,
+                    "approvedSpreadsheetIds": [spreadsheet_id],
+                },
                 "secret": "secret",
             },
         )
+
+    def test_sheet_content_actions_reject_unregistered_ids(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            registry = AdminRegistryStore(f"{temporary}\\admin.sqlite3")
+            with patch(
+                "nora.adapters.google_apps_script.mcp_bridge.AdminRegistryStore",
+                return_value=registry,
+            ), patch(
+                "nora.adapters.google_apps_script.mcp_bridge.GAS_WEBAPP_URL",
+                "https://gas.example/exec",
+            ):
+                with self.assertRaisesRegex(ValueError, "allowlist"):
+                    asyncio.run(
+                        GasClient().call(
+                            "sheet_read_range",
+                            {
+                                "spreadsheetId": "unregistered-id",
+                                "sheetName": "Data",
+                                "rangeA1": "A1",
+                            },
+                        )
+                    )
 
     def test_rejects_mismatched_response_and_structured_gas_error(self):
         client = FakeAsyncClient(

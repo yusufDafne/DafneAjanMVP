@@ -87,7 +87,7 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             gas = type("Gas", (), {})()
             gas.call = AsyncMock(return_value=[{
                 "spreadsheetId": "root-book",
-                "name": "KASA_LBY_SHAHAT",
+                "name": "Malzeme Talep POG",
                 "approvedRootSource": True,
             }])
             monitor = ProactiveDataQualityMonitor(gas, AsyncMock(), store)
@@ -189,14 +189,14 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
                     [
                         {
                             "spreadsheetId": "book-1",
-                            "name": "KASA_LBY_SHAHAT",
+                            "name": "Malzeme Talep POG",
                             "modifiedAt": "2026-11-27T10:00:00Z",
                             "approvedRootSource": True,
                         }
                     ],
                     {
                         "spreadsheetId": "book-1",
-                        "spreadsheetName": "KASA_LBY_SHAHAT",
+                        "spreadsheetName": "Malzeme Talep POG",
                         "approvedRootSource": True,
                         "sheets": [
                             {
@@ -253,7 +253,7 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             store.sync_workbooks(
                 [{
                     "spreadsheetId": "book",
-                    "name": "KASA_LBY_SHAHAT",
+                    "name": "Malzeme Talep POG",
                     "approvedRootSource": True,
                 }],
                 now,
@@ -261,7 +261,7 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             store.mark_inventory(now)
             store.record_workbook_inventory(
                 "book",
-                "KASA_LBY_SHAHAT",
+                "Malzeme Talep POG",
                 True,
                 [{"sheetId": "4", "name": "Items", "rowCount": 4, "columnCount": 2}],
                 now,
@@ -313,7 +313,7 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             store.sync_workbooks(
                 [{
                     "spreadsheetId": "book",
-                    "name": "KASA_LBY_SHAHAT",
+                    "name": "Malzeme Talep POG",
                     "approvedRootSource": True,
                 }],
                 now,
@@ -321,7 +321,7 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             store.mark_inventory(now)
             store.record_workbook_inventory(
                 "book",
-                "KASA_LBY_SHAHAT",
+                "Malzeme Talep POG",
                 True,
                 [
                     {"sheetId": "1", "name": "First", "rowCount": 1, "columnCount": 1},
@@ -349,7 +349,7 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             store.sync_workbooks(
                 [{
                     "spreadsheetId": "book",
-                    "name": "KASA_LBY_SHAHAT",
+                    "name": "Malzeme Talep POG",
                     "approvedRootSource": True,
                 }],
                 now,
@@ -357,7 +357,7 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             store.mark_inventory(now)
             store.record_workbook_inventory(
                 "book",
-                "KASA_LBY_SHAHAT",
+                "Malzeme Talep POG",
                 True,
                 [{"sheetId": "4", "name": "Items", "rowCount": 10, "columnCount": 2}],
                 now,
@@ -403,18 +403,18 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
                     [
                         {
                             "spreadsheetId": "book-a",
-                            "name": "KASA_LBY_SHAHAT",
+                            "name": "Malzeme Talep POG",
                             "approvedRootSource": True,
                         },
                         {
                             "spreadsheetId": "book-b",
-                            "name": "PROCUREMENT_DATA",
+                            "name": "Satın Alma POG",
                             "approvedRootSource": True,
                         },
                     ],
                     {
                         "spreadsheetId": "book-a",
-                        "spreadsheetName": "KASA_LBY_SHAHAT",
+                        "spreadsheetName": "Malzeme Talep POG",
                         "approvedRootSource": True,
                         "sheets": [
                             {
@@ -427,7 +427,7 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
                     },
                     {
                         "spreadsheetId": "book-b",
-                        "spreadsheetName": "PROCUREMENT_DATA",
+                        "spreadsheetName": "Satın Alma POG",
                         "approvedRootSource": True,
                         "sheets": [],
                     },
@@ -444,7 +444,7 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(waiting["status"], "discovery_wait")
             self.assertEqual(second_discovery["status"], "scope_discovery")
-            self.assertEqual(second_discovery["spreadsheet"], "PROCUREMENT_DATA")
+            self.assertEqual(second_discovery["spreadsheet"], "Satın Alma POG")
             self.assertEqual(gas.call.await_count, 3)
 
     async def test_stale_discovery_delay_is_clamped_after_monitor_upgrade(self):
@@ -456,12 +456,12 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
                 [
                     {
                         "spreadsheetId": "book-a",
-                        "name": "KASA_LBY_SHAHAT",
+                        "name": "Malzeme Talep POG",
                         "approvedRootSource": True,
                     },
                     {
                         "spreadsheetId": "book-b",
-                        "name": "PROCUREMENT_DATA",
+                        "name": "Satın Alma POG",
                         "approvedRootSource": True,
                     },
                 ],
@@ -470,7 +470,7 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             store.mark_inventory(now)
             store.record_workbook_inventory(
                 "book-a",
-                "KASA_LBY_SHAHAT",
+                "Malzeme Talep POG",
                 True,
                 [],
                 now,
@@ -512,7 +512,7 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             store.sync_workbooks(
                 [{
                     "spreadsheetId": "book",
-                    "name": "KASA_LBY_SHAHAT",
+                    "name": "Malzeme Talep POG",
                     "approvedRootSource": True,
                 }],
                 now,
@@ -520,7 +520,7 @@ class SystemMonitorTests(unittest.IsolatedAsyncioTestCase):
             store.mark_inventory(now)
             store.record_workbook_inventory(
                 "book",
-                "KASA_LBY_SHAHAT",
+                "Malzeme Talep POG",
                 True,
                 [{"sheetId": "4", "name": "Items", "rowCount": 10, "columnCount": 2}],
                 now,

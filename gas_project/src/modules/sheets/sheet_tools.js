@@ -1,32 +1,5 @@
-function findAllowedRootSheets(name) {
-  const allowedNames = ['KASA_LBY_SHAHAT', 'PROCUREMENT_DATA'];
-  if (allowedNames.indexOf(name) === -1) {
-    throw new Error('Sheet name is outside the approved monitoring scope');
-  }
-  const rootId = DriveApp.getRootFolder().getId();
-  const query = "title = '" + name.replace(/'/g, "\\'") +
-    "' and '" + rootId + "' in parents and " +
-    "mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false";
-  return DriveApp.searchFiles(query);
-}
-
-function getUniqueAllowedRootSheet(name) {
-  const files = findAllowedRootSheets(name);
-  let selected = null;
-  while (files.hasNext()) {
-    const file = files.next();
-    if (file.getName() !== name) continue;
-    if (selected) {
-      throw new Error('Drive ana dizininde birden fazla ' + name + ' Sheet bulundu');
-    }
-    selected = file;
-  }
-  return selected;
-}
-
-function assertAllowedRootSheet(spreadsheetId, approvedSpreadsheetIds) {
+function assertApprovedSpreadsheet(spreadsheetId, approvedSpreadsheetIds) {
   const requestedId = String(spreadsheetId || '').trim();
-  // The local service sends one ID only after checking its admin registry.
   if (
     requestedId &&
     Array.isArray(approvedSpreadsheetIds) &&
@@ -36,18 +9,11 @@ function assertAllowedRootSheet(spreadsheetId, approvedSpreadsheetIds) {
     return SpreadsheetApp.openById(requestedId);
   }
 
-  const allowedNames = ['KASA_LBY_SHAHAT', 'PROCUREMENT_DATA'];
-  for (let i = 0; i < allowedNames.length; i++) {
-    const file = getUniqueAllowedRootSheet(allowedNames[i]);
-    if (file && file.getId() === requestedId) {
-      return SpreadsheetApp.openById(file.getId());
-    }
-  }
-  throw new Error('Bu Sheet izin verilen ana dizin tablolarından biri değil');
+  throw new Error('Bu Sheet tam ID allowlist onayında bulunmuyor');
 }
 
 function sheetGetMetadata(params) {
-  const sheet = assertAllowedRootSheet(
+  const sheet = assertApprovedSpreadsheet(
     params.spreadsheetId,
     params.approvedSpreadsheetIds
   );
@@ -55,7 +21,7 @@ function sheetGetMetadata(params) {
 }
 
 function sheetInspectById(params) {
-  const spreadsheet = assertAllowedRootSheet(
+  const spreadsheet = assertApprovedSpreadsheet(
     params.spreadsheetId,
     params.approvedSpreadsheetIds
   );
@@ -77,86 +43,19 @@ function getSheetTabMetadata_(sheet) {
 }
 
 function monitorListSpreadsheets() {
-  const spreadsheets = [];
-  ['KASA_LBY_SHAHAT', 'PROCUREMENT_DATA'].forEach(function(name) {
-    const file = getUniqueAllowedRootSheet(name);
-    if (file) {
-      spreadsheets.push({
-        spreadsheetId: file.getId(),
-        name: file.getName(),
-        modifiedAt: file.getLastUpdated().toISOString(),
-        approvedRootSource: true
-      });
-    }
-  });
-  return spreadsheets;
+  return [];
 }
 
 function monitorGetSheetScopes(params) {
-  const file = getMonitorSpreadsheetFile_(params.spreadsheetId);
-  const spreadsheet = SpreadsheetApp.openById(file.getId());
-  return {
-    spreadsheetId: file.getId(),
-    spreadsheetName: file.getName(),
-    modifiedAt: file.getLastUpdated().toISOString(),
-    approvedRootSource: true,
-    sheets: spreadsheet.getSheets().map(function(sheet) {
-      return {
-        sheetId: String(sheet.getSheetId()),
-        name: sheet.getName(),
-        rowCount: sheet.getLastRow(),
-        columnCount: sheet.getLastColumn()
-      };
-    })
-  };
+  throw new Error('Drive için otomatik içerik izleme etkin değil');
 }
 
 function monitorSheetScope(params) {
-  const file = getMonitorSpreadsheetFile_(params.spreadsheetId);
-  const spreadsheet = SpreadsheetApp.openById(file.getId());
-  const requestedSheetId = Number(params.sheetId);
-  if (!Number.isInteger(requestedSheetId)) {
-    throw new Error('Invalid sheetId');
-  }
-  const sheet = spreadsheet.getSheets().filter(function(item) {
-    return item.getSheetId() === requestedSheetId;
-  })[0];
-  if (!sheet) {
-    throw new Error('Sheet scope not found');
-  }
-
-  const columnCount = sheet.getLastColumn();
-  const result = {
-    spreadsheetId: file.getId(),
-    spreadsheetName: file.getName(),
-    sheetId: String(sheet.getSheetId()),
-    sheetName: sheet.getName(),
-    rowCount: sheet.getLastRow(),
-    columnCount: columnCount,
-    modifiedAt: file.getLastUpdated().toISOString()
-  };
-  if (params.includeHeaders === true) {
-    result.headers = columnCount > 0
-      ? sheet.getRange(1, 1, 1, columnCount).getDisplayValues()[0]
-      : [];
-  }
-  return result;
-}
-
-function getMonitorSpreadsheetFile_(spreadsheetId) {
-  if (!spreadsheetId) {
-    throw new Error('spreadsheetId is required');
-  }
-  const allowedNames = ['KASA_LBY_SHAHAT', 'PROCUREMENT_DATA'];
-  for (let i = 0; i < allowedNames.length; i++) {
-    const file = getUniqueAllowedRootSheet(allowedNames[i]);
-    if (file && file.getId() === String(spreadsheetId)) return file;
-  }
-  throw new Error('Spreadsheet is outside the monitoring scope');
+  throw new Error('Drive için otomatik içerik izleme etkin değil');
 }
 
 function sheetReadRange(params) {
-  const sheet = assertAllowedRootSheet(
+  const sheet = assertApprovedSpreadsheet(
     params.spreadsheetId,
     params.approvedSpreadsheetIds
   );
@@ -164,11 +63,14 @@ function sheetReadRange(params) {
   return range.getValues();
 }
 
-function procurementGetLatest() {
-  const spreadsheet = getAllowedRootSpreadsheetByName('PROCUREMENT_DATA');
+function procurementGetLatest(params) {
+  const spreadsheet = assertApprovedSpreadsheet(
+    params.spreadsheetId,
+    params.approvedSpreadsheetIds
+  );
   const sheet = spreadsheet.getSheetByName('Data_Proc');
   if (!sheet) {
-    throw new Error('PROCUREMENT_DATA içinde Data_Proc kaynak sekmesi bulunamadı');
+    throw new Error('İzinli satın alma Sheet içinde Data_Proc sekmesi bulunamadı');
   }
 
   const values = sheet.getDataRange().getValues();
@@ -313,8 +215,8 @@ function latestProcurementDateGroup(values, columns, dateType, dateTypes, today,
   };
 }
 
-function procurementQualitySummary() {
-  const latest = procurementGetLatest();
+function procurementQualitySummary(params) {
+  const latest = procurementGetLatest(params);
   const latestByDateType = {};
   Object.keys(latest.latestByDateType).forEach(function(key) {
     const group = latest.latestByDateType[key];
@@ -355,14 +257,6 @@ function buildProcurementRecord(row, sheetRow, columns, dateTypes, timeZone) {
       : procurementDateToIso(row[dateType.column], timeZone) || null;
   });
   return result;
-}
-
-function getAllowedRootSpreadsheetByName(name) {
-  const selected = getUniqueAllowedRootSheet(name);
-  if (!selected) {
-    throw new Error('Drive ana dizininde izinli ' + name + ' Sheet bulunamadı');
-  }
-  return SpreadsheetApp.openById(selected.getId());
 }
 
 function normalizeProcurementHeader(value) {
@@ -408,7 +302,10 @@ function procurementDateToIso(value, timeZone) {
 }
 
 function sheetExportCsv(params) {
-  const sheet = assertAllowedRootSheet(params.spreadsheetId);
+  const sheet = assertApprovedSpreadsheet(
+    params.spreadsheetId,
+    params.approvedSpreadsheetIds
+  );
   const range = sheet.getSheetByName(params.sheetName).getDataRange();
   const rows = range.getValues();
   return rows.map(function(row) {

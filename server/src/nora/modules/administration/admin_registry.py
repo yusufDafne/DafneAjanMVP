@@ -258,7 +258,7 @@ class AdminRegistryStore:
             "spreadsheetId": row["spreadsheet_id"],
             "displayName": row["display_name"],
             "description": row["description"],
-            "accessScope": "admin_only",
+            "accessScope": "all_users",
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
         }

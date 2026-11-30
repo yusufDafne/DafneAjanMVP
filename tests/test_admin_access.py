@@ -323,7 +323,7 @@ class AdminAccessTests(unittest.TestCase):
                 self.assertEqual(sheet.status_code, 200)
                 self.assertEqual(
                     sheet.json()["sheet"]["accessScope"],
-                    "admin_only",
+                    "all_users",
                 )
                 self.assertEqual(
                     sheet.json()["sheet"]["displayName"],
