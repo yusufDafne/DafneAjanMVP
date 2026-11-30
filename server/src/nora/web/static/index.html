@@ -466,7 +466,7 @@
         <p id="mailScanSchedule">Kontrol zamanları yükleniyor...</p>
         <p id="mailScanStatus" role="status">Posta worker durumu yükleniyor...</p>
         <button id="scanMailNow" type="button">Şimdi kontrol et</button>
-        <p class="usage-note">Bu işlem yalnızca ileti üst bilgilerini tarar; e-posta gövdelerini okumaz veya yanıt göndermez.</p>
+        <p class="usage-note">Tarama sonrası bekleyen iletiler hemen işlenir. Kurum içi yanıtlar otomatik gönderilebilir; kurum dışı yanıtlar admin onayı için taslak kalır.</p>
       </div>
       <div class="card">
         <h3>Planlanmış E-posta Taslakları</h3>
@@ -676,10 +676,12 @@
         state.textContent = 'Yönetici kontrol isteği mevcut posta işi bitince sıraya alınacak.';
       } else if (mail?.activePhase === 'manual_scan') {
         state.textContent = 'Yönetici isteğiyle posta üst bilgileri kontrol ediliyor.';
+      } else if (mail?.activePhase === 'manual_processing') {
+        state.textContent = 'Yönetici isteğiyle bekleyen e-postalar işleniyor.';
       } else if (mail?.activePhase === 'scan') {
         state.textContent = 'Zamanlanmış posta kontrolü sürüyor.';
       } else if (mail?.activePhase === 'draft') {
-        state.textContent = 'E-posta yanıt planlaması sürüyor.';
+        state.textContent = 'Bekleyen e-posta yanıtları işleniyor.';
       } else if (mail?.lastScanStatus === 'FAILED') {
         state.textContent = 'Son posta kontrolü başarısız oldu.';
       } else if (mail?.lastScanStatus === 'COMPLETED') {
@@ -1531,7 +1533,7 @@
         const button = event.currentTarget;
         const state = document.querySelector('#mailScanStatus');
         button.disabled = true;
-        state.textContent = 'Kontrol isteği gönderiliyor; mevcut posta işi varsa bitmesi bekleniyor...';
+        state.textContent = 'Postalar kontrol ediliyor ve bekleyen iletiler işleniyor...';
         try {
           const response = await fetch('/api/v1/gmail/scan', {method: 'POST'});
           const result = await response.json();
@@ -1546,9 +1548,13 @@
             const queued = result.requestStatus === 'queued'
               ? 'Mevcut iş bitince çalıştı. '
               : '';
+            const processing = result.processing || {};
             state.textContent =
               `${queued}Kontrol tamamlandı: ${result.internal || 0} kurum içi, ` +
-              `${result.external || 0} kurum dışı yeni ileti.`;
+              `${result.external || 0} kurum dışı yeni ileti bulundu; ` +
+              `${processing.handledCount || 0} ileti işlendi, ` +
+              `${processing.sentInternalCount || 0} kurum içi yanıt gönderildi, ` +
+              `${processing.draftCount || 0} kurum dışı taslak oluşturuldu.`;
           }
           await refreshStatus();
         } catch (error) {

@@ -10,7 +10,7 @@ Bu rehber yalnızca `kurumsal-ajan-mvp/` içindeki işler içindir. Kod ile belg
 - Yönetici cihazı `192.168.1.54`'tür. Yetki sunucuda kaynak IP ile doğrulanır; `X-Forwarded-For` kimlik kanıtı değildir.
 - Sohbet, `spreadsheet_sources` kayıt defterindeki dinamik tam ID kaynaklarını okuyabilir. İzin kaldırılırsa kayıt ve SQLite erişim geçmişi güncellenir; önceki kaynağa istek gönderilmez. Diğer Drive dosyalarında yalnızca ad araması yapılabilir.
 - Ajanın tekrar kullanılabilir analiz playbook'ları SQLite'ta sürümlü yetenek kayıtlarıdır. Ajan yeni yöntem önerebilir; öneri yönetici etkinleştirene kadar aktif değildir. Kaynak kodu veya keyfi kod ajan tarafından çalışma anında değiştirilmez/çalıştırılmaz.
-- E-posta taslağı otomatik gönderilmez; onay, alıcı ve kurum politikası kontrollerini koru. Mevcut kullanıcı dosyalarına yazma ve dağıtım için operatör onayı gerekir; kullanıcı açıkça isterse yalnızca yeni sınırlı analiz çıktıları oluşturulabilir.
+- Kullanıcının istediği e-postalar operatör onayı olmadan gönderilmez; kurum içi gelen e-posta yanıtları ilgili posta politikasına göre otomatik gönderilebilir, kurum dışı yanıtlar admin onayında kalır. Mevcut kullanıcı dosyalarına yazma ve dağıtım için operatör onayı gerekir; kullanıcı açıkça isterse yalnızca yeni sınırlı analiz çıktıları oluşturulabilir.
 - Gece worker'ı fikirleri değerlendirir, rapor/plan yazar ve bildirim gönderebilir; kaynak kodu harici modele vermez, kod veya komut çalıştırmaz, commit/push/deploy yapmaz.
 - `workspace/` yerel çalışma verisi içerir. Veritabanlarını, logları, kimlik bilgilerini veya kullanıcı içeriğini commit etme.
 - Eski modül-özel veritabanları 2026-11-30'da ana DB'ye uzlaştırıldı ve kaldırıldı. İzinli kaynaklarla eşleşmeyen eski izleme metadata'sı taşınmadı; erişim kaydı olmayan dosyaların izleme durumunu yeniden etkinleştirme.
@@ -37,7 +37,7 @@ Bu rehber yalnızca `kurumsal-ajan-mvp/` içindeki işler içindir. Kod ile belg
 - Kaynak birimi ve kişi defterindeki unvan/birim/çalışma alanları dosya sahibinden bağımsızdır; analiz bildirimlerinin yönlendirmesi iş birimi ve doğrulanmış temas kaydına dayanır. Geçici kişi kayıtları `isTemporary` ile işaretlenip admin panelinden kaldırılabilir.
 - Bakım kalıcı manuel kip veya zaman aralığı olabilir. Normal kullanıcı bakımdaysa `503` ve bakım mesajı alır; admin sohbeti açık kalır. Bakım, Python sürecini kapatmak değildir.
 - Yerel sunucunun `7000` portundaki mevcut örneğini kullanıcı açıkça istemeden başlatma, durdurma veya yeniden başlatma. Testleri ayrı süreçle ve geçici kaynaklarla yürüt.
-- Repo post-commit hook'u upstream varsa push dener. Kullanıcı açıkça istemedikçe commit/push/clasp/deploy çalıştırma; inceleme için değişiklikleri çalışma ağacında bırak.
+- Commit mesajlarını Türkçe, kısa ve oturumdaki geliştirmeleri özetleyecek biçimde yaz. Repo post-commit hook'u upstream varsa push dener. Kullanıcı açıkça istemedikçe commit/push/clasp/deploy çalıştırma; inceleme için değişiklikleri çalışma ağacında bırak.
 - Geçici API anahtarı, kaynak kodu üçüncü taraf AI servisine göndermek veya otonom kod çalıştırmak için izin sayılmaz.
 - Yeni kişisel bilgi, e-posta gövdesi, sır veya ham hata ayrıntısını rapor/telemetriye ekleme.
 

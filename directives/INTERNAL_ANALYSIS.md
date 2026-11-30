@@ -39,7 +39,7 @@ Tablo verisini katalogda kopyalama. Şema parmak izi ve başlık anlamı yeterli
 
 - Basit sayım/toplamlar için mümkünse tek bir sınırlı Sheets formülü veya kompakt GAS özeti kullan; büyük veri kümelerinde izinli CSV'yi Python/pandas ile işle.
 - GAS action'ları açık ad, doğrulanan parametreler, erişim allowlist'i, sonuç satır/süre sınırı ve hata sözleşmesi taşımalı. Tam tabloyu veya ham e-posta gövdesini gereksiz yere döndürme.
-- Mevcut Gmail başlık taraması `gmail_search_inbox` action'ını kullanır; admin'in elle kontrol isteği aynı action'a gider. Bu işlem için yeni GAS endpoint'i gerekmez.
+- Mevcut Gmail başlık taraması `gmail_search_inbox` action'ını kullanır; admin'in elle kontrol isteği aynı action'a gider ve bekleyen iletilerin işlenmesini hemen başlatır. Her başarılı otomatik tarama da bu işlemeyi başlatır; günlük 08:30 turu güvenlik ağı olarak kalır. Bu işlem için yeni GAS endpoint'i gerekmez.
 - Yeni bir GAS veya harici servis action'ı ancak veri sağlayıcısının şeması ve erişim sözleşmesi bilindikten sonra tasarlanır. Entegrasyon yokken uydurma kolon, endpoint veya alıcı oluşturulmaz. Her yeni canlı yazma için ayrıca onay gerekir.
 - Etkileşimli sohbet en yüksek önceliklidir. Arka plan analizi düşük paralellikle, model kotası ve azami iş süresi sınırlarıyla çalışır; yoğunlukta kuyruğa alınır ve uygun olduğu ilk yuvada sürdürülür. Kısa, üst-bilgi düzeyindeki posta taraması ağır analiz kuyruğundan ayrıdır.
 

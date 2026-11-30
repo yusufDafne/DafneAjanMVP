@@ -160,7 +160,7 @@ class ScheduledMailStoreTests(unittest.TestCase):
 
 
 class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
-    async def test_scan_phase_can_run_at_any_hour_and_draft_remains_explicit(self):
+    async def test_scan_phase_can_run_at_any_hour_and_processes_pending_mail(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             store = ScheduledMailStore(
@@ -270,14 +270,22 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
                 root / "mail.sqlite3",
                 root / "contacts.sqlite3",
             )
-            gas = type("Gas", (), {})()
-            gas.call = AsyncMock(return_value=[{
+            message = {
                 "messageId": "msg-1",
                 "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
                 "subject": "Durum",
                 "date": "2026-06-01T07:00:00Z",
-            }])
-            worker = MorningMailWorker(gas, store, AsyncMock())
+            }
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(side_effect=[
+                [message],
+                [{
+                    **message,
+                    "body": "Selam, nasılsın?",
+                }],
+            ])
+            reply_generator = AsyncMock(return_value={"decision": "ignore"})
+            worker = MorningMailWorker(gas, store, reply_generator)
 
             result = await worker.request_manual_scan()
             status = worker.status()
@@ -285,9 +293,102 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["status"], "scanned")
             self.assertEqual(result["requestStatus"], "started")
             self.assertEqual(result["internal"], 1)
+            self.assertEqual(result["processing"]["handledCount"], 1)
             self.assertEqual(status["lastScanStatus"], "COMPLETED")
             self.assertIsNotNone(status["lastScanAt"])
-            self.assertEqual(gas.call.await_count, 1)
+            self.assertEqual(gas.call.await_count, 2)
+            reply_generator.assert_awaited_once()
+            self.assertEqual(store.pending_inbound(), [])
+
+    async def test_manual_scan_processes_queued_mail_even_if_daily_run_completed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(
+                root / "mail.sqlite3",
+                root / "contacts.sqlite3",
+            )
+            message = {
+                "messageId": "msg-pending",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Selam",
+                "date": "2026-11-30T12:55:00Z",
+            }
+            store.record_inbox_messages([message])
+            run_date = datetime.now().astimezone().date().isoformat()
+            self.assertTrue(store.claim_draft_phase(run_date))
+            store.finish_draft_phase(run_date, "COMPLETED")
+
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(side_effect=[
+                [],
+                [{
+                    **message,
+                    "body": "Selam, nasılsın?",
+                }],
+            ])
+            reply_generator = AsyncMock(return_value={"decision": "ignore"})
+            worker = MorningMailWorker(gas, store, reply_generator)
+
+            result = await worker.request_manual_scan()
+
+            self.assertEqual(result["internal"], 0)
+            self.assertEqual(result["processing"]["handledCount"], 1)
+            reply_generator.assert_awaited_once()
+            self.assertEqual(store.pending_inbound(), [])
+
+    async def test_periodic_inbox_poll_processes_new_mail_immediately(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(
+                root / "mail.sqlite3",
+                root / "contacts.sqlite3",
+            )
+            header = {
+                "messageId": "msg-auto",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Selam",
+                "date": "2026-11-30T12:55:00Z",
+            }
+            scan_count = 0
+            processed = asyncio.Event()
+
+            async def gas_call(action, _params):
+                nonlocal scan_count
+                if action == "gmail_search_inbox":
+                    scan_count += 1
+                    return [header] if scan_count == 1 else []
+                if action == "gmail_get_messages":
+                    return [{
+                        **header,
+                        "body": "Selam, nasılsın?",
+                    }]
+                raise AssertionError(f"Unexpected GAS action: {action}")
+
+            async def process_message(_message):
+                processed.set()
+                return {"decision": "ignore"}
+
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(side_effect=gas_call)
+            worker = MorningMailWorker(
+                gas,
+                store,
+                AsyncMock(side_effect=process_message),
+            )
+
+            with patch(
+                "nora.modules.mail.scheduled_mail.random.randint",
+                return_value=23 * 60,
+            ):
+                task = asyncio.create_task(worker.run())
+                try:
+                    await asyncio.wait_for(processed.wait(), timeout=1)
+                finally:
+                    await worker.stop()
+                    await task
+
+            self.assertEqual(scan_count, 1)
+            self.assertEqual(store.pending_inbound(), [])
 
     async def test_admin_scan_waits_for_active_mail_work(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -19,7 +19,8 @@ ROOT = PROJECT_ROOT
 DEFAULT_MAIL_DB = DATABASE_PATH
 INTERNAL_DOMAIN = "@dafneconstruction.com"
 INBOX_BATCH_SIZE = 10
-MAX_DRAFTS_PER_MORNING = 3
+MAX_PENDING_EMAILS_PER_AFFILIATION = 3
+GMAIL_MESSAGE_BATCH_SIZE = 3
 INBOX_POLL_MIN_DELAY_SECONDS = 30
 INBOX_POLL_MAX_DELAY_SECONDS = 23 * 60
 LOGGER = logging.getLogger(__name__)
@@ -209,8 +210,11 @@ class ScheduledMailStore:
                         inserted["internal" if is_internal else "external"] += 1
         return inserted
 
-    def pending_inbound(self, limit: int = MAX_DRAFTS_PER_MORNING) -> list[dict]:
-        bounded_limit = max(1, min(int(limit), MAX_DRAFTS_PER_MORNING))
+    def pending_inbound(
+        self,
+        limit: int = MAX_PENDING_EMAILS_PER_AFFILIATION,
+    ) -> list[dict]:
+        bounded_limit = max(1, min(int(limit), MAX_PENDING_EMAILS_PER_AFFILIATION))
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
@@ -275,8 +279,11 @@ class ScheduledMailStore:
                 )
         return self.get_draft(approval_id)
 
-    def pending_external_inbound(self, limit: int = MAX_DRAFTS_PER_MORNING) -> list[dict]:
-        bounded_limit = max(1, min(int(limit), MAX_DRAFTS_PER_MORNING))
+    def pending_external_inbound(
+        self,
+        limit: int = MAX_PENDING_EMAILS_PER_AFFILIATION,
+    ) -> list[dict]:
+        bounded_limit = max(1, min(int(limit), MAX_PENDING_EMAILS_PER_AFFILIATION))
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
@@ -617,10 +624,18 @@ class MorningMailWorker:
         )
         self._manual_scan_pending = True
         try:
-            result = await self.scan_inbox(manual=True)
+            result = await self.scan_and_process(manual=True)
             return {**result, "requestStatus": request_status}
         finally:
             self._manual_scan_pending = False
+
+    async def scan_and_process(self, manual: bool = False) -> dict:
+        scan_result = await self.scan_inbox(manual=manual)
+        processing_result = await self.draft_replies(
+            scheduled=False,
+            manual=manual,
+        )
+        return {**scan_result, "processing": processing_result}
 
     def status(self, now: datetime | None = None) -> dict:
         current = now or datetime.now().astimezone()
@@ -646,46 +661,62 @@ class MorningMailWorker:
             "lastScanStatus": scan_state.get("last_status"),
             "activePhase": self._active_phase,
             "manualScanState": (
-                "queued" if self._manual_scan_pending and self._active_phase != "manual_scan"
-                else "running" if self._active_phase == "manual_scan"
+                "queued"
+                if self._manual_scan_pending
+                and self._active_phase not in {"manual_scan", "manual_processing"}
+                else "running"
+                if self._active_phase in {"manual_scan", "manual_processing"}
                 else None
             ),
         }
 
-    async def draft_replies(self, date_key: str | None = None) -> dict:
+    async def draft_replies(
+        self,
+        date_key: str | None = None,
+        *,
+        scheduled: bool = True,
+        manual: bool = False,
+    ) -> dict:
         async with self._mail_work_lock:
-            self._active_phase = "draft"
+            self._active_phase = "manual_processing" if manual else "draft"
             try:
-                return await self._draft_replies(date_key)
+                return await self._draft_replies(date_key, scheduled=scheduled)
             finally:
                 self._active_phase = None
 
-    async def _draft_replies(self, date_key: str | None = None) -> dict:
+    async def _draft_replies(
+        self,
+        date_key: str | None = None,
+        *,
+        scheduled: bool = True,
+    ) -> dict:
         run_date = date_key or datetime.now().astimezone().date().isoformat()
-        if not self.store.claim_draft_phase(run_date):
+        if scheduled and not self.store.claim_draft_phase(run_date):
             return {"status": "already_planned", "runDate": run_date}
         try:
             internal_messages = self.store.pending_inbound()
             external_messages = self.store.pending_external_inbound()
             messages = internal_messages + external_messages
-            message_contents = []
-            if messages:
+            message_contents = {}
+            for offset in range(0, len(messages), GMAIL_MESSAGE_BATCH_SIZE):
                 fetched = await self.gas.call(
                     "gmail_get_messages",
                     {
                         "messageIds": [
                             message["message_id"]
-                            for message in messages
+                            for message in messages[
+                                offset:offset + GMAIL_MESSAGE_BATCH_SIZE
+                            ]
                         ],
                     },
                 )
                 if not isinstance(fetched, list):
                     raise ValueError("GAS returned invalid inbound email content")
-                message_contents = {
+                message_contents.update({
                     item.get("messageId"): item
                     for item in fetched
                     if isinstance(item, dict)
-                }
+                })
             drafted = 0
             sent_internal = 0
             handled = 0
@@ -847,7 +878,8 @@ class MorningMailWorker:
                 else:
                     raise ValueError("Email reply model returned an invalid decision")
                 handled += 1
-            self.store.finish_draft_phase(run_date, "COMPLETED")
+            if scheduled:
+                self.store.finish_draft_phase(run_date, "COMPLETED")
             return {
                 "status": "completed",
                 "runDate": run_date,
@@ -856,7 +888,8 @@ class MorningMailWorker:
                 "handledCount": handled,
             }
         except Exception:
-            self.store.finish_draft_phase(run_date, "FAILED")
+            if scheduled:
+                self.store.finish_draft_phase(run_date, "FAILED")
             raise
 
     async def run_once(
@@ -866,7 +899,7 @@ class MorningMailWorker:
     ) -> dict:
         current = now or datetime.now().astimezone()
         if phase is None or phase == "scan":
-            return await self.scan_inbox()
+            return await self.scan_and_process()
         if phase == "draft":
             return await self.draft_replies(current.date().isoformat())
         return {"status": "outside_schedule"}
@@ -883,9 +916,11 @@ class MorningMailWorker:
                 next_scan_at = scan_state.get("next_scan_at")
                 if next_scan_at is None or next_scan_at <= time.time():
                     try:
-                        await self.scan_inbox()
+                        await self.scan_and_process()
                     except Exception:
-                        LOGGER.exception("Scheduled email inbox scan failed")
+                        LOGGER.exception(
+                            "Scheduled email scan or reply processing failed"
+                        )
                     self._schedule_changed.clear()
                     continue
 
