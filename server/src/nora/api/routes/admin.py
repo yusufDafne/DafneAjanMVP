@@ -235,6 +235,8 @@ async def register_admin_sheet(
             spreadsheet_id,
             inspection["spreadsheetName"],
             body.description,
+            owner_name=body.owner_name,
+            owner_email=body.owner_email,
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error

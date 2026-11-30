@@ -524,6 +524,8 @@
           <form id="adminSheetForm" class="management-form">
             <label>Spreadsheet ID<input id="adminSheetId" minlength="20" maxlength="128" required></label>
             <label>Açıklama ve kullanım amacı<textarea id="adminSheetDescription" rows="2" maxlength="2000" required></textarea></label>
+            <label>Dosya sahibi adı (opsiyonel)<input id="adminSheetOwnerName" maxlength="120"></label>
+            <label>Dosya sahibi kurumiçi e-posta (opsiyonel)<input id="adminSheetOwnerEmail" type="email" maxlength="320"></label>
             <button type="submit">ID'yi keşfet ve ekle</button>
             <div id="adminSheetState" class="management-state" role="status"></div>
           </form>
@@ -1248,7 +1250,7 @@
           const title = document.createElement('strong');
           title.textContent = sheet.displayName;
           const id = document.createElement('small');
-          id.textContent = `SSID: ${sheet.spreadsheetId.slice(0, 15)}…`;
+          id.textContent = sheet.description || 'Dosya açıklaması yok';
           const added = document.createElement('small');
           added.textContent =
             `Dizine eklendi: ${new Date(Number(sheet.createdAt) * 1000).toLocaleDateString('tr-TR')}`;
@@ -1358,7 +1360,9 @@
           await withSubmitSpinner(form, async () => {
             const result = await adminRequest('/api/v1/admin/sheets', 'POST', {
               spreadsheet_id: document.querySelector('#adminSheetId').value,
-              description: document.querySelector('#adminSheetDescription').value
+              description: document.querySelector('#adminSheetDescription').value,
+              owner_name: document.querySelector('#adminSheetOwnerName').value,
+              owner_email: document.querySelector('#adminSheetOwnerEmail').value
             });
             form.reset();
             state.textContent =

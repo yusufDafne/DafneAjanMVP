@@ -1,6 +1,7 @@
 import sys
 import tempfile
 import unittest
+import sqlite3
 from pathlib import Path
 from unittest.mock import patch
 
@@ -172,11 +173,58 @@ class AdminRegistryStoreTests(unittest.TestCase):
         self.assertIn(spreadsheet_id, admin_prompt)
         self.assertNotIn("Özel plan başlığı", public_prompt)
         self.assertIn(spreadsheet_id, public_prompt)
-        self.assertIn("içeriği okunabilen tek Google Sheets", public_prompt)
-        self.assertIn("Diğer Drive dosyaları yalnızca adlarıyla", public_prompt)
+        self.assertIn("ajan SQLite kayıt defterinde açıkça izinli", public_prompt)
+        self.assertIn("Dinamik kayıt", public_prompt)
         self.assertNotIn("KASA_LBY_SHAHAT", admin_prompt + public_prompt)
         self.assertNotIn("PROCUREMENT_DATA", admin_prompt + public_prompt)
         self.assertNotIn("192.168.1.54", admin_prompt + public_prompt)
+
+    def test_sheet_access_history_detects_direct_database_removal(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+        self.store.register_sheet(
+            spreadsheet_id,
+            "Operasyon kaynağı",
+            "Operasyon analizi",
+            owner_name="Ayşe Demir",
+            owner_email="ayse.demir@dafneconstruction.com",
+        )
+
+        granted = self.store.check_sheet_access(spreadsheet_id)
+        self.assertEqual(granted["status"], "granted")
+
+        direct_connection = sqlite3.connect(
+            Path(self.temp_dir.name) / "admin_registry.sqlite3"
+        )
+        try:
+            with direct_connection:
+                direct_connection.execute(
+                    "DELETE FROM spreadsheet_sources WHERE spreadsheet_id = ?",
+                    (spreadsheet_id,),
+                )
+        finally:
+            direct_connection.close()
+
+        revoked = self.store.check_sheet_access(spreadsheet_id)
+        self.assertEqual(revoked["status"], "revoked")
+        self.assertEqual(revoked["sheet"]["ownerEmail"], "ayse.demir@dafneconstruction.com")
+        self.assertEqual(self.store.revoked_sheets()[0]["spreadsheetId"], spreadsheet_id)
+
+    def test_sheet_resolution_is_generic_by_id_or_registered_name(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+        self.store.register_sheet(
+            spreadsheet_id,
+            "Genel Operasyon Kaynağı",
+            "Dinamik veri kaynağı",
+        )
+
+        self.assertEqual(
+            self.store.resolve_sheet("Genel Operasyon Kaynağı")["spreadsheetId"],
+            spreadsheet_id,
+        )
+        self.assertEqual(
+            self.store.resolve_sheet(spreadsheet_id)["displayName"],
+            "Genel Operasyon Kaynağı",
+        )
 
 
 if __name__ == "__main__":

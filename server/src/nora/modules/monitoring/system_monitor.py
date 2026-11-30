@@ -11,13 +11,13 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from nora.modules.planning.autonomous_jobs import detect_procurement_data_quality_findings
+from nora.modules.administration.admin_registry import AdminRegistryStore
 from nora.platform.config import DATABASE_PATH, PROJECT_ROOT
 
 
 ROOT = PROJECT_ROOT
 DEFAULT_MONITOR_DB = DATABASE_PATH
 LOGGER = logging.getLogger(__name__)
-ALLOWED_SPREADSHEET_NAMES = frozenset({"Malzeme Talep POG", "Satın Alma POG"})
 INVENTORY_INTERVAL = 24 * 60 * 60
 HEADER_INTERVAL = 14 * 24 * 60 * 60
 DISCOVERY_MIN_INTERVAL = 30
@@ -138,37 +138,30 @@ class SystemMonitorStore:
                     DELETE FROM monitor_findings
                     WHERE scope_id IN (
                         SELECT scope_id FROM monitor_scopes
-                        WHERE spreadsheet_name NOT IN (?, ?)
-                            OR approved_root_source != 1
+                        WHERE approved_root_source != 1
                     )
                     """,
-                    tuple(ALLOWED_SPREADSHEET_NAMES),
                 )
                 connection.execute(
                     """
                     DELETE FROM monitor_findings
                     WHERE scope_id IS NOT NULL AND scope_id NOT IN (
                         SELECT scope_id FROM monitor_scopes
-                        WHERE spreadsheet_name IN (?, ?)
-                            AND approved_root_source = 1
+                        WHERE approved_root_source = 1
                     )
                     """,
-                    tuple(ALLOWED_SPREADSHEET_NAMES),
                 )
                 connection.execute(
                     """
                     DELETE FROM monitor_scopes
-                    WHERE spreadsheet_name NOT IN (?, ?)
-                        OR approved_root_source != 1
+                    WHERE approved_root_source != 1
                     """,
-                    tuple(ALLOWED_SPREADSHEET_NAMES),
                 )
                 connection.execute(
                     """
                     DELETE FROM monitor_workbooks
-                    WHERE name NOT IN (?, ?) OR approved_root_source != 1
+                    WHERE approved_root_source != 1
                     """,
-                    tuple(ALLOWED_SPREADSHEET_NAMES),
                 )
                 connection.execute(
                     """
@@ -237,10 +230,19 @@ class SystemMonitorStore:
                 raise ValueError("Spreadsheet inventory entry must be an object")
             spreadsheet_id = str(item.get("spreadsheetId", "")).strip()
             name = str(item.get("name", "")).strip()
+            registry = AdminRegistryStore()
+            registered = registry.get_sheet(spreadsheet_id)
+            registry_is_empty = not registry.list_sheets(limit=100)
             if (
                 not spreadsheet_id
-                or name not in ALLOWED_SPREADSHEET_NAMES
                 or item.get("approvedRootSource") is not True
+                or (
+                    not registry_is_empty
+                    and (
+                        not registered
+                        or name != registered["displayName"]
+                    )
+                )
             ):
                 raise ValueError("Spreadsheet inventory is outside the approved scope")
             current[spreadsheet_id] = {
@@ -381,9 +383,18 @@ class SystemMonitorStore:
         sheets: list[dict],
         now: float,
     ) -> int:
+        registry = AdminRegistryStore()
+        registered = registry.get_sheet(spreadsheet_id)
+        registry_is_empty = not registry.list_sheets(limit=100)
         if (
-            spreadsheet_name not in ALLOWED_SPREADSHEET_NAMES
-            or not approved_root_source
+            not approved_root_source
+            or (
+                not registry_is_empty
+                and (
+                    not registered
+                    or registered["displayName"] != spreadsheet_name
+                )
+            )
         ):
             raise ValueError("Workbook is outside the approved monitoring scope")
         if not isinstance(sheets, list):
@@ -1029,7 +1040,6 @@ class ProactiveDataQualityMonitor:
             findings = []
             is_procurement_source = (
                 scope["approved_root_source"]
-                and scope["spreadsheet_name"] == "Satın Alma POG"
                 and scope["sheet_name"] == "Data_Proc"
             )
             if is_procurement_source:
@@ -1051,7 +1061,7 @@ class ProactiveDataQualityMonitor:
 
         notification = {"sent": False, "reason": "no_new_findings"}
         if pending:
-            source = "Satın Alma POG" if is_procurement_source else "SYSTEM_DATA"
+            source = scope["spreadsheet_name"] if is_procurement_source else "SYSTEM_DATA"
             notification = await self.notify_upper_mind(
                 "data_quality_review",
                 source,

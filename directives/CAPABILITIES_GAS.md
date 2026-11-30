@@ -35,13 +35,11 @@
 
 ## Drive Dosya Erişim Sınırı
 - Sohbet içerik allowlist'i yalnızca şu tam Spreadsheet ID'lerden oluşur:
-  - `1Zazv0a2RUIyENmm8SqZ7wRokm6QhEikrDn6isEq9JJo`: Malzeme Talep POG — malzeme talep bilgileri ve proje ortak giderleri (merkez ofis).
-  - `1PJ0UcbxTalVAm7J3cQIBn65QglJH3gWdw6VexiEDgoU`: Satın Alma POG — merkez ofis satın alma tablosu.
 - Bu iki kaynak dışında Sheet içeriği okunamaz. Diğer Drive dosyaları yalnızca adlarıyla aranabilir; `drive_search_files` ID, metadata, sekme veya içerik döndürmez. Kök dosya adlarına dayalı bir erişim istisnası yoktur.
 - Kayıt sırasında `sheet_inspect_by_id` yalnızca adminin girdiği ID'yi `SpreadsheetApp.openById` ile açar; GAS Web App'i dağıtan Google hesabının erişimini, otomatik bulunan dosya adını ve sekme metadata'sını doğrular. Satır/hücre içeriği bu adımda okunmaz.
 - `drive_search_files` Drive'da dosya adı araması yapar ve yalnızca ad dizisi döndürür. ID, dosya türü, klasör, değişiklik zamanı, URL, sekme ve içerik döndürmez.
 - Nora çıktı klasörü ayrıcalıklı bir yazma istisnasıdır; Drive arama/okuma allowlist'ini genişletmez. Agent kullanıcılara iç klasör adını veya dizin yapısını açıklamaz; yalnızca oluşturulan istenmiş dosyanın bağlantısını verir.
 - Otomatik Drive içerik izleme kapalıdır. `monitor_list_spreadsheets`, `monitor_get_sheet_scopes` ve `monitor_sheet_scope` Drive dosyalarında metadata, sekme veya başlık taraması yapmaz.
 - Tabloyu yorumlamadan önce kolon başlıklarını ve kolonların iş anlamını incele. Kullanıcının sorduğu olayı doğru kolona eşleştir; satır sırasını tarih sırası varsayma ve farklı tarihleri tek bir tarih gibi kullanma. Özellikle talep tarihi talebin açıldığı zamanı, fatura tarihi faturalamayı, irsaliye/teslim tarihi ise çoğunlukla malın teslimini belirtir. Teslim yorumunu durum ve teslim alınan miktar gibi alanlarla doğrula. Kullanılan tarih kolonunu ve KDV dahil/hariç tutar alanını yanıtında belirt; eksik veya çelişkili kolonları sessizce başka bir alanla ikame etme.
-- "En son alım" sorularında `procurement_get_latest` aracını yalnızca Satın Alma POG allowlist kaynağında `Data_Proc` sekmesi mevcutsa ve tam ID ile doğrulandığında kullan. Sekme yoksa izinli metadata ve aralık okuma araçlarıyla kaynağı incele; varsayılan dosya veya sekme adı uydurma.
+- "En son alım" sorularında `procurement_get_latest` aracını kaynak kayıtlarında Data_Proc sekmesi olan aktif Sheet'te ve tam ID ile doğrulandığında kullan. Sekme yoksa izinli metadata ve aralık okuma araçlarıyla kaynağı incele; varsayılan dosya veya sekme adı uydurma.
 

@@ -43,6 +43,8 @@ class AdminIdeaRequest(BaseModel):
 class AdminSheetRequest(BaseModel):
     spreadsheet_id: str = Field(min_length=20, max_length=128)
     description: str = Field(min_length=1, max_length=2000)
+    owner_name: str = Field(default="", max_length=120)
+    owner_email: str = Field(default="", max_length=320)
 
 
 class AdminContactEntry(BaseModel):

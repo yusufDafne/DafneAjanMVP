@@ -46,6 +46,35 @@ class AdminRegistryStore:
                     )
                     """
                 )
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS spreadsheet_access_history (
+                        spreadsheet_id TEXT PRIMARY KEY,
+                        display_name TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        owner_name TEXT,
+                        owner_email TEXT,
+                        active INTEGER NOT NULL DEFAULT 1,
+                        first_granted_at REAL NOT NULL,
+                        last_granted_at REAL NOT NULL,
+                        last_access_at REAL,
+                        revoked_at REAL,
+                        revoke_reason TEXT
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO spreadsheet_access_history (
+                        spreadsheet_id, display_name, description,
+                        active, first_granted_at, last_granted_at, last_access_at
+                    )
+                    SELECT
+                        spreadsheet_id, display_name, description,
+                        1, created_at, updated_at, NULL
+                    FROM spreadsheet_sources
+                    """
+                )
 
     @staticmethod
     def _bounded_text(value: str, label: str, limit: int) -> str:
@@ -157,6 +186,9 @@ class AdminRegistryStore:
         spreadsheet_id: str,
         display_name: str,
         description: str,
+        *,
+        owner_name: str | None = None,
+        owner_email: str | None = None,
     ) -> dict:
         if not isinstance(spreadsheet_id, str) or not SHEET_ID_PATTERN.fullmatch(
             spreadsheet_id.strip()
@@ -181,6 +213,45 @@ class AdminRegistryStore:
                         updated_at = excluded.updated_at
                     """,
                     (clean_id, clean_name, clean_description, now, now),
+                )
+                clean_owner_name = (
+                owner_name.strip()[:120]
+                if isinstance(owner_name, str) and owner_name.strip()
+                else None
+                )
+                clean_owner_email = (
+                owner_email.strip().lower()[:320]
+                if isinstance(owner_email, str) and owner_email.strip()
+                else None
+                )
+                connection.execute(
+                """
+                INSERT INTO spreadsheet_access_history (
+                    spreadsheet_id, display_name, description,
+                    owner_name, owner_email, active,
+                    first_granted_at, last_granted_at, last_access_at,
+                    revoked_at, revoke_reason
+                ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, NULL)
+                ON CONFLICT(spreadsheet_id) DO UPDATE SET
+                    display_name = excluded.display_name,
+                    description = excluded.description,
+                    owner_name = COALESCE(excluded.owner_name, spreadsheet_access_history.owner_name),
+                    owner_email = COALESCE(excluded.owner_email, spreadsheet_access_history.owner_email),
+                    active = 1,
+                    last_granted_at = excluded.last_granted_at,
+                    revoked_at = NULL,
+                    revoke_reason = NULL
+                """,
+                (
+                    clean_id,
+                    clean_name,
+                    clean_description,
+                    clean_owner_name,
+                    clean_owner_email,
+                    now,
+                    now,
+                    now,
+                ),
                 )
                 row = connection.execute(
                     "SELECT * FROM spreadsheet_sources WHERE spreadsheet_id = ?",
@@ -231,13 +302,128 @@ class AdminRegistryStore:
     def remove_sheet(self, spreadsheet_id: str) -> bool:
         if not isinstance(spreadsheet_id, str) or not spreadsheet_id.strip():
             raise ValueError("Spreadsheet ID gereklidir")
+        clean_id = spreadsheet_id.strip()
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             with connection:
                 cursor = connection.execute(
                     "DELETE FROM spreadsheet_sources WHERE spreadsheet_id = ?",
-                    (spreadsheet_id.strip(),),
+                    (clean_id,),
                 )
+                if cursor.rowcount > 0:
+                    connection.execute(
+                        """
+                        UPDATE spreadsheet_access_history
+                        SET active = 0,
+                            revoked_at = ?,
+                            revoke_reason = 'admin_explicit'
+                        WHERE spreadsheet_id = ?
+                        """,
+                        (time.time(), clean_id),
+                    )
         return cursor.rowcount > 0
+
+    def resolve_sheet(self, identifier: str) -> dict | None:
+        if not isinstance(identifier, str) or not identifier.strip():
+            return None
+        raw = identifier.strip()
+        exact = self.get_sheet(raw)
+        if exact:
+            return exact
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                """
+                SELECT spreadsheet_id, display_name, description, created_at, updated_at
+                FROM spreadsheet_sources
+                WHERE display_name COLLATE NOCASE = ?
+                """,
+                (raw,),
+            ).fetchall()
+        if len(rows) == 1:
+            return self._sheet_from_row(rows[0])
+        return None
+
+    def check_sheet_access(self, spreadsheet_id: str) -> dict:
+        registered = self.get_sheet(spreadsheet_id)
+        if registered:
+            now = time.time()
+            with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+                with connection:
+                    connection.execute(
+                        """
+                        UPDATE spreadsheet_access_history
+                        SET active = 1,
+                            last_access_at = ?,
+                            revoked_at = NULL,
+                            revoke_reason = NULL
+                        WHERE spreadsheet_id = ?
+                        """,
+                        (now, spreadsheet_id.strip()),
+                    )
+            return {"status": "granted", "sheet": registered}
+
+        clean_id = spreadsheet_id.strip() if isinstance(spreadsheet_id, str) else ""
+        if not clean_id:
+            return {"status": "unregistered"}
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            row = connection.execute(
+                """
+                SELECT * FROM spreadsheet_access_history
+                WHERE spreadsheet_id = ? AND active = 1
+                """,
+                (clean_id,),
+            ).fetchone()
+        if not row:
+            return {"status": "unregistered"}
+        now = time.time()
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                connection.execute(
+                    """
+                    UPDATE spreadsheet_access_history
+                    SET active = 0,
+                        revoked_at = COALESCE(revoked_at, ?),
+                        revoke_reason = 'detected_missing_or_direct_delete'
+                    WHERE spreadsheet_id = ? AND active = 1
+                    """,
+                    (now, clean_id),
+                )
+        return {
+            "status": "revoked",
+            "sheet": {
+                "spreadsheetId": row["spreadsheet_id"],
+                "displayName": row["display_name"],
+                "description": row["description"],
+                "ownerName": row["owner_name"],
+                "ownerEmail": row["owner_email"],
+            },
+        }
+
+    def revoked_sheets(self, limit: int = 10) -> list[dict]:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                """
+                SELECT * FROM spreadsheet_access_history
+                WHERE active = 0
+                ORDER BY COALESCE(revoked_at, 0) DESC
+                LIMIT ?
+                """,
+                (max(1, min(int(limit), 50)),),
+            ).fetchall()
+        return [
+            {
+                "spreadsheetId": row["spreadsheet_id"],
+                "displayName": row["display_name"],
+                "description": row["description"],
+                "ownerName": row["owner_name"],
+                "ownerEmail": row["owner_email"],
+                "revokedAt": row["revoked_at"],
+                "revokeReason": row["revoke_reason"],
+            }
+            for row in rows
+        ]
 
     @staticmethod
     def _plan_from_row(row: sqlite3.Row) -> dict:
