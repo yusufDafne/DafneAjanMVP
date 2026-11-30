@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from contact_store import register_internal_contact
-from email_policy import validate_internal_email
+from email_policy import validate_email_content, validate_internal_email
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -249,6 +249,78 @@ class ScheduledMailStore:
                 )
         return self.get_draft(approval_id)
 
+    def pending_external_inbound(self, limit: int = MAX_DRAFTS_PER_MORNING) -> list[dict]:
+        bounded_limit = max(1, min(int(limit), MAX_DRAFTS_PER_MORNING))
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                """
+                SELECT message_id, from_name, from_email, subject, received_at, body
+                FROM inbound_mail
+                WHERE status = 'EXTERNAL_REVIEW'
+                ORDER BY received_at, message_id
+                LIMIT ?
+                """,
+                (bounded_limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def create_external_draft(
+        self,
+        message_id: str,
+        to_email: str,
+        subject: str,
+        body: str,
+    ) -> dict:
+        clean_address = _bounded_string(to_email, "to_email", 320)
+        if "@dafneconstruction.com" in clean_address.lower():
+            raise ValueError("External drafts may not use an internal recipient")
+        if not clean_address or "@" not in clean_address:
+            raise ValueError("External reply recipient is invalid")
+        clean = validate_email_content(subject, body)
+        approval_id = uuid.uuid4().hex
+        now = time.time()
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            with connection:
+                row = connection.execute(
+                    """
+                    SELECT message_id, from_email
+                    FROM inbound_mail
+                    WHERE message_id = ? AND status = 'EXTERNAL_REVIEW'
+                    """,
+                    (message_id,),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("External inbound message is missing or already handled")
+                if row["from_email"].lower() != clean_address.lower():
+                    raise ValueError("Reply recipient does not match the inbound sender")
+                connection.execute(
+                    """
+                    INSERT INTO scheduled_mail_drafts (
+                        approval_id, message_id, to_email, subject, body,
+                        status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, 'AWAITING_APPROVAL', ?)
+                    """,
+                    (
+                        approval_id,
+                        message_id,
+                        clean_address,
+                        clean["subject"],
+                        clean["body"],
+                        now,
+                    ),
+                )
+                connection.execute(
+                    """
+                    UPDATE inbound_mail
+                    SET body = '', status = 'NEEDS_REVIEW', updated_at = ?
+                    WHERE message_id = ?
+                    """,
+                    (now, message_id),
+                )
+        return self.get_draft(approval_id)
+
     def set_inbound_status(self, message_id: str, status: str) -> None:
         if status not in {"IGNORED", "NEEDS_REVIEW"}:
             raise ValueError("Invalid inbound mail status")
@@ -258,7 +330,7 @@ class ScheduledMailStore:
                     """
                     UPDATE inbound_mail
                     SET body = '', status = ?, updated_at = ?
-                    WHERE message_id = ? AND status = 'RECEIVED'
+                    WHERE message_id = ? AND status IN ('RECEIVED', 'EXTERNAL_REVIEW')
                     """,
                     (status, time.time(), message_id),
                 )
@@ -413,10 +485,12 @@ class MorningMailWorker:
         gas_client,
         store: ScheduledMailStore,
         reply_generator: Callable[[dict], Awaitable[dict]],
+        idea_store=None,
     ):
         self.gas = gas_client
         self.store = store
         self.reply_generator = reply_generator
+        self.idea_store = idea_store
         self._stop_event = asyncio.Event()
         self.running = False
 
@@ -433,7 +507,9 @@ class MorningMailWorker:
         if not self.store.claim_draft_phase(run_date):
             return {"status": "already_planned", "runDate": run_date}
         try:
-            messages = self.store.pending_inbound()
+            internal_messages = self.store.pending_inbound()
+            external_messages = self.store.pending_external_inbound()
+            messages = internal_messages + external_messages
             message_contents = []
             if messages:
                 fetched = await self.gas.call(
@@ -453,6 +529,7 @@ class MorningMailWorker:
                     if isinstance(item, dict)
                 }
             drafted = 0
+            sent_internal = 0
             handled = 0
             for message in messages:
                 content = message_contents.get(message["message_id"])
@@ -461,10 +538,16 @@ class MorningMailWorker:
                 sender_name, sender_email = parseaddr(
                     str(content.get("from", ""))
                 )
-                if (
-                    sender_email.strip().lower() != message["from_email"].lower()
-                    or not sender_email.strip().lower().endswith(INTERNAL_DOMAIN)
-                ):
+                sender_email = sender_email.strip().lower()
+                is_internal = sender_email.endswith(INTERNAL_DOMAIN)
+                if sender_email != message["from_email"].lower():
+                    self.store.set_inbound_status(
+                        message["message_id"],
+                        "NEEDS_REVIEW",
+                    )
+                    handled += 1
+                    continue
+                if not is_internal and message["from_email"].endswith(INTERNAL_DOMAIN):
                     self.store.set_inbound_status(
                         message["message_id"],
                         "NEEDS_REVIEW",
@@ -473,10 +556,11 @@ class MorningMailWorker:
                     continue
                 body = content.get("body")
                 if not isinstance(body, str) or not body.strip():
-                    self.store.set_inbound_status(
-                        message["message_id"],
-                        "NEEDS_REVIEW",
-                    )
+                    if is_internal:
+                        self.store.set_inbound_status(
+                            message["message_id"],
+                            "NEEDS_REVIEW",
+                        )
                     handled += 1
                     continue
                 message_for_reply = {
@@ -484,24 +568,124 @@ class MorningMailWorker:
                     "from_name": sender_name.strip()[:120] or message["from_name"],
                     "subject": str(content.get("subject") or message["subject"])[:255],
                     "body": body[:6000],
+                    "affiliation": "internal" if is_internal else "external",
                 }
                 result = await self.reply_generator(message_for_reply)
                 decision = result.get("decision")
                 if decision == "draft":
-                    self.store.create_draft(
-                        message["message_id"],
-                        message["from_email"],
-                        result.get("subject"),
-                        result.get("body"),
-                    )
-                    drafted += 1
+                    if is_internal:
+                        draft = self.store.create_draft(
+                            message["message_id"],
+                            message["from_email"],
+                            result.get("subject"),
+                            result.get("body"),
+                        )
+                        claimed = self.store.claim_draft_send(draft["approval_id"])
+                        send_result = await self.gas.call(
+                            "gmail_send_email",
+                            {
+                                "to": claimed["to_email"],
+                                "subject": claimed["subject"],
+                                "body": claimed["body"],
+                                "replyToMessageId": claimed["message_id"],
+                                "approved": True,
+                            },
+                        )
+                        self.store.mark_draft_sent(draft["approval_id"])
+                        sent_internal += 1
+                        LOGGER.info(
+                            "Automatically sent approved internal reply: %s",
+                            send_result.get("status", "ok"),
+                        )
+                    else:
+                        draft = self.store.create_external_draft(
+                            message["message_id"],
+                            message["from_email"],
+                            result.get("subject"),
+                            result.get("body"),
+                        )
+                        drafted += 1
+                        LOGGER.info(
+                            "External reply requires admin approval: %s",
+                            draft["approval_id"],
+                        )
                 elif decision == "ignore":
-                    self.store.set_inbound_status(message["message_id"], "IGNORED")
+                    self.store.set_inbound_status(
+                        message["message_id"],
+                        "IGNORED",
+                    )
                 elif decision == "escalate":
                     self.store.set_inbound_status(
                         message["message_id"],
                         "NEEDS_REVIEW",
                     )
+                elif decision == "feature_request":
+                    title = _bounded_string(
+                        result.get("title"),
+                        "feature title",
+                        200,
+                    )
+                    description = _bounded_string(
+                        result.get("description"),
+                        "feature description",
+                        4000,
+                    )
+                    if self.idea_store is not None:
+                        self.idea_store.add_idea(
+                            title,
+                            description,
+                            "inbound-email",
+                        )
+                    if is_internal:
+                        reply_subject = _bounded_string(
+                            result.get("subject") or f"Re: {message['subject']}",
+                            "reply subject",
+                            255,
+                        )
+                        reply_body = _bounded_string(
+                            result.get("body")
+                            or "Talebiniz geliştirilebilir özellik listesine teknik olarak kaydedildi.",
+                            "reply body",
+                            50000,
+                        )
+                        draft = self.store.create_draft(
+                            message["message_id"],
+                            message["from_email"],
+                            reply_subject,
+                            reply_body,
+                        )
+                        claimed = self.store.claim_draft_send(draft["approval_id"])
+                        await self.gas.call(
+                            "gmail_send_email",
+                            {
+                                "to": claimed["to_email"],
+                                "subject": claimed["subject"],
+                                "body": claimed["body"],
+                                "replyToMessageId": claimed["message_id"],
+                                "approved": True,
+                            },
+                        )
+                        self.store.mark_draft_sent(draft["approval_id"])
+                        sent_internal += 1
+                    else:
+                        reply_subject = _bounded_string(
+                            result.get("subject") or f"Re: {message['subject']}",
+                            "reply subject",
+                            255,
+                        )
+                        reply_body = _bounded_string(
+                            result.get("body")
+                            or "Talebiniz geliştirme listesine kaydedildi.",
+                            "reply body",
+                            50000,
+                        )
+                        self.store.create_external_draft(
+                            message["message_id"],
+                            message["from_email"],
+                            reply_subject,
+                            reply_body,
+                        )
+                        drafted += 1
                 else:
                     raise ValueError("Email reply model returned an invalid decision")
                 handled += 1
@@ -510,6 +694,7 @@ class MorningMailWorker:
                 "status": "completed",
                 "runDate": run_date,
                 "draftCount": drafted,
+                "sentInternalCount": sent_internal,
                 "handledCount": handled,
             }
         except Exception:

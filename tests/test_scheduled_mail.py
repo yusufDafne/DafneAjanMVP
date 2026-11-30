@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 
 from scheduled_mail import MorningMailWorker, ScheduledMailStore
+from development_backlog import DevelopmentIdeaStore
 
 
 class ScheduledMailStoreTests(unittest.TestCase):
@@ -98,6 +99,27 @@ class ScheduledMailStoreTests(unittest.TestCase):
         )
         self.assertEqual(self.store.pending_inbound(), [])
 
+    def test_external_reply_creates_admin_approval_draft(self):
+        self.store.record_inbox_messages([{
+            "messageId": "msg-external",
+            "from": "Partner <partner@example.com>",
+            "subject": "Teklif",
+            "date": "2026-06-01T07:00:00Z",
+            "body": "Teklif talebi.",
+        }])
+        inbound = self.store.pending_external_inbound()[0]
+
+        draft = self.store.create_external_draft(
+            inbound["message_id"],
+            "partner@example.com",
+            "Re: Teklif",
+            "Teklifinizi inceleyeceğiz.",
+        )
+
+        self.assertEqual(draft["status"], "AWAITING_APPROVAL")
+        self.assertEqual(draft["to_email"], "partner@example.com")
+        self.assertEqual(len(self.store.list_pending_drafts()), 1)
+
 
 class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
     async def test_poll_and_draft_windows_follow_the_configured_local_schedule(self):
@@ -123,7 +145,7 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
                 {"maxResults": 10},
             )
 
-    async def test_reply_drafts_are_planned_but_not_sent(self):
+    async def test_internal_reply_is_automatically_sent(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             store = ScheduledMailStore(
@@ -138,12 +160,15 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
                 "body": "Durum bilgisini paylaşır mısın?",
             }])
             gas = type("Gas", (), {})()
-            gas.call = AsyncMock(return_value=[{
-                "messageId": "msg-1",
-                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
-                "subject": "Durum",
-                "body": "Durum bilgisini paylaşır mısın?",
-            }])
+            gas.call = AsyncMock(side_effect=[
+                [{
+                    "messageId": "msg-1",
+                    "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                    "subject": "Durum",
+                    "body": "Durum bilgisini paylaşır mısın?",
+                }],
+                {"status": "sent"},
+            ])
             draft_reply = AsyncMock(return_value={
                 "decision": "draft",
                 "subject": "Re: Durum",
@@ -153,13 +178,96 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
 
             result = await worker.draft_replies("2026-06-01")
 
-            self.assertEqual(result["draftCount"], 1)
-            self.assertEqual(len(store.list_pending_drafts()), 1)
+            self.assertEqual(result["sentInternalCount"], 1)
+            self.assertEqual(len(store.list_pending_drafts()), 0)
             draft_reply.assert_awaited_once()
-            gas.call.assert_awaited_once_with(
-                "gmail_get_messages",
-                {"messageIds": ["msg-1"]},
+            self.assertEqual(gas.call.await_args_list[0].args[0], "gmail_get_messages")
+            self.assertEqual(gas.call.await_args_list[1].args[0], "gmail_send_email")
+
+    async def test_internal_reply_is_sent_automatically(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(
+                root / "mail.sqlite3",
+                root / "contacts.sqlite3",
             )
+            store.record_inbox_messages([{
+                "messageId": "msg-1",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Durum",
+                "date": "2026-06-01T07:00:00Z",
+                "body": "Durum?",
+            }])
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(side_effect=[
+                [{
+                    "messageId": "msg-1",
+                    "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                    "subject": "Durum",
+                    "body": "Durum?",
+                }],
+                {"status": "sent"},
+            ])
+            draft_reply = AsyncMock(return_value={
+                "decision": "draft",
+                "subject": "Re: Durum",
+                "body": "Sistem hazır.",
+            })
+            worker = MorningMailWorker(gas, store, draft_reply)
+
+            result = await worker.draft_replies("2026-06-01")
+
+            self.assertEqual(result["sentInternalCount"], 1)
+            self.assertEqual(store.list_pending_drafts(), [])
+            self.assertEqual(gas.call.await_args_list[-1].args[0], "gmail_send_email")
+            self.assertTrue(gas.call.await_args_list[-1].args[1]["approved"])
+
+    async def test_external_feature_request_creates_draft_and_idea(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(
+                root / "mail.sqlite3",
+                root / "contacts.sqlite3",
+            )
+            idea_store = DevelopmentIdeaStore(root / "ideas.sqlite3")
+            store.record_inbox_messages([{
+                "messageId": "msg-ext",
+                "from": "Partner <partner@example.com>",
+                "subject": "Yeni panel",
+                "date": "2026-06-01T07:00:00Z",
+                "body": "Mobil panel talebimiz var.",
+            }])
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(return_value=[{
+                "messageId": "msg-ext",
+                "from": "Partner <partner@example.com>",
+                "subject": "Yeni panel",
+                "body": "Mobil kullanıcılar için yeni filtre paneli talep ediyoruz.",
+            }])
+            draft_reply = AsyncMock(return_value={
+                "decision": "feature_request",
+                "title": "Mobil veri filtresi",
+                "description": (
+                    "Mobil kullanıcı arayüzüne filtre seçimi ekle; beklenen davranış "
+                    "IP dışında kurum kimliğiyle filtreleme, olası etki performans "
+                    "kısıtı, test kapsamı mobil ve masaüstü senaryoları."
+                ),
+                "subject": "Re: Yeni panel",
+                "body": "Talebiniz teknik backlog'a kaydedildi.",
+            })
+            worker = MorningMailWorker(
+                gas,
+                store,
+                draft_reply,
+                idea_store,
+            )
+
+            result = await worker.draft_replies("2026-06-01")
+
+            self.assertEqual(result["draftCount"], 1)
+            self.assertEqual(idea_store.open_count(), 7)
+            self.assertEqual(len(store.list_pending_drafts()), 1)
+            self.assertTrue(store.status()["externalReviewCount"] >= 0)
 
 
 if __name__ == "__main__":

@@ -91,6 +91,7 @@ morning_mail_worker = MorningMailWorker(
     gas,
     scheduled_mail_store,
     agent.draft_inbound_email_reply,
+    agent.development_ideas,
 )
 
 STATIC = Path(__file__).resolve().parent / "static"

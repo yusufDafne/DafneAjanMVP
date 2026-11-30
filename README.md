@@ -127,7 +127,7 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 
 - Mevcut Sheets, Drive ve Gmail içeriği yalnızca okunur.
 - E-posta gönderimi yalnızca `@dafneconstruction.com` adreslerine açıktır. Gemini taslağı oluşturur; operatör Komuta Merkezi'nde alıcıyı ve içeriği inceleyip `GMAIL_SEND_APPROVAL_TOKEN` ile açıkça onaylamadan gönderim yapılmaz. CC, BCC ve ek desteklenmez.
-- Gelen e-posta worker'ı yerel sunucu çalışırken 07:00-08:00 arasında 20 dakikada bir en fazla 10 okunmamış ileti metadata'sını kontrol eder; 08:30'da en fazla üç kurum içi yanıt taslağı hazırlar. Gövde yalnızca taslak üretiminde okunur, dış gönderenin gövdesi alınmaz ve hiçbir taslak otomatik gönderilmez.
+- Gelen e-posta worker'ı yerel sunucu çalışırken 07:00-08:00 arasında 20 dakikada bir en fazla 10 okunmamış ileti metadata'sını kontrol eder. 08:30'da en fazla üç kurumiçi/kurumdışı yanıt hazırlanır. Kurumiçi yanıt doğrulanan alıcıya otomatik gönderilebilir; kurumdışı yanıt taslak olarak kalır ve yalnızca admin cihazındaki gönderim token/onay akışıyla gönderilir.
 - Kritik sistem uyarıları, `directives\ESCALATION_PROTOCOL.md` içindeki tetikleyicilerde yalnızca kişi defterindeki Yusuf Akçakaya'ya otomatik gönderilir; mesajda kullanıcı içeriği veya ham hata logları bulunmaz.
 - Veri kalitesi bildirimi yalnızca kişi profili alanlarıyla tekil eşleşen kurum içi kişiye yönelir; eşleşme yoksa Yusuf'a daha genel bir bildirim gider. Satır/hücre içeriği otomatik e-postaya eklenmez.
 - Gece geliştirme incelemesi 19:00'da çalışır; büyük işler için agentic oturum planı oluşturup Yusuf'u bilgilendirebilir, ancak kendi kendine kod değiştirmez, commit/push ya da GAS dağıtımı yapmaz.

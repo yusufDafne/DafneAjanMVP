@@ -52,8 +52,9 @@
     - Bulgular scope bazında SQLite'ta tutulur ve tekrarlı bildirim engellenir. Otomatik bildirim ilgili profil uzmanlığı/sorumluluğu tekil eşleşen kurum içi kişiye gider; eşleşme yoksa Yusuf'a daha genel bir üst akıl bildirimi gönderilir. Satır içeriği veya başlık metni e-postaya eklenmez. Dosya adı envanteri Drive belgelerinin gövdesini okumaz. Kullanıcıya açık standart Sheet araçlarının iki kök dosya izni değişmemiştir.
 
 11. **Gelen e-posta ile konuşma — polling v1 uygulandı**
-    - Yerel worker 07:00-08:00 arasında 20 dakikada bir, en fazla 10 okunmamış iletinin başlık/gönderen metadata'sını alır. 08:30 taslağı için en fazla üç iç-alan adı mesaj gövdesi (6.000 karakterle sınırlı) gerektiğinde okunur; kaynak gövde veritabanında tutulmaz. Dış gönderenin gövdesi okunmaz; e-posta başlığından türetilen kişi/kurum sınıflandırması doğrulanmış kimlik sayılmaz.
-    - 08:30'da günde en fazla üç iç-alan adı yanıt taslağı planlanır ve SQLite'ta kalıcı olarak onay bekler. Komuta Merkezi taslağı gösterir; operatör token ve açık onay vermeden gönderim yapılmaz. GAS, yanıtın gönderici adresi ile hedef mesajı eşleşmesini tekrar doğrular.
+    - Yerel worker 07:00-08:00 arasında 20 dakikada bir en fazla 10 okunmamış iletinin başlık/gönderen metadata'sını alır. 08:30 oturumunda kurumiçi ve kurumdışı gövdeler en fazla üçer anahtar için sınırlı okunur; kaynak gövde veritabanında tutulmaz. E-posta başlığından türetilen kurum sınıflandırması yalnızca teslim/gönderim politikasına göre kullanılır.
+    - Kurumiçi yanıt doğrulanan @dafneconstruction.com alıcısına 08:30 oturumunda otomatik gönderilir. Kurumdışı yanıt için taslak SQLite'ta kalıcı olur ve yalnızca admin onay/token akışıyla GAS üzerinden gönderilir.
+    - E-postada açık yeni özellik talebi algılanırsa teknik başlık ve kapsam/beklenen davranış/etki/test açıklamasıyla geliştirme backlog'ına eklenir. İç talepler kısa bilgilendirme yanıtını otomatik gönderebilir; dış taleplerin bilgilendirme yanıtı admin onayını bekler.
     - Yeni iç gönderen kişi defterine düşük etkili boş profille eklenir. Dış alıcıya otomatik veya onaylı gönderim mevcut anayasa/politika gereği kapalıdır.
     - Pub/Sub/webhook gerçek zamanlı seçenek olarak daha sonra, Google Cloud kurulumu ve HTTPS erişimi netleşince değerlendirilebilir; polling v1 düşük operasyon maliyeti için seçilmiştir.
 
