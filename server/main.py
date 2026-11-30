@@ -5,6 +5,7 @@ import re
 import secrets
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -16,9 +17,12 @@ from pydantic import BaseModel, Field
 
 from agent_engine import AgentEngine
 from autonomous_jobs import NightlyImprovementWorker
+from client_usage import ClientUsageStore
 from contact_store import initialize_contact_store
 from mcp_bridge import gas, list_gemini_models_impl
 from clasp_manager import deploy_with_approval
+from maintenance_mode import MaintenanceStore
+from model_router import client_ip_context
 from reminder_scheduler import LocalReminderScheduler, deliver_reminder_via_gas
 from reminders import reminder_store, set_reminder_scheduler
 from scheduled_mail import MorningMailWorker, ScheduledMailStore
@@ -31,6 +35,8 @@ load_dotenv(ROOT / ".env")
 reminder_scheduler = LocalReminderScheduler(deliver_reminder_via_gas)
 set_reminder_scheduler(reminder_scheduler)
 scheduled_mail_store = ScheduledMailStore()
+maintenance_store = MaintenanceStore()
+client_usage_store = ClientUsageStore()
 
 
 @asynccontextmanager
@@ -109,16 +115,31 @@ class GmailSendRequest(BaseModel):
     approved: bool
 
 
-def is_admin_request(request: Request) -> bool:
+class ManualMaintenanceRequest(BaseModel):
+    enabled: bool
+    message: str | None = Field(default=None, max_length=500)
+
+
+class ScheduledMaintenanceRequest(BaseModel):
+    starts_at: datetime
+    ends_at: datetime
+    message: str | None = Field(default=None, max_length=500)
+
+
+def client_ip_from_request(request: Request) -> str | None:
     if request.client is None:
-        return False
+        return None
     try:
         address = ipaddress.ip_address(request.client.host)
     except ValueError:
-        return False
+        return None
     if address.version == 6 and address.ipv4_mapped is not None:
         address = address.ipv4_mapped
-    return address == ADMIN_IP
+    return str(address)
+
+
+def is_admin_request(request: Request) -> bool:
+    return client_ip_from_request(request) == str(ADMIN_IP)
 
 
 def require_admin(request: Request) -> None:
@@ -140,10 +161,80 @@ async def index(request: Request):
 
 @app.post("/api/chat")
 async def chat(request: ChatRequest, http_request: Request):
-    result = await agent.chat(request.message, request.session_id)
+    client_ip = client_ip_from_request(http_request)
+    if not is_admin_request(http_request):
+        maintenance = maintenance_store.status()
+        if maintenance["active"]:
+            client_usage_store.record(
+                client_ip,
+                len(request.message),
+                len(maintenance["message"]),
+            )
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "maintenance": True,
+                    "answer": maintenance["message"],
+                },
+            )
+    context_token = client_ip_context.set(client_ip)
+    try:
+        result = await agent.chat(request.message, request.session_id)
+    finally:
+        client_ip_context.reset(context_token)
+    client_usage_store.record(
+        client_ip,
+        len(request.message),
+        len(str(result.get("answer", ""))),
+    )
     if not is_admin_request(http_request):
         result = {key: value for key, value in result.items() if key != "trace"}
     return result
+
+
+@app.get("/api/maintenance/status")
+async def public_maintenance_status():
+    status = maintenance_store.status()
+    return {"active": status["active"], "message": status["message"]}
+
+
+@app.get("/api/maintenance", dependencies=[Depends(require_admin)])
+async def maintenance_status():
+    return maintenance_store.status()
+
+
+@app.put("/api/maintenance/manual", dependencies=[Depends(require_admin)])
+async def set_manual_maintenance(request: ManualMaintenanceRequest):
+    try:
+        return maintenance_store.set_manual(request.enabled, request.message)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.post(
+    "/api/maintenance/windows",
+    dependencies=[Depends(require_admin)],
+    status_code=201,
+)
+async def schedule_maintenance(request: ScheduledMaintenanceRequest):
+    try:
+        return maintenance_store.add_window(
+            request.starts_at,
+            request.ends_at,
+            request.message,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.delete(
+    "/api/maintenance/windows/{window_id}",
+    dependencies=[Depends(require_admin)],
+)
+async def cancel_maintenance_window(window_id: str):
+    if not maintenance_store.cancel_window(window_id):
+        raise HTTPException(status_code=404, detail="Maintenance window not found")
+    return maintenance_store.status()
 
 
 @app.get("/api/status", dependencies=[Depends(require_admin)])
@@ -196,6 +287,12 @@ async def status():
             "sendingPolicy": "operator_approval_required",
             **scheduled_mail_store.status(),
         },
+        "maintenance": maintenance_store.status(),
+        "usage": {
+            "geminiLast24Hours": agent.model_router.usage_summary(),
+            "geminiByIpLast24Hours": agent.model_router.usage_by_client_ip(),
+            "chatByIp": client_usage_store.summary(),
+        },
         "upperMindNotification": upper_mind_notification,
     }
 
@@ -206,6 +303,11 @@ async def development_idea_status():
         "openIdeas": development_ideas.open_ideas(limit=10),
         "latestReview": development_ideas.latest_review(),
     }
+
+
+@app.get("/api/development-reviews", dependencies=[Depends(require_admin)])
+async def development_review_history():
+    return {"reviews": development_ideas.review_history(limit=10)}
 
 
 @app.get("/api/agentic-plans", dependencies=[Depends(require_admin)])

@@ -16,4 +16,6 @@ workspace/reminder_scheduler.lock
 workspace/development_ideas.sqlite3*
 workspace/data_quality_monitor.sqlite3*
 workspace/scheduled_mail.sqlite3*
+workspace/client_usage.sqlite3*
+workspace/maintenance_mode.sqlite3*
 

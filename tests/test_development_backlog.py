@@ -43,6 +43,10 @@ class DevelopmentBacklogTests(unittest.TestCase):
 
             self.assertEqual(store.open_count(), 5)
             self.assertEqual(store.review_for_date("2026-11-27")["status"], "COMPLETED")
+            self.assertEqual(
+                store.review_history()[0]["ideas"][0]["id"],
+                selected["id"],
+            )
             with closing(sqlite3.connect(store.db_path)) as connection:
                 status = connection.execute(
                     "SELECT status FROM development_ideas WHERE id = ?",
@@ -87,6 +91,7 @@ class NightlyImprovementWorkerTests(unittest.IsolatedAsyncioTestCase):
             result = await worker.run_once("2026-11-27")
 
             self.assertEqual(result["status"], "skipped")
+            self.assertTrue(Path(result["reviewReport"]).is_file())
             reviewer.assert_not_awaited()
             self.assertEqual(store.review_for_date("2026-11-27")["status"], "SKIPPED")
 
@@ -131,6 +136,7 @@ class NightlyImprovementWorkerTests(unittest.IsolatedAsyncioTestCase):
                 reviewer,
                 notify,
                 plans_dir=root / "plans",
+                review_dir=root / "reviews",
             )
 
             result = await worker.run_once("2026-11-27")
@@ -141,7 +147,40 @@ class NightlyImprovementWorkerTests(unittest.IsolatedAsyncioTestCase):
                 "Kabul ölçütleri",
                 Path(result["agenticPlan"]).read_text(encoding="utf-8"),
             )
-            notify.assert_awaited_once_with("nightly_review_complete", "Ajan")
+            self.assertTrue(Path(result["reviewReport"]).is_file())
+            review_text = Path(result["reviewReport"]).read_text(encoding="utf-8")
+            self.assertIn(Path(result["agenticPlan"]).name, review_text)
+            self.assertIn("commit/push veya", review_text)
+            self.assertEqual(
+                notify.await_args.args,
+                ("nightly_review_complete", "Ajan"),
+            )
+            self.assertIn("Önemli çalışma", notify.await_args.kwargs["details"])
+
+    async def test_failed_review_writes_packet_and_notifies_upper_mind(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = DevelopmentIdeaStore(root / "ideas.sqlite3")
+            reviewer = AsyncMock(side_effect=RuntimeError("provider detail"))
+            notify = AsyncMock(return_value={"sent": True})
+            worker = NightlyImprovementWorker(
+                store,
+                reviewer,
+                notify,
+                review_dir=root / "reviews",
+            )
+
+            result = await worker.run_once("2026-11-28")
+
+            report = Path(result["reviewReport"]).read_text(encoding="utf-8")
+            self.assertEqual(result["status"], "failed")
+            self.assertIn("RuntimeError", report)
+            self.assertNotIn("provider detail", report)
+            self.assertEqual(
+                notify.await_args.args,
+                ("nightly_review_failed", "Ajan"),
+            )
+            self.assertIn("FAILED", notify.await_args.kwargs["details"])
 
 
 if __name__ == "__main__":

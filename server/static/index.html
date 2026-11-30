@@ -48,7 +48,15 @@
     .status-light { width:8px; height:8px; border-radius:50%; background:var(--secondary); box-shadow:0 0 12px rgba(158,213,170,.8); }
     .system-status.is-offline { color:var(--tertiary); }
     .system-status.is-offline .status-light { background:var(--tertiary); box-shadow:none; }
-    main { display:grid; grid-template-columns:minmax(0,1fr) 396px; height:calc(100vh - 76px); }
+    #maintenanceNotice {
+      padding:12px 20px;
+      border-bottom:1px solid rgba(215,197,140,.35);
+      background:rgba(78,57,14,.32);
+      color:#f1dfaa;
+      text-align:center;
+    }
+    #maintenanceNotice[hidden] { display:none; }
+    main { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,50vw); height:calc(100vh - 76px); }
     body[data-admin="false"] main { grid-template-columns:minmax(0,1fr); }
     body[data-admin="false"] .system-status { display:none; }
     body[data-admin="false"] section { border-right:0; }
@@ -83,6 +91,13 @@
     .email-actions { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-top:10px; }
     .email-actions input { min-width:220px; }
     .email-status { color:var(--secondary); }
+    #form { position:relative; }
+    #mobileMascot { display:none; }
+    #maintenanceScheduleForm { display:grid; gap:10px; padding:0; border:0; background:none; }
+    #maintenanceScheduleForm label { display:grid; gap:4px; color:var(--muted); font-size:12px; }
+    #maintenanceScheduleForm input { width:100%; min-width:0; }
+    #maintenanceWindows { display:grid; gap:10px; margin-top:12px; }
+    .maintenance-window { display:grid; grid-template-columns:1fr auto; align-items:center; gap:8px; }
     .welcome { color:var(--muted); }
     .agent-progress {
       display:flex;
@@ -178,6 +193,14 @@
     .card h4 { color:var(--tertiary); font-size:12px; text-transform:uppercase; letter-spacing:.08em; }
     .card pre, #trace { color:var(--muted); overflow-wrap:anywhere; }
     .card pre { white-space:pre-wrap; }
+    .usage-table-wrap { overflow-x:auto; }
+    .usage-table { width:100%; border-collapse:collapse; font-size:12px; }
+    .usage-table th, .usage-table td { padding:7px 8px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+    .usage-table th { color:var(--secondary); white-space:nowrap; }
+    .usage-note { color:var(--muted); font-size:12px; }
+    .system-summary { display:grid; gap:8px; }
+    .system-summary p { margin:0; padding-bottom:7px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+    .system-summary strong { color:var(--secondary); }
     #trace { font-family:Consolas,monospace; font-size:12px; white-space:pre-wrap; }
     @media (max-width:980px) {
       header { padding:0 18px; }
@@ -196,9 +219,33 @@
       #messages { padding:16px; }
       .message { max-width:92%; }
       .agent-progress { max-width:92%; }
-      form { padding:12px; }
-      #mascot { right:10px; bottom:88px; width:200px; height:200px; border-radius:16px; }
-      #mascot img { width:26px; height:26px; }
+      #form {
+        position:fixed;
+        right:0;
+        bottom:0;
+        left:0;
+        z-index:5;
+        gap:8px;
+        padding:25px 10px 10px;
+        padding-bottom:max(10px, env(safe-area-inset-bottom));
+      }
+      #input { min-width:0; padding:11px 10px; font-size:16px; }
+      #form button { position:relative; min-width:82px; padding:10px 12px; }
+      #mobileMascot {
+        display:block;
+        position:absolute;
+        top:-25px;
+        left:50%;
+        width:38px;
+        height:26px;
+        transform:translateX(-50%);
+        overflow:hidden;
+        pointer-events:none;
+      }
+      #mobileMascot img { width:38px; height:30px; image-rendering:pixelated; }
+      #mascot { display:none !important; }
+      #messages { padding-bottom:100px; }
+      body[data-admin="true"] aside { padding-bottom:95px; }
     }
     @media (prefers-reduced-motion:reduce) {
       .progress-spinner, #mascot img { animation:none; }
@@ -219,6 +266,7 @@
       <span id="status">Kontrol ediliyor...</span>
     </div>
   </header>
+  <div id="maintenanceNotice" role="status" aria-live="polite" hidden></div>
   <main>
     <section id="chat">
       <div id="messages">
@@ -226,16 +274,39 @@
       </div>
       <form id="form">
         <input id="input" placeholder="Bir kontrol veya e-posta isteğinizi yazın..." autocomplete="off">
-        <button>Gönder</button>
+        <button type="submit">
+          <span id="mobileMascot" aria-hidden="true">
+            <img src="/static/agent-mascot-head.svg" alt="">
+          </span>
+          <span>Gönder</span>
+        </button>
       </form>
     </section>
     <!-- ADMIN_PANEL_START -->
     <aside>
       <div class="card">
-        <h3>Sistem Durumu</h3>
+        <h3>Bakım modu</h3>
+        <p id="maintenanceState">Bakım durumu yükleniyor...</p>
+        <textarea id="maintenanceMessage" rows="2" maxlength="500" placeholder="Kullanıcılara gösterilecek bakım mesajı"></textarea>
+        <button id="toggleMaintenance" type="button">Bakım modunu aç</button>
+        <h4>Bakım zamanla</h4>
+        <form id="maintenanceScheduleForm">
+          <label>Başlangıç <input id="maintenanceStart" type="datetime-local" required></label>
+          <label>Bitiş <input id="maintenanceEnd" type="datetime-local" required></label>
+          <button type="submit">Zamanla</button>
+        </form>
+        <div id="maintenanceWindows">Planlanmış bakım yok.</div>
+      </div>
+      <div class="card">
+        <h3>Sistem Özeti</h3>
+        <button id="refreshSystem" type="button">Durumu yenile</button>
         <pre id="system"></pre>
-        <h4>Kullanılabilir Gemini Modelleri</h4>
-        <pre id="geminiModels">Model listesi yükleniyor...</pre>
+        <h4>Son 24 saat AI kullanımı</h4>
+        <div id="tokenUsage">Kullanım ölçümleri yükleniyor...</div>
+      </div>
+      <div class="card">
+        <h3>IP Kullanımı</h3>
+        <div id="clientUsage">IP kullanım ölçümleri yükleniyor...</div>
       </div>
       <div class="card">
         <h3>Planlanmış E-posta Taslakları</h3>
@@ -253,6 +324,10 @@
       <div class="card">
         <h3>Gece Geliştirme Planları</h3>
         <div id="agenticPlans">Plan yükleniyor...</div>
+      </div>
+      <div class="card">
+        <h3>Üst Akıl İnceleme Raporları</h3>
+        <div id="developmentReviews">Raporlar yükleniyor...</div>
       </div>
     </aside>
     <!-- ADMIN_PANEL_END -->
@@ -275,32 +350,241 @@
 
     async function refreshStatus() {
       if (!IS_ADMIN) return;
-      const response = await fetch('/api/status');
-      const data = await response.json();
-      document.querySelector('#system').textContent = JSON.stringify(data, null, 2);
-      const status = document.querySelector('.system-status');
-      status.classList.toggle('is-offline', !data.gas?.ok);
-      document.querySelector('#status').textContent = data.gas?.ok ? 'GAS çevrimiçi' : 'GAS bekliyor';
-      refreshGeminiModels();
-      refreshScheduledMailDrafts();
-      refreshAgenticPlans();
+      const summary = document.querySelector('#system');
+      try {
+        const response = await fetch('/api/status');
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'Sistem durumu alınamadı.');
+        renderSystemSummary(data);
+        renderTokenUsage(data.usage);
+        renderClientUsage(data.usage);
+        const status = document.querySelector('.system-status');
+        status.classList.toggle('is-offline', !data.gas?.ok);
+        document.querySelector('#status').textContent =
+          data.gas?.ok ? 'GAS çevrimiçi' : 'GAS bekliyor';
+        refreshScheduledMailDrafts();
+        refreshAgenticPlans();
+        refreshDevelopmentReviews();
+        refreshMaintenanceControls();
+      } catch (error) {
+        summary.textContent = `Sistem durumu alınamadı: ${error.message}`;
+      }
     }
 
-    async function refreshGeminiModels() {
-      const response = await fetch('/api/gemini/models');
-      const data = await response.json();
-      if (!response.ok) return;
-      const target = document.querySelector('#geminiModels');
-      const modelLines = data.models.map(model => {
-        const limits = model.limits || {};
-        const usage = model.localUsage || {};
-        const status = model.routable ? 'etkin' : model.reason;
-        return `${model.displayName || model.name} — ${model.name} · ${status} · ` +
-          `RPM ${usage.requestsPerMinute || 0}/${limits.rpm || 0}, ` +
-          `TPM ${usage.tokensPerMinute || 0}/${limits.tpm || 0}, ` +
-          `RPD ${usage.requestsPer24Hours || 0}/${limits.rpd || 0}`;
-      });
-      target.textContent = modelLines.join('\n') + '\n\n' + (data.usageScope || '');
+    function renderSystemSummary(data) {
+      const status = data.gas?.ok ? 'bağlı' : 'yanıt yok';
+      const latestReview = data.nightlyReview?.latest;
+      const maintenance = data.maintenance;
+      const windows = maintenance?.windows || [];
+      const upcoming = windows.map(item =>
+        `${new Date(item.startsAt).toLocaleString()}–${new Date(item.endsAt).toLocaleString()}`
+      ).join('; ') || 'yok';
+      const lines = [
+        ['Son yenileme', new Date().toLocaleString()],
+        ['GAS geçidi', status],
+        ['Gemini', data.geminiConfigured ? `yapılandırıldı · tercih ${data.preferredModel || 'belirsiz'} · etkin ${data.model || 'seçilmedi'}` : 'API anahtarı yok'],
+        ['Hatırlatma worker', `${data.reminders?.workerRunning ? 'çalışıyor' : 'beklemede'} · ${JSON.stringify(data.reminders?.pendingByStatus || {})}`],
+        ['Gece değerlendirme', `${data.nightlyReview?.workerRunning ? 'çalışıyor' : 'beklemede'} · açık fikir ${data.nightlyReview?.openIdeaCount ?? 0} · son ${latestReview ? `${latestReview.run_date} ${latestReview.status} (${latestReview.idea_count} fikir)` : 'henüz yok'}`],
+        ['Veri kalite gözlemcisi', JSON.stringify(data.dataQualityMonitor || {})],
+        ['Gelen posta planı', `${data.morningMail?.scanWindow || '—'} tarama · ${data.morningMail?.draftPlanningTime || '—'} taslak · ${data.morningMail?.workerRunning ? 'worker çalışıyor' : 'worker beklemede'} · ${JSON.stringify(data.morningMail || {})}`],
+        ['Bakım', `${maintenance?.active ? `etkin (${maintenance.source})` : 'kapalı'} · yaklaşan/etkin pencere: ${upcoming}`],
+        ['Üst akıl bildirimi', data.upperMindNotification ? JSON.stringify(data.upperMindNotification) : 'bu yenilemede yok']
+      ];
+      const target = document.querySelector('#system');
+      target.textContent = lines.map(([label, value]) => `${label}: ${value}`).join('\n');
+    }
+
+    function renderMetricTable(target, title, headers, rows, emptyMessage) {
+      const heading = document.createElement('h4');
+      heading.textContent = title;
+      target.appendChild(heading);
+      if (!rows.length) {
+        const empty = document.createElement('p');
+        empty.className = 'usage-note';
+        empty.textContent = emptyMessage;
+        target.appendChild(empty);
+        return;
+      }
+      const wrapper = document.createElement('div');
+      wrapper.className = 'usage-table-wrap';
+      const table = document.createElement('table');
+      table.className = 'usage-table';
+      const head = document.createElement('thead');
+      const headerRow = document.createElement('tr');
+      for (const header of headers) {
+        const cell = document.createElement('th');
+        cell.textContent = header;
+        headerRow.appendChild(cell);
+      }
+      head.appendChild(headerRow);
+      table.appendChild(head);
+      const body = document.createElement('tbody');
+      for (const row of rows) {
+        const tableRow = document.createElement('tr');
+        for (const value of row) {
+          const cell = document.createElement('td');
+          cell.textContent = String(value);
+          tableRow.appendChild(cell);
+        }
+        body.appendChild(tableRow);
+      }
+      table.appendChild(body);
+      wrapper.appendChild(table);
+      target.appendChild(wrapper);
+    }
+
+    function renderTokenUsage(usage) {
+      const target = document.querySelector('#tokenUsage');
+      target.replaceChildren();
+      const total = usage?.geminiLast24Hours || {};
+      renderMetricTable(
+        target,
+        'Tüm sistem · son 24 saat',
+        ['Metrik', 'Değer'],
+        [
+          ['Model çağrısı', total.modelCalls ?? 0],
+          ['Token toplamı', Number(total.tokens || 0).toLocaleString()],
+          ['Gerçek token', Number(total.actualTokens || 0).toLocaleString()],
+          ['Tahmin kullanılan çağrı', total.estimatedCalls ?? 0]
+        ],
+        'Henüz AI model çağrısı yok.'
+      );
+      const note = document.createElement('p');
+      note.className = 'usage-note';
+      note.textContent = total.note || 'Gerçek kullanım ve yerel tahminler birlikte raporlanır.';
+      target.appendChild(note);
+    }
+
+    function renderClientUsage(usage) {
+      const target = document.querySelector('#clientUsage');
+      target.replaceChildren();
+      const clients = usage?.chatByIp || {};
+      const present = entries => entries.map(item => [
+        item.ip,
+        Number(item.requestCount).toLocaleString(),
+        new Date(item.lastSeen).toLocaleString(),
+        `${Number(item.inputChars).toLocaleString()} / ${Number(item.outputChars).toLocaleString()}`,
+        Number(item.approxTokensFromChars).toLocaleString()
+      ]);
+      renderMetricTable(
+        target,
+        'Son kullanan IP’ler',
+        ['IP', 'Sohbet', 'Son kullanım', 'Girdi/çıktı karakter', 'Yaklaşık token'],
+        present(clients.recent || []),
+        'Henüz kayıtlı sohbet kullanımı yok.'
+      );
+      renderMetricTable(
+        target,
+        'En sık kullanan IP’ler · birikimli',
+        ['IP', 'Sohbet', 'Son kullanım', 'Girdi/çıktı karakter', 'Yaklaşık token'],
+        present(clients.mostActive || []),
+        'Henüz kayıtlı sohbet kullanımı yok.'
+      );
+      const modelRows = (usage?.geminiByIpLast24Hours || []).map(item => [
+        item.ip,
+        item.modelCalls,
+        Number(item.tokens).toLocaleString(),
+        Number(item.actualTokens).toLocaleString(),
+        item.estimatedCalls
+      ]);
+      renderMetricTable(
+        target,
+        'AI token kullanımı · IP başına, son 24 saat',
+        ['IP', 'Model çağrısı', 'Token toplamı', 'Gerçek token', 'Tahminli çağrı'],
+        modelRows,
+        'Bu dönemde IP ile eşleşen model çağrısı yok.'
+      );
+      const note = document.createElement('p');
+      note.className = 'usage-note';
+      note.textContent =
+        `${clients.retention || 'Mesaj içerikleri kaydedilmez.'} ` +
+        'Karakterden türetilen token sayısı yaklaşık değerdir. AI tokenları model çağrısı bazındadır; arka plan işleri IP’ye bağlanmaz.';
+      target.appendChild(note);
+    }
+
+    async function refreshPublicMaintenanceStatus() {
+      try {
+        const response = await fetch('/api/maintenance/status');
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'Bakım durumu alınamadı.');
+        const banner = document.querySelector('#maintenanceNotice');
+        banner.hidden = !data.active;
+        banner.textContent = data.active ? data.message : '';
+      } catch (error) {
+        console.error('Maintenance status unavailable:', error);
+      }
+    }
+
+    async function refreshMaintenanceControls() {
+      const state = document.querySelector('#maintenanceState');
+      try {
+        const response = await fetch('/api/maintenance');
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'Bakım durumu alınamadı.');
+        state.textContent = data.active
+          ? `Bakım etkin (${data.source}). Yönetici sohbeti kullanılabilir.`
+          : 'Bakım kapalı.';
+        document.querySelector('#maintenanceMessage').value = data.manualMessage;
+        document.querySelector('#toggleMaintenance').textContent =
+          data.manualEnabled ? 'Bakımı bitir' : 'Bakım modunu aç';
+
+        const windows = document.querySelector('#maintenanceWindows');
+        windows.replaceChildren();
+        if (!data.windows.length) {
+          windows.textContent = 'Planlanmış bakım yok.';
+          return;
+        }
+        for (const window of data.windows) {
+          const row = document.createElement('div');
+          row.className = 'maintenance-window';
+          const detail = document.createElement('span');
+          detail.textContent =
+            `${window.status === 'active' ? 'Etkin' : 'Planlı'}: ` +
+            `${new Date(window.startsAt).toLocaleString()} – ` +
+            `${new Date(window.endsAt).toLocaleString()} · ${window.message}`;
+          const cancel = document.createElement('button');
+          cancel.type = 'button';
+          cancel.textContent = 'İptal';
+          cancel.addEventListener('click', async () => {
+            try {
+              const result = await fetch(
+                `/api/maintenance/windows/${encodeURIComponent(window.id)}`,
+                {method: 'DELETE'}
+              );
+              const resultData = await result.json();
+              if (!result.ok) {
+                throw new Error(resultData.detail || 'Bakım iptal edilemedi.');
+              }
+              await refreshMaintenanceControls();
+              await refreshPublicMaintenanceStatus();
+            } catch (error) {
+              state.textContent = `Bakım iptal edilemedi: ${error.message}`;
+            }
+          });
+          row.append(detail, cancel);
+          windows.appendChild(row);
+        }
+      } catch (error) {
+        state.textContent = `Bakım durumu alınamadı: ${error.message}`;
+      }
+    }
+
+    async function refreshDevelopmentReviews() {
+      const target = document.querySelector('#developmentReviews');
+      try {
+        const response = await fetch('/api/development-reviews');
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'Raporlar alınamadı.');
+        target.textContent = data.reviews.length
+          ? data.reviews.map(review => {
+              const ideas = review.ideas.map(idea => `- ${idea.title}`).join('\n');
+              return `${review.run_date} · ${review.status} · ` +
+                `${review.model_name || 'model yok'}\n${ideas}\n${review.report}`;
+            }).join('\n\n---\n\n')
+          : 'Henüz değerlendirme raporu yok.';
+      } catch (error) {
+        target.textContent = `Raporlar alınamadı: ${error.message}`;
+      }
     }
 
     async function refreshEscalations() {
@@ -418,9 +702,72 @@
     }
 
     if (IS_ADMIN) {
+      document.querySelector('#refreshSystem').addEventListener('click', refreshStatus);
       document.querySelector('#refreshMailDrafts').addEventListener(
         'click',
         refreshScheduledMailDrafts,
+      );
+      document.querySelector('#toggleMaintenance').addEventListener('click', async () => {
+        const state = document.querySelector('#maintenanceState');
+        try {
+          const currentResponse = await fetch('/api/maintenance');
+          const current = await currentResponse.json();
+          if (!currentResponse.ok) {
+            throw new Error(current.detail || 'Bakım durumu alınamadı.');
+          }
+          const response = await fetch('/api/maintenance/manual', {
+            method: 'PUT',
+            headers: {'Content-Type':'application/json'},
+            body: JSON.stringify({
+              enabled: !current.manualEnabled,
+              message: document.querySelector('#maintenanceMessage').value
+            })
+          });
+          const data = await response.json();
+          if (!response.ok) {
+            throw new Error(data.detail || 'Bakım modu değiştirilemedi.');
+          }
+          await refreshMaintenanceControls();
+          await refreshPublicMaintenanceStatus();
+        } catch (error) {
+          state.textContent = `Bakım modu değiştirilemedi: ${error.message}`;
+        }
+      });
+
+      document.querySelector('#maintenanceScheduleForm').addEventListener(
+        'submit',
+        async event => {
+          event.preventDefault();
+          const state = document.querySelector('#maintenanceState');
+          try {
+            const start = new Date(document.querySelector('#maintenanceStart').value);
+            const end = new Date(document.querySelector('#maintenanceEnd').value);
+            if (
+              Number.isNaN(start.getTime()) ||
+              Number.isNaN(end.getTime()) ||
+              end <= start
+            ) {
+              throw new Error('Bitiş zamanı başlangıçtan sonra olmalı.');
+            }
+            const response = await fetch('/api/maintenance/windows', {
+              method: 'POST',
+              headers: {'Content-Type':'application/json'},
+              body: JSON.stringify({
+                starts_at: start.toISOString(),
+                ends_at: end.toISOString(),
+                message: document.querySelector('#maintenanceMessage').value
+              })
+            });
+            const data = await response.json();
+            if (!response.ok) {
+              throw new Error(data.detail || 'Bakım zamanlanamadı.');
+            }
+            await refreshMaintenanceControls();
+            await refreshPublicMaintenanceStatus();
+          } catch (error) {
+            state.textContent = `Bakım zamanlanamadı: ${error.message}`;
+          }
+        }
       );
     }
 
@@ -610,6 +957,14 @@
           body: JSON.stringify({message, session_id: sessionId})
         });
         const data = await response.json();
+        if (data.maintenance) {
+          progress.finish();
+          const assistant = document.createElement('div');
+          assistant.className = 'message';
+          assistant.textContent = data.answer;
+          messages.appendChild(assistant);
+          return;
+        }
         if (!response.ok) {
           throw new Error(data.detail || 'İstek tamamlanamadı.');
         }
@@ -641,6 +996,7 @@
       refreshStatus();
       refreshEscalations();
     }
+    refreshPublicMaintenanceStatus();
   </script>
 </body>
 </html>

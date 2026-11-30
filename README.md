@@ -65,6 +65,33 @@ Sunucuyu Windows kullanıcısı oturum açtığında otomatik başlatmak ve hata
 
 Görev etkileşimli kullanıcı oturumu açıkken çalışır; makine kapalıyken veya kullanıcı oturumu kapalıyken vaktinde e-posta gönderemez.
 
+### Bakım modu ve planlı bakım
+
+Yönetici panelindeki **Bakım modu** kartından hizmeti anında kapatabilir, bakım
+mesajını belirleyebilir veya başlangıç/bitiş zamanı olan bir bakım penceresi
+planlayabilirsiniz. Durum SQLite'ta saklandığından sunucu yeniden başlatılsa da
+korunur. Normal kullanıcılar bakım sırasında sohbet yanıtı olarak bakım mesajını
+alır; yönetici cihazı (`192.168.1.54`) sohbeti ve yönetim panelini kullanmaya
+devam edebilir. Planlı pencereler başlamadan önce iptal edilebilir.
+
+`GET /api/maintenance/status` herkese yalnızca etkinlik ve mesajı verir; bakım
+ayarları, pencereler ve üst akıl değerlendirme geçmişi yönetici IP'siyle
+sınırlandırılmıştır. Gece değerlendirmeleri `workspace\agentic_reviews\` içine
+özet/plan içeren yerel inceleme paketi yazar; yönetici panelinde ve
+`GET /api/development-reviews` üzerinden görülebilir. Kaynak kodu harici modele
+gönderilmez; mevcut worker kod değiştirmez, komut çalıştırmaz veya commit/push/
+deploy yapmaz.
+
+Yönetici sistem paneli son kullanan IP'leri, en sık sohbet eden IP'leri ve IP
+başına girdi/çıktı karakter sayılarını gösterir; mesaj metni tutulmaz. Gemini
+token kullanımı model yanıtında gerçek token sayısı geldiyse onu, aksi halde
+yerel tahmini kullanır. Sistem ve IP bazlı model tokenları son 24 saat içindir;
+sohbet sayısı/karakter toplamları IP başına birikimli tutulur. IP ve bu özetler
+yalnızca admin API'sinde görünür ve `workspace\client_usage.sqlite3` Git dışıdır.
+IP başına gerçek AI token eşlemesi yalnızca yeni çağrılarda yapılır; önceden
+kaydedilmiş model çağrılarında IP bilgisi bulunmadığından bunlar yalnızca sistem
+toplamına dahildir.
+
 ## 3) GAS
 
 Google Apps Script dosyalarını `gas_project/src` klasöründen ilgili Apps Script projesine `clasp push` ile yükleyin.
@@ -96,6 +123,8 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 - Kritik sistem uyarıları, `directives\ESCALATION_PROTOCOL.md` içindeki tetikleyicilerde yalnızca kişi defterindeki Yusuf Akçakaya'ya otomatik gönderilir; mesajda kullanıcı içeriği veya ham hata logları bulunmaz.
 - Veri kalitesi bildirimi yalnızca kişi profili alanlarıyla tekil eşleşen kurum içi kişiye yönelir; eşleşme yoksa Yusuf'a daha genel bir bildirim gider. Satır/hücre içeriği otomatik e-postaya eklenmez.
 - Gece geliştirme incelemesi 19:00'da çalışır; büyük işler için agentic oturum planı oluşturup Yusuf'u bilgilendirebilir, ancak kendi kendine kod değiştirmez, commit/push ya da GAS dağıtımı yapmaz.
+- Yönetici, panelden kalıcı manuel bakım modu açabilir veya başlangıç/bitiş zamanlı bakım planlayabilir. Bakımda normal sohbet istekleri mesaj içeren `503` yanıtı alır; yönetici erişimi korunur. Durum/pencere kayıtları `workspace\maintenance_mode.sqlite3` içinde tutulur.
+- Her gece değerlendirmesi (açık fikir olmasa veya model başarısız olsa bile) `workspace\agentic_reviews\` altına inceleme paketi bırakır. Üst akıl bildirimleri yalnızca sınırlı özet ve yerel dosya adını içerir; admin paneli son değerlendirme geçmişini gösterir. Bu akış kaynak dosyaları modele göndermez ve kod çalıştırmaz.
 - Ajanın değiştirilebilir adı ve varsayılan diyalog profili `workspace\agent_profile.json` içindedir. Outlook uyumlu e-posta şablonu SVG kaynak avatarı PNG/CID olarak ekler.
 - Kullanmak için kök `.env` dosyasına güçlü ve benzersiz `GMAIL_SEND_APPROVAL_TOKEN` değeri ekleyin. Token'ı Komuta Merkezi'nde yalnızca gönderim onayı sırasında girin; sohbet mesajlarına yazmayın.
 - Alıcılar `workspace\contacts.sqlite3` yerel kişi defterinde tutulur. Başlangıç kaydı `Yusuf Akçakaya` olarak eklenir; kişi adı veya e-posta adresi defterde doğrulanmadan taslak oluşturulmaz. Kayıt bulunmazsa adres tahmin edilmez; aynı ada birden fazla kişi eşleşirse kullanıcıdan numaralı seçim istenir.
@@ -112,7 +141,7 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 
 - Kısa selamlaşma ve basit işler küçük Flash-Lite modellerinden başlar; standart sorgular `GEMINI_MODEL` ile tercih edilen modelden, çok adımlı analizler Gemini 4 Hydrogen / 3.8 Flash / 3.6 Flash sırasından yararlanır.
 - Model yalnızca API anahtarının model listesinde görünüyorsa ve yapılandırılmış RPM, TPM, RPD limitleri pozitifse seçilir. Mevcut limit profili, operatörün sağladığı kota tablosuna göre tanımlanmıştır; `0/0/0` olan modeller otomatik çağrılmaz.
-- `workspace\gemini_model_usage.sqlite3` ajan isteklerini kalıcı izler. TPM için istek öncesi muhafazakâr token tahmini, yanıt geldikten sonra API'nin gerçek token sayısı kullanılır; RPD koruması kayan 24 saat penceresidir.
+- `workspace\gemini_model_usage.sqlite3` model çağrılarını ve son 24 saatlik kota kullanımını tutar. TPM için istek öncesi muhafazakâr token tahmini, yanıt geldikten sonra API'nin gerçek token sayısı kullanılır; RPD koruması kayan 24 saat penceresidir. Yönetici panelinde sistem geneli ve IP başına model çağrısı/token özeti görünür.
 - Kota kullanım panelindeki sayaçlar yalnızca bu ajan örneğinin yerel çağrılarını sayar; AI Studio'daki diğer uygulama/istemci kullanımları bu sayaçlarda görünmez. Gerçek Gemini kota yanıtı modeli geçici olarak durdurur ve sıradaki uygun modele geçer.
 - Canlı ortamda 1-3 modelle sınırlamak için `.env` içine `GEMINI_ENABLED_MODELS=gemini-3.5-flash-lite,gemini-3.8-flash` gibi virgülle ayrılmış liste ekleyin. `GEMINI_MODEL` tercih edilen modeli belirler. Kota profili `GEMINI_MODEL_QUOTAS_JSON` ile model başına `rpm`, `tpm`, `rpd` alanları kullanılarak güncellenebilir.
 

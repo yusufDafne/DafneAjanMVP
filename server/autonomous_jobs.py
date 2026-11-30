@@ -20,13 +20,15 @@ class NightlyImprovementWorker:
         self,
         idea_store: DevelopmentIdeaStore,
         reviewer: Callable[[list[dict]], Awaitable[dict]],
-        notify_completion: Callable[[str, str], Awaitable[dict]] | None = None,
+        notify_completion: Callable[..., Awaitable[dict]] | None = None,
         plans_dir: Path | None = None,
+        review_dir: Path | None = None,
     ):
         self.idea_store = idea_store
         self.reviewer = reviewer
         self.notify_completion = notify_completion
         self.plans_dir = plans_dir or ROOT / "workspace" / "agentic_plans"
+        self.review_dir = review_dir or ROOT / "workspace" / "agentic_reviews"
         self._stop_event = asyncio.Event()
         self.running = False
 
@@ -42,12 +44,25 @@ class NightlyImprovementWorker:
 
         ideas = self.idea_store.open_ideas()
         if not ideas:
+            report = "İncelenecek açık geliştirme fikri bulunmadığı için bu oturum atlandı."
             self.idea_store.record_review(
                 date_key,
                 "SKIPPED",
-                "İncelenecek açık geliştirme fikri bulunmadığı için bu oturum atlandı.",
+                report,
             )
-            return {"status": "skipped", "runDate": date_key}
+            review_path = self._write_review_packet(
+                date_key,
+                "SKIPPED",
+                [],
+                report,
+                None,
+                None,
+            )
+            return {
+                "status": "skipped",
+                "runDate": date_key,
+                "reviewReport": str(review_path) if review_path else None,
+            }
 
         try:
             result = await self.reviewer(ideas)
@@ -71,12 +86,27 @@ class NightlyImprovementWorker:
                 model_name,
                 [idea["id"] for idea in ideas] if status == "COMPLETED" else [],
             )
+            review_path = self._write_review_packet(
+                date_key,
+                status,
+                ideas,
+                report,
+                model_name,
+                plan_path,
+            )
             notification = None
             if status == "COMPLETED" and self.notify_completion:
                 try:
                     notification = await self.notify_completion(
                         "nightly_review_complete",
                         "Ajan",
+                        details=self._notification_details(
+                            date_key,
+                            status,
+                            report,
+                            review_path,
+                            plan_path,
+                        ),
                     )
                 except Exception:
                     LOGGER.exception("Nightly completion notification failed")
@@ -86,17 +116,109 @@ class NightlyImprovementWorker:
                 "ideaCount": len(ideas) if status == "COMPLETED" else 0,
                 "model": model_name,
                 "agenticPlan": str(plan_path) if plan_path else None,
+                "reviewReport": str(review_path),
                 "notification": notification,
             }
         except Exception as error:
             LOGGER.exception("Nightly improvement review failed")
+            failure_report = (
+                f"Değerlendirme tamamlanamadı: {type(error).__name__}"
+            )
             self.idea_store.record_review(
                 date_key,
                 "FAILED",
-                f"Değerlendirme tamamlanamadı: {type(error).__name__}",
+                failure_report,
                 idea_ids=[idea["id"] for idea in ideas],
             )
-            return {"status": "failed", "runDate": date_key}
+            review_path = self._write_review_packet(
+                date_key,
+                "FAILED",
+                ideas,
+                failure_report,
+                None,
+                None,
+            )
+            notification = None
+            if self.notify_completion:
+                try:
+                    notification = await self.notify_completion(
+                        "nightly_review_failed",
+                        "Ajan",
+                        details=self._notification_details(
+                            date_key,
+                            "FAILED",
+                            failure_report,
+                            review_path,
+                            None,
+                        ),
+                    )
+                except Exception:
+                    LOGGER.exception("Nightly failure notification failed")
+            return {
+                "status": "failed",
+                "runDate": date_key,
+                "reviewReport": str(review_path) if review_path else None,
+                "notification": notification,
+            }
+
+    def _write_review_packet(
+        self,
+        run_date: str,
+        status: str,
+        ideas: list[dict],
+        report: str,
+        model_name: str | None,
+        plan_path: Path | None,
+    ) -> Path | None:
+        ideas_text = (
+            "".join(
+                f"- {idea['title']} (`{idea['source']}`)\n"
+                for idea in ideas
+            )
+            or "- Açık fikir yok.\n"
+        )
+        plan_text = f"`{plan_path.name}`" if plan_path else "Plan oluşturulmadı."
+        content = (
+            f"# Geliştirme değerlendirmesi — {run_date}\n\n"
+            f"- Durum: **{status}**\n"
+            f"- Model: {model_name or 'kullanılamadı'}\n"
+            f"- Agentic plan: {plan_text}\n\n"
+            "## İncelenen fikirler\n"
+            f"{ideas_text}\n"
+            "## Değerlendirme\n"
+            f"{report.strip()[:8000]}\n\n"
+            "## İnceleme sınırı\n"
+            "Bu kayıt ve varsa plan üst akıl incelemesi içindir. Bu worker "
+            "kaynak kodunu değiştirmez, komut çalıştırmaz, commit/push veya "
+            "GAS dağıtımı yapmaz.\n"
+        )
+        try:
+            self.review_dir.mkdir(parents=True, exist_ok=True)
+            path = self.review_dir / f"{run_date}-review.md"
+            temporary_path = path.with_suffix(".md.tmp")
+            temporary_path.write_text(content, encoding="utf-8")
+            temporary_path.replace(path)
+            return path
+        except OSError:
+            LOGGER.exception("Could not write nightly review packet")
+            return None
+
+    @staticmethod
+    def _notification_details(
+        run_date: str,
+        status: str,
+        report: str,
+        review_path: Path | None,
+        plan_path: Path | None,
+    ) -> str:
+        return (
+            f"Tarih: {run_date}\n"
+            f"Durum: {status}\n"
+            f"Özet: {report.strip()[:900]}\n"
+            f"İnceleme dosyası: {review_path.name if review_path else 'yazılamadı'}\n"
+            f"Agentic plan: {plan_path.name if plan_path else 'yok'}\n"
+            "Kaynak kod değişikliği, commit, push veya deploy yapılmadı."
+        )
 
     def _write_agentic_plan(self, plan: dict, run_date: str) -> Path:
         if not isinstance(plan, dict):

@@ -19,7 +19,9 @@ class AdminAccessTests(unittest.TestCase):
         for endpoint in (
             "/api/status",
             "/api/development-ideas",
+            "/api/development-reviews",
             "/api/agentic-plans",
+            "/api/maintenance",
             "/api/gemini/models",
             "/api/directives",
             "/api/escalations",
@@ -67,6 +69,13 @@ class AdminAccessTests(unittest.TestCase):
         self.assertNotIn("id=\"scheduledMailDrafts\"", response.text)
         self.assertNotIn("id=\"trace\"", response.text)
         self.assertIn('id="mascot"', response.text)
+        self.assertIn('id="maintenanceNotice"', response.text)
+        self.assertEqual(
+            self.client_for("192.168.1.55").get(
+                "/api/maintenance/status"
+            ).status_code,
+            200,
+        )
 
     def test_admin_ip_receives_metrics_panel_and_can_read_system_status(self):
         client = self.client_for("192.168.1.54")
@@ -77,18 +86,24 @@ class AdminAccessTests(unittest.TestCase):
             response = client.get("/api/status")
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["gas"]["ok"])
+        self.assertIn("usage", response.json())
+        self.assertIn("geminiLast24Hours", response.json()["usage"])
+        self.assertIn("chatByIp", response.json()["usage"])
 
     def test_non_admin_chat_response_does_not_include_internal_trace(self):
         client = self.client_for("192.168.1.55")
-        with patch.object(
-            main.agent,
-            "chat",
-            new=AsyncMock(
-                return_value={
-                    "answer": "Merhaba.",
-                    "trace": [{"tool": "internal_tool"}],
-                }
+        with (
+            patch.object(
+                main.agent,
+                "chat",
+                new=AsyncMock(
+                    return_value={
+                        "answer": "Merhaba.",
+                        "trace": [{"tool": "internal_tool"}],
+                    }
+                ),
             ),
+            patch.object(main.client_usage_store, "record"),
         ):
             response = client.post("/api/chat", json={"message": "Merhaba"})
         self.assertEqual(response.status_code, 200)

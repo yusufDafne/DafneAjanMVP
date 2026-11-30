@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 
 from model_router import GeminiModelRouter, classify_request
+from request_context import client_ip_context
 
 
 MODEL_A = "gemini-3.5-flash-lite"
@@ -97,6 +98,29 @@ class ModelRouterTests(unittest.TestCase):
                 {MODEL_A, "gemini-4-neon"},
             )
             self.assertNotIn("gemini-4-neon", candidates)
+
+    def test_usage_summary_and_ip_usage_include_actual_token_counts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            router = self.make_router(
+                Path(temporary) / "usage.sqlite3",
+                [MODEL_A],
+            )
+            context_token = client_ip_context.set("192.168.1.55")
+            try:
+                request_id = router.reserve(MODEL_A, 100)
+            finally:
+                client_ip_context.reset(context_token)
+            self.assertIsNotNone(request_id)
+            router.record_actual_tokens(request_id, 42)
+
+            summary = router.usage_summary()
+            by_ip = router.usage_by_client_ip()
+
+            self.assertEqual(summary["modelCalls"], 1)
+            self.assertEqual(summary["tokens"], 42)
+            self.assertEqual(summary["actualTokens"], 42)
+            self.assertEqual(by_ip[0]["ip"], "192.168.1.55")
+            self.assertEqual(by_ip[0]["tokens"], 42)
 
     def test_retired_gemini_25_flash_is_never_routed(self):
         retired_model = "gemini-2.5-flash"

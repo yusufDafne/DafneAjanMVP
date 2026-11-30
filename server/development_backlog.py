@@ -246,6 +246,39 @@ class DevelopmentIdeaStore:
             ).fetchone()
         return dict(row) if row else None
 
+    def review_history(self, limit: int = 10) -> list[dict]:
+        bounded_limit = max(1, min(int(limit), 30))
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            reviews = connection.execute(
+                """
+                SELECT run_date, status, report, model_name, idea_count, completed_at
+                FROM nightly_reviews
+                ORDER BY completed_at DESC, run_date DESC
+                LIMIT ?
+                """,
+                (bounded_limit,),
+            ).fetchall()
+            result = []
+            for review in reviews:
+                ideas = connection.execute(
+                    """
+                    SELECT i.id, i.title, i.source
+                    FROM nightly_review_ideas r
+                    JOIN development_ideas i ON i.id = r.idea_id
+                    WHERE r.run_date = ?
+                    ORDER BY i.created_at, i.id
+                    """,
+                    (review["run_date"],),
+                ).fetchall()
+                result.append(
+                    {
+                        **dict(review),
+                        "ideas": [dict(idea) for idea in ideas],
+                    }
+                )
+        return result
+
     def open_count(self) -> int:
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             row = connection.execute(

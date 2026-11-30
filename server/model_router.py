@@ -5,6 +5,8 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+from request_context import client_ip_context
+
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_USAGE_DB = ROOT / "workspace" / "gemini_model_usage.sqlite3"
@@ -183,10 +185,19 @@ class GeminiModelRouter:
                         model_name TEXT NOT NULL,
                         requested_at REAL NOT NULL,
                         estimated_tokens INTEGER NOT NULL,
-                        actual_tokens INTEGER
+                        actual_tokens INTEGER,
+                        client_ip TEXT
                     )
                     """
                 )
+                columns = {
+                    row[1]
+                    for row in connection.execute("PRAGMA table_info(model_calls)")
+                }
+                if "client_ip" not in columns:
+                    connection.execute(
+                        "ALTER TABLE model_calls ADD COLUMN client_ip TEXT"
+                    )
                 connection.execute(
                     """
                     CREATE INDEX IF NOT EXISTS idx_model_calls_window
@@ -274,10 +285,15 @@ class GeminiModelRouter:
                 cursor = connection.execute(
                     """
                     INSERT INTO model_calls
-                        (model_name, requested_at, estimated_tokens)
-                    VALUES (?, ?, ?)
+                        (model_name, requested_at, estimated_tokens, client_ip)
+                    VALUES (?, ?, ?, ?)
                     """,
-                    (model, now, max(1, estimated_tokens)),
+                    (
+                        model,
+                        now,
+                        max(1, estimated_tokens),
+                        client_ip_context.get(),
+                    ),
                 )
                 connection.execute(
                     "DELETE FROM model_calls WHERE requested_at < ?",
@@ -339,6 +355,68 @@ class GeminiModelRouter:
             "tokensPerMinute": int(minute[1]),
             "requestsPer24Hours": int(day_count),
         }
+
+    def usage_summary(self, now: float | None = None) -> dict[str, int | str]:
+        current_time = time.time() if now is None else float(now)
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            totals = connection.execute(
+                """
+                SELECT
+                    COUNT(*),
+                    COALESCE(SUM(COALESCE(actual_tokens, estimated_tokens)), 0),
+                    COALESCE(SUM(actual_tokens), 0),
+                    COALESCE(SUM(CASE WHEN actual_tokens IS NULL THEN 1 ELSE 0 END), 0)
+                FROM model_calls
+                WHERE requested_at >= ?
+                """,
+                (current_time - 86400,),
+            ).fetchone()
+        return {
+            "period": "last_24_hours",
+            "modelCalls": int(totals[0]),
+            "tokens": int(totals[1]),
+            "actualTokens": int(totals[2]),
+            "estimatedCalls": int(totals[3]),
+            "note": (
+                "Gemini usage_metadata actual token counts when available; "
+                "otherwise local request estimates."
+            ),
+        }
+
+    def usage_by_client_ip(
+        self,
+        limit: int = 10,
+        now: float | None = None,
+    ) -> list[dict[str, int | str]]:
+        bounded_limit = max(1, min(int(limit), 50))
+        current_time = time.time() if now is None else float(now)
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            rows = connection.execute(
+                """
+                SELECT
+                    client_ip,
+                    COUNT(*),
+                    COALESCE(SUM(COALESCE(actual_tokens, estimated_tokens)), 0),
+                    COALESCE(SUM(actual_tokens), 0),
+                    COALESCE(SUM(CASE WHEN actual_tokens IS NULL THEN 1 ELSE 0 END), 0)
+                FROM model_calls
+                WHERE client_ip IS NOT NULL AND requested_at >= ?
+                GROUP BY client_ip
+                ORDER BY SUM(COALESCE(actual_tokens, estimated_tokens)) DESC
+                LIMIT ?
+                """,
+                (current_time - 86400, bounded_limit),
+            ).fetchall()
+        return [
+            {
+                "ip": row[0],
+                "modelCalls": int(row[1]),
+                "tokens": int(row[2]),
+                "actualTokens": int(row[3]),
+                "estimatedCalls": int(row[4]),
+            }
+            for row in rows
+        ]
 
     def generate_content(
         self,

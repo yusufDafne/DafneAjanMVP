@@ -468,6 +468,7 @@ class AgentEngine:
         category: str,
         source: str = "Ajan",
         recipient_name: str = "Yusuf Akçakaya",
+        details: str | None = None,
     ) -> dict[str, str | bool]:
         alerts = {
             "repeat_error": (
@@ -493,6 +494,10 @@ class AgentEngine:
             "nightly_review_complete": (
                 "Gece geliştirme değerlendirmesi tamamlandı",
                 "Ajan gece geliştirme fikirlerini değerlendirdi. Sonucu ve varsa agentic oturum planını Komuta Merkezi'nde inceleyin.",
+            ),
+            "nightly_review_failed": (
+                "Gece geliştirme değerlendirmesi başarısız",
+                "Ajan gece geliştirme fikirlerini değerlendiremedi. Hata özeti ve incelenen fikirler Komuta Merkezi'ndeki değerlendirme raporunda bulunuyor.",
             ),
         }
         if category not in alerts:
@@ -520,13 +525,22 @@ class AgentEngine:
         self.upper_mind_notification_attempts[cooldown_key] = now
 
         title, summary = alerts[category]
-        is_critical = category != "nightly_review_complete"
+        nightly_categories = {"nightly_review_complete", "nightly_review_failed"}
+        if details is not None:
+            if category not in nightly_categories:
+                raise ValueError("Details are allowed only for nightly review alerts")
+            if not isinstance(details, str):
+                raise ValueError("Notification details must be text")
+            if details.strip():
+                summary = details.strip()[:1200]
+        is_critical = category not in nightly_categories
         subject_prefix = "Kritik ajan bildirimi" if is_critical else "Ajan bildirimi"
-        introduction = (
-            "Kurumsal ajan kritik bir durum algıladı."
-            if is_critical
-            else "Kurumsal ajan gece değerlendirme oturumunu tamamladı."
-        )
+        if is_critical:
+            introduction = "Kurumsal ajan kritik bir durum algıladı."
+        elif category == "nightly_review_failed":
+            introduction = "Kurumsal ajan gece değerlendirmesini tamamlayamadı."
+        else:
+            introduction = "Kurumsal ajan gece değerlendirme oturumunu tamamladı."
         subject = f"{subject_prefix}: {title}"
         body = (
             introduction + "\n"

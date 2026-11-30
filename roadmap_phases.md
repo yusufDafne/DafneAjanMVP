@@ -41,7 +41,8 @@
    - Ajanın henüz sahip olmadığı yeni bir yetenek istendiğinde kısa bir geliştirme fikri yerel SQLite kuyruğuna otomatik eklenir; normal tek seferlik işler eklenmez.
    - Worker 19:00'da başlar; 19:00-07:00 gece oturumu için en fazla beş açık fikri Gemini model yönlendiricisi ve kota korumalarıyla değerlendirir. Değerlendirme gece penceresi içinde sunucu başlarsa da o gece bir kez çalışır.
    - Düşük değerli veya spekülatif işi atlayabilir. Yalnızca kapsamı büyük, daha sonraki agentic oturum gerektiren işler için sınırlı Markdown planı üretir; oturum bitince Yusuf'a bildirim gönderir. Açık fikir yoksa model çağrısı yapmadan geçer.
-   - Sonuç/model/durum SQLite'ta tutulur; fikir ve son rapor `GET /api/development-ideas` ile görülebilir. Worker kaynak kodu düzenlemez, komut çalıştırmaz, commit/push ya da GAS dağıtımı yapmaz. Otomatik kod işi ayrı, denetimli bir agentic çalışma akışı olarak planlanmalıdır.
+   - Sonuç/model/durum SQLite'ta tutulur; her deneme (başarılı, başarısız veya atlandı) `workspace/agentic_reviews/` altında yerel inceleme paketi bırakır. Tamamlanan ve başarısız değerlendirmeler üst akla özet bildirim gönderir; yönetici son raporları panelde ve `GET /api/development-reviews` ile görür.
+   - Worker kaynak kodu düzenlemez, harici modele kaynak kodu göndermez, komut çalıştırmaz, commit/push ya da GAS dağıtımı yapmaz. Otomatik kod işi ayrı, denetimli bir agentic çalışma akışı olarak planlanmalıdır.
 
 10. **Gündüz sistem gözetimi — uygulandı, erişim sınırlarına uygun salt-okunur v1**
     - Yerel worker, Drive dosya adlarını 24 saatte bir envanterler; izinli olmayan dosyalar için ad dışında hiçbir bilgi almaz veya saklamaz. Ayrıntılı izleme yalnızca ana dizindeki `KASA_LBY_SHAHAT` ve `PROCUREMENT_DATA` Sheets'lerine uygulanır; sekme keşifleri bu iki dosya arasında 30-90 saniye, scope kontrolleri 0-30 dakika aralıkla yayılır. 30-90 saniye tüm Drive'ı baştan tarama sıklığı değildir.
@@ -63,15 +64,23 @@
 
 ## Açık Fazlar
 
-12. **Veri indeksi ve teknik araştırma — planlı**
+13. **Veri indeksi ve teknik araştırma — planlı**
     - Başlık/anlam indeksini kaynak revizyonuyla geçersizleştirme ve kolon değişikliğinde güvenli yenileme.
     - Güncel teknik bilgi için kaynaklı araştırma, güven düşük olduğunda üst akla yükseltme ve onaylanmış sonucu yönerge/belleğe ekleme.
     - Kullanıcı adı/şifre ihtiyacında düz metin parola saklanmaz; güvenli hash ve oturum yönetimi tasarlanır.
 
-13. **Otonom kod değişikliği ve yayın — planlı, güvenlik sınırları netleşmeli**
+14. **Otonom kod değişikliği ve yayın — planlı, güvenlik sınırları netleşmeli**
     - Mevcut gece worker'ı fikirleri değerlendirir ve gerektiğinde plan yazar; kod üretip uygulamaz, commit/push veya GAS deploy yapmaz.
     - Gemini'ye kaynak dosyaları göndererek otomatik kod yazdırma bu projede etkinleştirilmedi. Kodun üçüncü taraf modele aktarılması ve üretilen kodun yerel Git/Clasp yetkileriyle çalıştırılması ayrı bir veri ve yürütme riski oluşturur.
     - İleride bu yetenek ancak yerel/kurumca onaylı model, sınırlı dosya izin listesi, izole çalışma ağacı, test/güvenlik kontrolleri ve OAuth kapsamı değişikliği için üst akıl onayıyla tasarlanmalıdır. Push/deploy hataları açıkça raporlanmalı; deploy yalnızca testleri geçen GAS kaynak değişikliğinde kararlı deployment kimliğine yapılmalıdır.
+
+15. **Bakım modu ve üst akıl inceleme teslimi — uygulandı, kontrollü v1**
+    - Yönetici panelinden kalıcı manuel bakım modu aç/kapat, kullanıcı mesajı düzenle, zamanlı pencere ekle ve iptal et. SQLite durumu sunucu yeniden başlatmalarında korunur; herkese açık durum uç noktası yalnızca aktiflik ve mesajı verir, yönetim uçları yönetici IP'siyle korunur.
+    - Bakımda normal sohbet `503` ve kullanıcıya dönük mesajla yanıtlanır; `192.168.1.54` yönetici sohbeti ve paneli erişilebilir kalır. Bakım penceresi sunucuyu durdurmaz; arka plan worker'ları çalışmaya devam eder.
+    - Gece değerlendirmesinin sonucu, hata sınıfı veya atlama gerekçesi yerel `workspace/agentic_reviews/` dosyasına yazılır ve üst akla sınırlı özet bildirilir. Başarısız/atlanmış raporlar da admin panelinden görülebilir.
+    - İnceleme akışı kaynak dosyalarını harici AI servisine göndermez, kendi kendine kod/komut çalıştırmaz ve Git/Clasp işlemi yapmaz. Geçici API anahtarıyla otonom kod üretme ve uygulama bu fazın kapsamında değildir.
+    - Admin paneli geniş ekranın yaklaşık yarısını sistem bilgilerine ayırır; son geliştirme rapor/planlarını, zamanlanmış işleri, son/en sık kullanan IP'leri ve son 24 saat sistem/IP model tokenlarını gösterir. IP başına birikimli sohbet sayısı ve karakter miktarı saklanır; mesaj metni tutulmaz. Token metadata'sı yoksa model çağrısında yerel tahmin açıkça işaretlenir.
+    - Mobilde sohbet alanı ve sabit alt giriş çubuğu korunur. Nora'nın büyük maskot kutusu mobilde gizlenir; yalnızca gönder düğmesinin üstünde kafa animasyonu görünür. Admin paneli de tek sütuna düşer ve alt giriş çubuğunu korur.
 
 ## Yerel geliştirme fikirleri
 
