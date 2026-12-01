@@ -29,6 +29,10 @@ def create_app(services: AppServices | None = None) -> FastAPI:
             app_services.data_quality_monitor.run(),
             name="proactive-data-quality-monitor",
         )
+        discovery_task = asyncio.create_task(
+            app_services.sheet_discovery_worker.run(),
+            name="autonomous-sheet-discovery",
+        )
         morning_mail_task = asyncio.create_task(
             app_services.morning_mail_worker.run(),
             name="morning-mail-review",
@@ -38,10 +42,12 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         finally:
             await app_services.nightly_improvement_worker.stop()
             await app_services.data_quality_monitor.stop()
+            await app_services.sheet_discovery_worker.stop()
             await app_services.morning_mail_worker.stop()
             await asyncio.gather(
                 nightly_task,
                 monitor_task,
+                discovery_task,
                 morning_mail_task,
                 return_exceptions=True,
             )

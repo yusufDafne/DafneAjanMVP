@@ -33,11 +33,18 @@ function sheetInspectById(params) {
 }
 
 function getSheetTabMetadata_(sheet) {
+  const modifiedAt = DriveApp.getFileById(sheet.getId())
+    .getLastUpdated()
+    .toISOString();
   return sheet.getSheets().map(function(item) {
     return {
       name: item.getName(),
+      sheetId: String(item.getSheetId()),
       rows: item.getMaxRows(),
-      columns: item.getMaxColumns()
+      columns: item.getMaxColumns(),
+      dataRows: item.getLastRow(),
+      dataColumns: item.getLastColumn(),
+      modifiedAt: modifiedAt
     };
   });
 }
@@ -68,14 +75,15 @@ function procurementGetLatest(params) {
     params.spreadsheetId,
     params.approvedSpreadsheetIds
   );
-  const sheet = spreadsheet.getSheetByName('Data_Proc');
+  const requestedSheetName = String(params.sheetName || 'Data_Proc').trim();
+  const sheet = spreadsheet.getSheetByName(requestedSheetName);
   if (!sheet) {
-    throw new Error('İzinli satın alma Sheet içinde Data_Proc sekmesi bulunamadı');
+    throw new Error('İzinli satın alma Sheet içinde istenen sekme bulunamadı');
   }
 
   const values = sheet.getDataRange().getValues();
   if (values.length < 2) {
-    throw new Error('Data_Proc içinde satın alma kaydı bulunamadı');
+    throw new Error('Satın alma sekmesi içinde kayıt bulunamadı');
   }
 
   const headers = values[0].map(normalizeProcurementHeader);
@@ -113,7 +121,7 @@ function procurementGetLatest(params) {
     dateType.column = headers.indexOf(normalizeProcurementHeader(dateType.header));
   });
   if (dateTypes.every(function(dateType) { return dateType.column === -1; })) {
-    throw new Error('Data_Proc içinde desteklenen tarih kolonu bulunamadı');
+    throw new Error('Satın alma sekmesi içinde desteklenen tarih kolonu bulunamadı');
   }
 
   const timeZone = Session.getScriptTimeZone();
@@ -131,7 +139,7 @@ function procurementGetLatest(params) {
   });
 
   return {
-    sourceSheet: 'Data_Proc',
+    sourceSheet: requestedSheetName,
     asOfDate: today,
     latestByDateType: latestByDateType
   };
@@ -305,14 +313,50 @@ function sheetExportCsv(params) {
   const sheet = assertApprovedSpreadsheet(
     params.spreadsheetId,
     params.approvedSpreadsheetIds
-  );
-  const range = sheet.getSheetByName(params.sheetName).getDataRange();
+  ).getSheetByName(params.sheetName);
+  if (!sheet) {
+    throw new Error('İstenen sekme bulunamadı');
+  }
+  const hasMaxCells = params.maxCells !== undefined;
+  const hasMaxCharacters = params.maxCharacters !== undefined;
+  const maxCells = hasMaxCells ? Number(params.maxCells) : Infinity;
+  const maxCharacters = hasMaxCharacters
+    ? Number(params.maxCharacters)
+    : Infinity;
+  if (
+    (hasMaxCells &&
+      (!Number.isSafeInteger(maxCells) || maxCells < 1 || maxCells > 100000)) ||
+    (hasMaxCharacters &&
+      (!Number.isSafeInteger(maxCharacters) ||
+        maxCharacters < 1 ||
+        maxCharacters > 5000000))
+  ) {
+    throw new Error('CSV dışa aktarma sınırları geçersiz');
+  }
+  const lastRow = sheet.getLastRow();
+  const lastColumn = sheet.getLastColumn();
+  if (lastRow * lastColumn > maxCells) {
+    throw new Error('Sekme hücre sınırını aşıyor');
+  }
+  const range = sheet.getDataRange();
   const rows = range.getValues();
-  return rows.map(function(row) {
-    return row.map(function(value) {
+  let characterCount = 0;
+  const csvRows = rows.map(function(row) {
+    const cells = row.map(function(value) {
       const text = value === null ? '' : String(value);
-      return '"' + text.replace(/"/g, '""').replace(/\r?\n/g, ' ') + '"';
+      const cell = '"' + text.replace(/"/g, '""').replace(/\r?\n/g, ' ') + '"';
+      characterCount += cell.length + 1;
+      if (characterCount > maxCharacters) {
+        throw new Error('CSV karakter sınırını aşıyor');
+      }
+      return cell;
     }).join(',');
-  }).join('\n');
+    characterCount += 1;
+    if (characterCount > maxCharacters) {
+      throw new Error('CSV karakter sınırını aşıyor');
+    }
+    return cells;
+  });
+  return csvRows.join('\n');
 }
 

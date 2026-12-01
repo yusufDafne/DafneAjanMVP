@@ -367,6 +367,32 @@ class AdminRegistryStore:
                 "rows": rows,
                 "columns": columns,
             })
+            sheet_id = tab.get("sheetId")
+            if sheet_id is not None:
+                clean_sheet_id = cls._bounded_text(
+                    sheet_id,
+                    "Sekme kimliği",
+                    100,
+                )
+                clean_tabs[-1]["sheetId"] = clean_sheet_id
+            for field in ("dataRows", "dataColumns"):
+                value = tab.get(field)
+                if value is not None:
+                    if (
+                        isinstance(value, bool)
+                        or not isinstance(value, int)
+                        or value < 0
+                    ):
+                        raise ValueError(f"{field} geçersiz")
+                    clean_tabs[-1][field] = value
+            modified_at = tab.get("modifiedAt")
+            if modified_at is not None:
+                clean_modified_at = cls._bounded_text(
+                    modified_at,
+                    "Son değiştirilme zamanı",
+                    80,
+                )
+                clean_tabs[-1]["modifiedAt"] = clean_modified_at
         return clean_tabs
 
     def cache_sheet_metadata(
@@ -658,6 +684,18 @@ class AdminRegistryStore:
                         """,
                         (now, spreadsheet_id.strip()),
                     )
+                connection.row_factory = sqlite3.Row
+                owner = connection.execute(
+                    """
+                    SELECT owner_name, owner_email
+                    FROM spreadsheet_access_history
+                    WHERE spreadsheet_id = ?
+                    """,
+                    (spreadsheet_id.strip(),),
+                ).fetchone()
+            if owner:
+                registered["ownerName"] = owner["owner_name"]
+                registered["ownerEmail"] = owner["owner_email"]
             return {"status": "granted", "sheet": registered}
 
         clean_id = spreadsheet_id.strip() if isinstance(spreadsheet_id, str) else ""
@@ -722,6 +760,30 @@ class AdminRegistryStore:
             }
             for row in rows
         ]
+
+    def detect_removed_sheets(self, limit: int = 50) -> list[dict]:
+        bounded_limit = max(1, min(int(limit), 100))
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            rows = connection.execute(
+                """
+                SELECT history.spreadsheet_id
+                FROM spreadsheet_access_history AS history
+                WHERE history.active = 1
+                    AND NOT EXISTS (
+                        SELECT 1 FROM spreadsheet_sources AS source
+                        WHERE source.spreadsheet_id = history.spreadsheet_id
+                    )
+                ORDER BY history.last_access_at
+                LIMIT ?
+                """,
+                (bounded_limit,),
+            ).fetchall()
+        removed = []
+        for row in rows:
+            result = self.check_sheet_access(row[0])
+            if result.get("status") == "revoked":
+                removed.append(result["sheet"])
+        return removed
 
     @staticmethod
     def _plan_from_row(row: sqlite3.Row) -> dict:

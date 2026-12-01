@@ -86,6 +86,7 @@ async def status(services: AppServices = Depends(get_services)):
                 else None
             ),
         },
+        "sheetDiscovery": services.sheet_discovery_worker.status(),
         "dataQualityMonitor": services.data_quality_monitor.status(),
         "morningMail": {
             "workerRunning": services.morning_mail_worker.running,
@@ -105,6 +106,14 @@ async def status(services: AppServices = Depends(get_services)):
             "chatByIp": client_usage,
         },
         "upperMindNotification": upper_mind_notification,
+    }
+
+
+@router.get("/sheet-discovery", dependencies=[Depends(require_admin)])
+async def sheet_discovery_status(services: AppServices = Depends(get_services)):
+    return {
+        **services.sheet_discovery_worker.status(),
+        "findings": services.sheet_discovery_worker.store.list_findings(limit=50),
     }
 
 

@@ -25,11 +25,31 @@ function createHarness() {
       return "Shared Operations Data";
     },
     getSheets() {
-      return [{getName: () => "Data", getMaxRows: () => 20, getMaxColumns: () => 4}];
+      return [{
+        getName: () => "Data",
+        getSheetId: () => 42,
+        getMaxRows: () => 20,
+        getMaxColumns: () => 4,
+        getLastRow: () => 12,
+        getLastColumn: () => 3,
+      }];
     },
     getSheetByName(name) {
       if (name !== "Data") return null;
       return {
+        getLastRow() {
+          return 12;
+        },
+        getLastColumn() {
+          return 3;
+        },
+        getDataRange() {
+          return {
+            getValues() {
+              return [["Name", "Value", "Date"]];
+            },
+          };
+        },
         getRange(range) {
           return {
             getValues() {
@@ -48,6 +68,11 @@ function createHarness() {
       },
     },
     DriveApp: {
+      getFileById() {
+        return {
+          getLastUpdated: () => new Date("2026-11-30T00:00:00.000Z"),
+        };
+      },
       getRootFolder() {
         return {getId: () => "root"};
       },
@@ -70,7 +95,15 @@ test("registered Sheet access requires an exact single-ID approval from the loca
       spreadsheetId,
       approvedSpreadsheetIds: [spreadsheetId],
     }))),
-    [{name: "Data", rows: 20, columns: 4}],
+    [{
+      name: "Data",
+      sheetId: "42",
+      rows: 20,
+      columns: 4,
+      dataRows: 12,
+      dataColumns: 3,
+      modifiedAt: "2026-11-30T00:00:00.000Z",
+    }],
   );
   assert.deepEqual(
     JSON.parse(JSON.stringify(context.sheetReadRange({
@@ -114,6 +147,21 @@ test("a root-named Sheet is not readable without the exact approved ID", () => {
   assert.deepEqual(searchQueries, []);
 });
 
+test("generic CSV export enforces the requested cell limit before reading values", () => {
+  const {context} = createHarness();
+
+  assert.throws(
+    () => context.sheetExportCsv({
+      spreadsheetId: "shared-sheet-id",
+      sheetName: "Data",
+      approvedSpreadsheetIds: ["shared-sheet-id"],
+      maxCells: 1,
+      maxCharacters: 100,
+    }),
+    /hücre sınırını aşıyor/,
+  );
+});
+
 test("admin can inspect one approved shared Sheet ID and GAS detects its name without Drive search", () => {
   const {context, opened, searchQueries} = createHarness();
   const spreadsheetId = "shared-sheet-id";
@@ -126,7 +174,15 @@ test("admin can inspect one approved shared Sheet ID and GAS detects its name wi
     {
       spreadsheetId,
       spreadsheetName: "Shared Operations Data",
-      tabs: [{name: "Data", rows: 20, columns: 4}],
+      tabs: [{
+        name: "Data",
+        sheetId: "42",
+        rows: 20,
+        columns: 4,
+        dataRows: 12,
+        dataColumns: 3,
+        modifiedAt: "2026-11-30T00:00:00.000Z",
+      }],
     },
   );
   assert.deepEqual(opened, [spreadsheetId]);

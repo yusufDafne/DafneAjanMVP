@@ -8,6 +8,9 @@ This guide covers the Python/API application. Read the repository-level
 - `src/nora/api/`: FastAPI application, route dependencies, schemas, and routes.
 - `src/nora/modules/`: administration, conversations, contacts, mail, monitoring,
   planning, and work domain behavior.
+- `src/nora/modules/monitoring/autonomous_discovery.py` coordinates allowlisted
+  Sheet scans, while `sheet_discovery.py` persists snapshots, event leases,
+  adaptive cadence, findings, and nightly quota usage in the shared database.
 - `src/nora/adapters/`: Google Apps Script and Gemini integrations.
 - `src/nora/platform/`: configuration, authentication context, SQLite
   connections/migrations, and the persistent work queue.
@@ -38,10 +41,22 @@ with `python -m nora.worker`.
 - Keep personal content, secrets, and raw external-service errors out of logs.
 - Never run deployment, external writes, or code execution without explicit
   operator approval.
+- Background discovery runs from 19:00–07:00 local time or while admin
+  maintenance mode is active. It only reads sources currently registered in
+  SQLite and checks access before every GAS call. Its per-night limits are 20
+  sources, 3 scans per cycle, 10 model calls, and 50,000 estimated tokens.
+- Discovery keeps row hashes and aggregate counts locally, not raw row values.
+  Gemini receives schema/change summaries only. Pending mini plans are written
+  to the repository-root `AgentPlans/`; leave those individual files visible
+  and untracked. After a plan is implemented and verified, append its full
+  contents to `AgentPlans/UygulananPlanlar.md`, then remove the individual file.
+  The combined history is eligible for normal commits. The discovery worker
+  does not modify source code.
 
 ## Validation
 
 From the repository root, install the package with `pip install -r requirements.txt`.
 Run unit tests with `python -m unittest discover -s tests -t .`; run focused
-tests with `python -m unittest tests.test_work_queue`.
+tests with `python -m unittest tests.test_work_queue` or
+`python -m unittest tests.test_sheet_discovery`.
 Do not start, stop, or restart an existing server process during development.

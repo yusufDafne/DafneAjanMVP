@@ -6,6 +6,10 @@ from nora.modules.administration.maintenance_mode import MaintenanceStore
 from nora.modules.contacts.contact_store import initialize_contact_store
 from nora.modules.conversations.agent_engine import AgentEngine
 from nora.modules.mail.scheduled_mail import MorningMailWorker, ScheduledMailStore
+from nora.modules.monitoring.autonomous_discovery import (
+    AutonomousSheetDiscoveryWorker,
+)
+from nora.modules.monitoring.sheet_discovery import SheetDiscoveryStore
 from nora.modules.monitoring.system_monitor import ProactiveDataQualityMonitor
 from nora.modules.planning.autonomous_jobs import NightlyImprovementWorker
 from nora.modules.work.reminder_scheduler import (
@@ -24,6 +28,7 @@ class AppServices:
     maintenance_store: MaintenanceStore
     client_usage_store: ClientUsageStore
     nightly_improvement_worker: NightlyImprovementWorker
+    sheet_discovery_worker: AutonomousSheetDiscoveryWorker
     data_quality_monitor: ProactiveDataQualityMonitor
     morning_mail_worker: MorningMailWorker
 
@@ -32,18 +37,32 @@ def build_services() -> AppServices:
     agent = AgentEngine()
     initialize_contact_store()
     scheduled_mail_store = ScheduledMailStore()
+    maintenance_store = MaintenanceStore()
     development_ideas = agent.development_ideas
+    discovery_store = SheetDiscoveryStore()
     return AppServices(
         agent=agent,
         reminder_store=reminder_store,
         scheduled_mail_store=scheduled_mail_store,
-        maintenance_store=MaintenanceStore(),
+        maintenance_store=maintenance_store,
         client_usage_store=ClientUsageStore(),
         nightly_improvement_worker=NightlyImprovementWorker(
             development_ideas,
             agent.review_development_ideas,
             agent.notify_upper_mind,
             nightly_maintenance=agent.run_nightly_maintenance,
+        ),
+        sheet_discovery_worker=AutonomousSheetDiscoveryWorker(
+            gas,
+            agent.admin_registry,
+            discovery_store,
+            agent.review_sheet_discovery_change,
+            agent.notify_data_quality_contact,
+            agent._notify_sheet_revocation,
+            maintenance_active=lambda: bool(
+                maintenance_store.status()["active"]
+            ),
+            reviewer_enabled=bool(agent.api_key),
         ),
         data_quality_monitor=ProactiveDataQualityMonitor(
             gas,

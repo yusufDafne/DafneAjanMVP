@@ -30,7 +30,7 @@ function loadTools(rows, files = null) {
   const searchQueries = [];
   const spreadsheet = {
     getSheetByName(name) {
-      return name === "Data_Proc"
+      return name === "Data_Proc" || name === "MonthlyPurchases"
         ? { getDataRange: () => ({ getValues: () => rows }) }
         : null;
     },
@@ -139,6 +139,21 @@ test("latest procurement is selected by date, not the last sheet row", () => {
   assert.equal(group.latest.records[0].requestNo, "ST-NEW");
   assert.equal(group.latest.records[0].amountExcludingVat, 4500);
   assert.equal(group.latestNotFuture.records[0].requestNo, "ST-OLD");
+});
+
+test("procurement report accepts a dynamically discovered tab name", () => {
+  const tools = loadTools([
+    headers,
+    record("ST-NEW", new Date("2026-05-13T00:00:00Z"), "New item", 20),
+  ]);
+
+  const result = tools.procurementGetLatest({
+    ...approvedSheet,
+    sheetName: "MonthlyPurchases",
+  });
+
+  assert.equal(result.sourceSheet, "MonthlyPurchases");
+  assert.equal(result.latestByDateType.request.latest.records[0].requestNo, "ST-NEW");
 });
 
 test("authenticated GAS gateway dispatches procurement latest action", () => {
