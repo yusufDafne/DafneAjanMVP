@@ -1,4 +1,5 @@
 from datetime import date
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -17,6 +18,7 @@ class WorkItemStatusResponse(BaseModel):
     available_at: float
     created_at: float
     cancel_requested: bool
+    result: dict[str, Any] | None = None
 
 
 class WorkItemCountsResponse(BaseModel):

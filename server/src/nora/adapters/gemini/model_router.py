@@ -11,6 +11,17 @@ from nora.platform.config import DATABASE_PATH, PROJECT_ROOT, settings
 ROOT = PROJECT_ROOT
 DEFAULT_USAGE_DB = DATABASE_PATH
 
+
+class ModelCapacityError(RuntimeError):
+    def __init__(self, retry_after_seconds: int):
+        super().__init__(
+            "No Gemini model has enough locally tracked RPM/TPM/RPD capacity "
+            f"for this request; retry after approximately "
+            f"{retry_after_seconds} seconds"
+        )
+        self.retry_after_seconds = retry_after_seconds
+
+
 DEFAULT_MODEL_LIMITS = {
     "gemini-3.5-flash-lite": {"rpm": 15, "tpm": 250000, "rpd": 500},
     "gemini-4-neon": {"rpm": 0, "tpm": 0, "rpd": 0},
@@ -330,6 +341,60 @@ class GeminiModelRouter:
                     (model, time.time() + seconds, reason[:120]),
                 )
 
+    def _local_capacity_retry_after(
+        self,
+        candidates: list[str],
+        estimated_tokens: int,
+    ) -> int:
+        now = time.time()
+        available_at = []
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            for model in candidates:
+                limits = self.limits.get(model)
+                if not limits or estimated_tokens > limits["tpm"]:
+                    continue
+                cooldown = connection.execute(
+                    "SELECT blocked_until FROM model_cooldowns WHERE model_name = ?",
+                    (model,),
+                ).fetchone()
+                rows = connection.execute(
+                    """
+                    SELECT requested_at,
+                        COALESCE(actual_tokens, estimated_tokens) AS tokens
+                    FROM model_calls
+                    WHERE model_name = ? AND requested_at >= ?
+                    ORDER BY requested_at
+                    """,
+                    (model, now - 86400),
+                ).fetchall()
+                minute_rows = [
+                    (requested_at, tokens)
+                    for requested_at, tokens in rows
+                    if requested_at >= now - 60
+                ]
+                retry_at = max(
+                    now,
+                    float(cooldown[0]) if cooldown else now,
+                )
+                if len(minute_rows) >= limits["rpm"]:
+                    index = len(minute_rows) - limits["rpm"]
+                    retry_at = max(retry_at, minute_rows[index][0] + 60)
+                minute_tokens = sum(tokens for _, tokens in minute_rows)
+                if minute_tokens + estimated_tokens > limits["tpm"]:
+                    remaining_tokens = minute_tokens
+                    for requested_at, tokens in minute_rows:
+                        remaining_tokens -= tokens
+                        retry_at = max(retry_at, requested_at + 60)
+                        if remaining_tokens + estimated_tokens <= limits["tpm"]:
+                            break
+                if len(rows) >= limits["rpd"]:
+                    index = len(rows) - limits["rpd"]
+                    retry_at = max(retry_at, rows[index][0] + 86400)
+                available_at.append(retry_at)
+        if not available_at:
+            return 86400
+        return max(1, min(86400, int(min(available_at) - now + 0.999)))
+
     def usage(self, model_name: str, now: float | None = None) -> dict[str, int]:
         model = normalize_model_name(model_name)
         current_time = time.time() if now is None else now
@@ -467,9 +532,8 @@ class GeminiModelRouter:
                 "All quota-eligible Gemini models failed or reached a rate limit; "
                 f"attempted {', '.join(attempted)}"
             ) from last_retryable_error
-        raise RuntimeError(
-            "No Gemini model has enough locally tracked RPM/TPM/RPD capacity "
-            "for this request"
+        raise ModelCapacityError(
+            self._local_capacity_retry_after(candidates, estimated_tokens)
         )
 
     @staticmethod

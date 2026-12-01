@@ -87,6 +87,21 @@ class AdminRegistryStoreTests(unittest.TestCase):
             ["Sheet 5", "Sheet 4", "Sheet 3", "Sheet 2", "Sheet 1"],
         )
 
+    def test_sheets_can_be_paginated_for_full_indexing(self):
+        for index in range(5):
+            self.store.register_sheet(
+                f"sheet-identifier-{index:012d}",
+                f"Sheet {index}",
+                "Test",
+            )
+
+        page = self.store.list_sheets(limit=2, offset=2)
+
+        self.assertEqual(
+            [sheet["displayName"] for sheet in page],
+            ["Sheet 2", "Sheet 3"],
+        )
+
     def test_invalid_sheet_id_and_empty_plan_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "Spreadsheet ID"):
             self.store.register_sheet("short", "Test", "Amaç")
@@ -314,6 +329,30 @@ class AdminRegistryStoreTests(unittest.TestCase):
             "IdariKadro",
         )
 
+    def test_registered_sources_can_be_found_by_indexed_headers(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+        self.store.register_sheet(
+            spreadsheet_id,
+            "Operasyon kayıtları",
+            "Operasyon verisi",
+            tabs=[{
+                "name": "Kayıtlar",
+                "rows": 100,
+                "columns": 3,
+                "headers": ["Fatura No", "Tutar", "Tarih"],
+                "headersTruncated": False,
+            }],
+        )
+
+        results = self.store.search_sheets("fatura tutar")
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["spreadsheetId"], spreadsheet_id)
+        self.assertEqual(
+            results[0]["tabs"][0]["headers"],
+            ["Fatura No", "Tutar", "Tarih"],
+        )
+
     def test_invalid_tab_metadata_does_not_register_a_source(self):
         spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
 
@@ -361,6 +400,42 @@ class AdminRegistryStoreTests(unittest.TestCase):
             gas_call.await_args.args[1]["approvedSpreadsheetIds"],
             [spreadsheet_id],
         )
+
+    def test_agent_context_is_bounded_to_relevant_registered_tabs(self):
+        context = {
+            "displayName": "Operations",
+            "description": "Approved workbook",
+            "tabs": [{"name": "Operations"}, {"name": "Lookups"}],
+            "tabProfiles": [
+                {
+                    "name": "Operations",
+                    "contextText": "Hours: tür=number, boş=%0.0, hata=%1.0.",
+                },
+                {
+                    "name": "Lookups",
+                    "contextText": "Status: tür=text, boş=%0.0, hata=%0.0.",
+                },
+                {
+                    "name": "Removed",
+                    "contextText": "Stale profile must not be attached.",
+                },
+            ],
+        }
+
+        result = AgentEngine._bounded_sheet_agent_context(
+            context,
+            [{"name": "Operations"}, {"name": "Lookups"}],
+            "hours",
+        )
+
+        self.assertEqual(result["profiledTabs"], 2)
+        self.assertEqual([tab["name"] for tab in result["tabs"]], [
+            "Operations",
+            "Lookups",
+        ])
+        self.assertIn("Hours: tür=number", result["tabs"][0]["context"])
+        self.assertNotIn("Removed", str(result))
+        self.assertFalse(result["contentStored"])
 
     def test_admin_feedback_capabilities_activate_without_agent_proposals(self):
         store = AgentCapabilityStore(

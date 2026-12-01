@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import unicodedata
+import uuid
 from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -22,6 +23,14 @@ from nora.modules.monitoring.sheet_discovery import (
     SheetDiscoveryStore,
     fingerprint,
 )
+from nora.modules.monitoring.source_context_index import (
+    SheetContextIndex,
+    aggregate_profile_batches,
+)
+from nora.modules.monitoring.index_retry import (
+    DAILY_QUOTA_RETRY_SECONDS,
+    index_rate_limit_delay as _index_rate_limit_delay,
+)
 from nora.modules.planning.autonomous_jobs import (
     NIGHTLY_REVIEW_HOUR,
     _is_night_mode,
@@ -34,6 +43,10 @@ LOGGER = logging.getLogger(__name__)
 MAX_SOURCES_PER_NIGHT = 20
 MAX_SCANS_PER_CYCLE = 3
 MAX_EVENTS_PER_CYCLE = 10
+MAX_TEMPLATE_AI_CALLS = MAX_NIGHTLY_AI_CALLS
+MAX_TEMPLATE_AI_ESTIMATED_TOKENS = MAX_NIGHTLY_ESTIMATED_TOKENS
+MAX_AI_EVIDENCE_CHARS_PER_CALL = 20_000
+MAX_AI_SOURCE_TAB_CATALOG = 20
 IDLE_POLL_SECONDS = 300
 ACTIVE_POLL_SECONDS = 60
 PLAN_DIRECTORY = PROJECT_ROOT / "AgentPlans"
@@ -142,10 +155,14 @@ class AutonomousSheetDiscoveryWorker:
         reviewer: Callable[[dict, dict], Awaitable[dict]],
         notify_finding: Callable[[str, str], Awaitable[dict]] | None = None,
         notify_revocation: Callable[[dict], Awaitable[None]] | None = None,
+        context_reviewer: Callable[[dict], Awaitable[dict]] | None = None,
+        notify_ai_quota: Callable[..., Awaitable[dict]] | None = None,
         *,
         maintenance_active: Callable[[], bool] | None = None,
         reviewer_enabled: bool = True,
         plans_dir: Path | None = None,
+        context_index: SheetContextIndex | None = None,
+        record_context_mismatch: Callable[[dict], None] | None = None,
     ):
         self.gas = gas_client
         self.registry = registry
@@ -153,10 +170,18 @@ class AutonomousSheetDiscoveryWorker:
         self.reviewer = reviewer
         self.notify_finding = notify_finding
         self.notify_revocation = notify_revocation
+        self.context_reviewer = context_reviewer
+        self.notify_ai_quota = notify_ai_quota
         self.maintenance_active = maintenance_active or (lambda: False)
         self.reviewer_enabled = reviewer_enabled
         self.plans_dir = plans_dir or PLAN_DIRECTORY
+        self.context_index = context_index or SheetContextIndex()
+        self.record_context_mismatch = record_context_mismatch
         self._stop_event = asyncio.Event()
+        self._index_stop_event = asyncio.Event()
+        self._activity_lock = asyncio.Lock()
+        self._template_index_task: asyncio.Task | None = None
+        self._template_index_job: dict | None = None
         self.running = False
         self.last_cycle: dict | None = None
 
@@ -164,6 +189,14 @@ class AutonomousSheetDiscoveryWorker:
         self,
         run_date: str | None = None,
         now: datetime | None = None,
+    ) -> dict:
+        async with self._activity_lock:
+            return await self._run_cycle(run_date, now)
+
+    async def _run_cycle(
+        self,
+        run_date: str | None,
+        now: datetime | None,
     ) -> dict:
         current = now or datetime.now().astimezone()
         date_key = run_date or _night_session_date(current).isoformat()
@@ -186,6 +219,13 @@ class AutonomousSheetDiscoveryWorker:
         scanned = 0
         changed = 0
         failed = 0
+        context_profiled_tabs = 0
+        context_changes = 0
+        retry_after_seconds = None
+        retry_reason = None
+        ai_reviewed_sources = 0
+        ai_reviewed_tabs = 0
+        ai_review_failures = 0
 
         for _ in range(scan_limit):
             source = self.store.claim_next_source(now=current.timestamp())
@@ -195,27 +235,868 @@ class AutonomousSheetDiscoveryWorker:
             scanned += result["scanned"]
             changed += result["changed"]
             failed += result["failed"]
+            context_profiled_tabs += result.get("profiledTabs", 0)
+            context_changes += result.get("contextChanges", 0)
+            ai_reviewed_sources += result.get("aiReviewedSources", 0)
+            ai_reviewed_tabs += result.get("aiReviewedTabs", 0)
+            ai_review_failures += result.get("aiReviewFailures", 0)
+            if result.get("retryAfterSeconds"):
+                retry_after_seconds = result["retryAfterSeconds"]
+                retry_reason = result.get("retryReason", "gas_rate_limit")
+                break
 
-        reviewed, review_failures = await self._review_pending_events(date_key)
+        if retry_after_seconds:
+            reviewed, review_failures = 0, 0
+            review_pause_reason = retry_reason or "gas_rate_limit"
+        else:
+            reviewed, review_failures, review_pause_reason = (
+                await self._review_pending_events(date_key)
+            )
         notified = await self._notify_pending_findings()
         result = {
             "runDate": date_key,
             "scanned": scanned,
             "changed": changed,
             "failed": failed,
+            "contextProfiledTabs": context_profiled_tabs,
+            "contextChanges": context_changes,
+            "aiReviewedSources": ai_reviewed_sources,
+            "aiReviewedTabs": ai_reviewed_tabs,
+            "aiReviewFailures": ai_review_failures,
             "reviewedEvents": reviewed,
             "reviewFailures": review_failures,
+            "reviewPauseReason": review_pause_reason,
+            "retryAfterSeconds": retry_after_seconds,
             "notificationsSent": notified,
             "revokedAccessAlerts": revoked_alerts,
-            "maintenanceOverride": bool(self.maintenance_active()),
+            "maintenanceActive": bool(self.maintenance_active()),
             "usage": self.store.nightly_usage(date_key),
         }
         self.last_cycle = result
+        LOGGER.info(
+            "Autonomous discovery cycle complete: scanned=%d changed=%d "
+            "failed=%d context_tabs=%d context_changes=%d reviewed=%d; "
+            "AI calls=%d estimated tokens=%d",
+            scanned,
+            changed,
+            failed,
+            context_profiled_tabs,
+            context_changes,
+            reviewed,
+            result["usage"]["ai_calls"],
+            result["usage"]["estimated_tokens"],
+        )
         return result
+
+    async def request_template_index(self, ai_review: bool = True) -> dict:
+        if (
+            self._template_index_task is not None
+            and not self._template_index_task.done()
+        ):
+            return self._template_index_status()
+
+        sources = []
+        offset = 0
+        while True:
+            batch = self.registry.list_sheets(limit=100, offset=offset)
+            if not batch:
+                break
+            sources.extend(batch)
+            offset += len(batch)
+            if len(batch) < 100:
+                break
+
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        self._template_index_job = {
+            "jobId": uuid.uuid4().hex,
+            "status": "queued" if sources else "completed",
+            "requestedAt": now,
+            "startedAt": None,
+            "completedAt": now if not sources else None,
+            "totalSources": len(sources),
+            "aiReviewEnabled": bool(ai_review),
+            "processedSources": 0,
+            "indexedSources": 0,
+            "failedSources": 0,
+            "currentSource": None,
+            "gasRequests": 0,
+            "geminiRequests": 0,
+            "estimatedTokens": 0,
+            "aiReviewSources": 0,
+            "aiReviewedTabs": 0,
+            "aiReviewFailures": 0,
+            "aiReviewSkippedSources": 0,
+            "aiSourceNotesStored": 0,
+            "aiQuotaWaitSeconds": 0,
+            "aiQuotaNotified": False,
+            "aiReviewStatus": "queued" if ai_review else "disabled",
+            "aiReviewOutcomes": [],
+            "profiledTabs": 0,
+            "profiledColumns": 0,
+            "profiledRows": 0,
+            "incompleteHeaderTabs": 0,
+            "contextChanges": 0,
+            "contextIdeaFailures": 0,
+            "retryCount": 0,
+            "retryAt": None,
+            "lastErrorType": None,
+        }
+        if sources:
+            self._index_stop_event.clear()
+            job_id = self._template_index_job["jobId"]
+            self._template_index_task = asyncio.create_task(
+                self._run_template_index(job_id, sources),
+                name=f"sheet-template-index-{job_id[:8]}",
+            )
+            LOGGER.info(
+                "Admin template-index job %s queued: sources=%d; "
+                "Gemini calls=0; estimated tokens=0",
+                job_id,
+                len(sources),
+            )
+        else:
+            LOGGER.info("Admin template-index request skipped: no registered sources")
+        return self._template_index_status()
+
+    async def run_template_index_job(
+        self,
+        ai_review: bool = True,
+    ) -> dict:
+        await self.request_template_index(ai_review=ai_review)
+        task = self._template_index_task
+        if task is not None:
+            await task
+        return self._template_index_status()
+
+    async def _run_template_index(
+        self,
+        job_id: str,
+        sources: list[dict],
+    ) -> None:
+        job = self._template_index_job
+        if job is None or job["jobId"] != job_id:
+            return
+        await self._activity_lock.acquire()
+        job["status"] = "running"
+        job["startedAt"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        LOGGER.info(
+            "Admin template-index job %s started: %d registered spreadsheets",
+            job_id,
+            len(sources),
+        )
+        try:
+            for index, source in enumerate(sources, start=1):
+                if self._index_stop_event.is_set():
+                    job["status"] = "paused"
+                    break
+
+                spreadsheet_id = source["spreadsheetId"]
+                display_name = source["displayName"]
+                job["currentSource"] = display_name
+                LOGGER.info(
+                    "Template-index job %s: source %d/%d (%s)",
+                    job_id,
+                    index,
+                    len(sources),
+                    display_name,
+                )
+                attempt = 0
+                while True:
+                    if self._index_stop_event.is_set():
+                        job["status"] = "paused"
+                        break
+                    access = self.registry.check_sheet_access(spreadsheet_id)
+                    if access.get("status") != "granted":
+                        job["failedSources"] += 1
+                        job["processedSources"] += 1
+                        job["lastErrorType"] = "AccessNotGranted"
+                        if access.get("status") == "revoked":
+                            await self._notify_revocation(access.get("sheet") or {})
+                        LOGGER.warning(
+                            "Template-index job %s skipped %s: access not granted",
+                            job_id,
+                            display_name,
+                        )
+                        break
+
+                    attempt += 1
+                    job["gasRequests"] += 1
+                    try:
+                        tabs = await self.gas.call(
+                            "sheet_get_metadata",
+                            {"spreadsheetId": spreadsheet_id},
+                        )
+                        tabs = _validate_tab_metadata(tabs)
+                        self.registry.cache_sheet_metadata(spreadsheet_id, tabs)
+                        profile_result = await self._profile_registered_tabs(
+                            job,
+                            source,
+                            tabs,
+                        )
+                        if profile_result is None:
+                            break
+                        self.context_index.save_source_context(
+                            spreadsheet_id,
+                            display_name,
+                            str(source.get("description") or ""),
+                            tabs,
+                            _modified_at(tabs),
+                        )
+                        self.registry.cache_sheet_metadata(spreadsheet_id, tabs)
+                        try:
+                            await self._review_source_context(job, source)
+                        except Exception as error:
+                            job["aiReviewFailures"] += 1
+                            job["aiReviewStatus"] = "completed_with_errors"
+                            LOGGER.error(
+                                "Template-index job %s AI context review failed "
+                                "for %s (%s)",
+                                job_id,
+                                display_name,
+                                type(error).__name__,
+                            )
+                        outcome = job.get("aiReviewStatus")
+                        if outcome and outcome not in {
+                            "queued",
+                            "running",
+                            "paused",
+                        }:
+                            job["aiReviewOutcomes"].append(outcome)
+                    except Exception as error:
+                        retry_delay = _index_rate_limit_delay(error, attempt)
+                        if retry_delay is None:
+                            job["failedSources"] += 1
+                            job["processedSources"] += 1
+                            job["lastErrorType"] = type(error).__name__
+                            LOGGER.error(
+                                "Template-index job %s failed for %s (%s)",
+                                job_id,
+                                display_name,
+                                type(error).__name__,
+                            )
+                            if _is_access_denied(error):
+                                await self._notify_revocation(
+                                    access.get("sheet") or {}
+                                )
+                            break
+
+                        job["status"] = "paused"
+                        job["retryCount"] += 1
+                        job["retryAt"] = (
+                            datetime.now().astimezone()
+                            + timedelta(seconds=retry_delay)
+                        ).isoformat(timespec="seconds")
+                        job["lastErrorType"] = type(error).__name__
+                        LOGGER.warning(
+                            "Template-index job %s paused at %s for API quota "
+                            "(attempt=%d, retry_in=%ds, retry_at=%s)",
+                            job_id,
+                            display_name,
+                            attempt,
+                            retry_delay,
+                            job["retryAt"],
+                        )
+                        if await self._wait_for_index_retry(retry_delay):
+                            job["status"] = "running"
+                            job["retryAt"] = None
+                            LOGGER.info(
+                                "Template-index job %s resuming at %s",
+                                job_id,
+                                display_name,
+                            )
+                            continue
+                        break
+
+                    job["indexedSources"] += 1
+                    job["processedSources"] += 1
+                    job["lastErrorType"] = None
+                    LOGGER.info(
+                        "Template-index job %s indexed %s: tabs=%d "
+                        "profiled_columns=%d profiled_rows=%d context_changes=%d",
+                        job_id,
+                        display_name,
+                        len(tabs),
+                        profile_result["columns"],
+                        profile_result["rows"],
+                        profile_result["changes"],
+                    )
+                    for tab_index, tab in enumerate(tabs, start=1):
+                        LOGGER.info(
+                            "Template-index job %s: tab %d/%d (%s; "
+                            "rows=%d columns=%d indexed_headers=%d)",
+                            job_id,
+                            tab_index,
+                            len(tabs),
+                            tab["name"],
+                            tab.get("dataRows", 0),
+                            tab.get("dataColumns", 0),
+                            len(tab.get("headers", [])),
+                        )
+                    break
+
+                if job["status"] == "paused":
+                    break
+
+            if job["status"] != "paused":
+                outcomes = set(job["aiReviewOutcomes"])
+                if not job["aiReviewEnabled"]:
+                    job["aiReviewStatus"] = "disabled"
+                elif job["aiReviewFailures"]:
+                    job["aiReviewStatus"] = "completed_with_errors"
+                elif "budget_exhausted" in outcomes:
+                    job["aiReviewStatus"] = "budget_exhausted"
+                elif job["aiReviewSources"]:
+                    job["aiReviewStatus"] = (
+                        "completed_with_skips"
+                        if outcomes.intersection({
+                            "current",
+                            "skipped_api_unavailable",
+                            "skipped_no_profile",
+                        })
+                        else "completed"
+                    )
+                elif "current" in outcomes:
+                    job["aiReviewStatus"] = "current"
+                elif "skipped_api_unavailable" in outcomes:
+                    job["aiReviewStatus"] = "skipped_api_unavailable"
+                elif "skipped_no_profile" in outcomes:
+                    job["aiReviewStatus"] = "skipped_no_profile"
+                else:
+                    job["aiReviewStatus"] = "not_run"
+                job["status"] = (
+                    "completed_with_errors"
+                    if (
+                        job["failedSources"]
+                        or job["incompleteHeaderTabs"]
+                        or job["contextIdeaFailures"]
+                        or job["aiReviewFailures"]
+                    )
+                    else "completed"
+                )
+                job["completedAt"] = datetime.now().astimezone().isoformat(
+                    timespec="seconds"
+                )
+                job["currentSource"] = None
+            LOGGER.info(
+                "Admin template-index job %s %s: indexed=%d failed=%d "
+                "processed=%d/%d GAS requests=%d profile_tabs=%d "
+                "profile_columns=%d profile_rows=%d incomplete_headers=%d "
+                "context_changes=%d AI_sources=%d AI_tabs=%d "
+                "AI_failures=%d Gemini_requests=%d estimated_tokens=%d",
+                job_id,
+                job["status"],
+                job["indexedSources"],
+                job["failedSources"],
+                job["processedSources"],
+                job["totalSources"],
+                job["gasRequests"],
+                job["profiledTabs"],
+                job["profiledColumns"],
+                job["profiledRows"],
+                job["incompleteHeaderTabs"],
+                job["contextChanges"],
+                job["aiReviewSources"],
+                job["aiReviewedTabs"],
+                job["aiReviewFailures"],
+                job["geminiRequests"],
+                job["estimatedTokens"],
+            )
+        except Exception as error:
+            job["status"] = "failed"
+            job["lastErrorType"] = type(error).__name__
+            job["completedAt"] = datetime.now().astimezone().isoformat(
+                timespec="seconds"
+            )
+            LOGGER.exception(
+                "Admin template-index job %s stopped unexpectedly",
+                job_id,
+            )
+        finally:
+            if job["status"] != "paused":
+                job["currentSource"] = None
+            self._activity_lock.release()
+
+    def _template_index_status(self) -> dict:
+        if self._template_index_job is None:
+            return {"status": "idle"}
+        return dict(self._template_index_job)
+
+    async def _wait_for_index_retry(self, delay_seconds: int) -> bool:
+        try:
+            await asyncio.wait_for(
+                self._index_stop_event.wait(),
+                timeout=delay_seconds,
+            )
+        except asyncio.TimeoutError:
+            return True
+        return False
+
+    @staticmethod
+    def _new_ai_review_job(
+        job_id: str,
+        *,
+        enabled: bool,
+        nightly_run_date: str | None = None,
+    ) -> dict:
+        return {
+            "jobId": job_id,
+            "aiReviewEnabled": enabled,
+            "nightlyRunDate": nightly_run_date,
+            "aiReviewSkippedSources": 0,
+            "aiReviewFailures": 0,
+            "aiReviewStatus": "queued" if enabled else "disabled",
+            "geminiRequests": 0,
+            "estimatedTokens": 0,
+            "status": "running",
+            "retryCount": 0,
+            "retryAt": None,
+            "lastErrorType": None,
+            "aiQuotaWaitSeconds": 0,
+            "aiQuotaRetryAfterSeconds": None,
+            "aiQuotaNotified": False,
+            "aiReviewedTabs": 0,
+            "aiReviewSources": 0,
+            "aiSourceNotesStored": 0,
+            "aiReviewOutcomes": [],
+        }
+
+    async def _run_nightly_ai_review(self, job: dict, source: dict) -> None:
+        try:
+            await self._review_source_context(job, source)
+        except Exception as error:
+            job["aiReviewFailures"] += 1
+            job["aiReviewStatus"] = "completed_with_errors"
+            LOGGER.error(
+                "Nightly AI context review failed for %s (%s)",
+                source["displayName"],
+                type(error).__name__,
+            )
+
+    async def _review_source_context(self, job: dict, source: dict) -> None:
+        if not job["aiReviewEnabled"]:
+            job["aiReviewSkippedSources"] += 1
+            job["aiReviewStatus"] = "disabled"
+            return
+        if not self.reviewer_enabled or self.context_reviewer is None:
+            job["aiReviewSkippedSources"] += 1
+            job["aiReviewStatus"] = "skipped_api_unavailable"
+            LOGGER.info(
+                "Template-index job %s skipped AI context review for %s: "
+                "reviewer or API key unavailable",
+                job["jobId"],
+                source["displayName"],
+            )
+            return
+
+        evidence = self.context_index.ai_review_evidence(source["spreadsheetId"])
+        if evidence is None or not evidence["evidence"]["tabs"]:
+            job["aiReviewSkippedSources"] += 1
+            job["aiReviewStatus"] = "skipped_no_profile"
+            return
+        if not evidence["due"]:
+            job["aiReviewSkippedSources"] += 1
+            job["aiReviewStatus"] = "current"
+            LOGGER.info(
+                "Template-index job %s reused current AI notes for %s",
+                job["jobId"],
+                source["displayName"],
+            )
+            return
+
+        groups = []
+        current_group = []
+        source_evidence = evidence["evidence"]
+        source_tab_catalog = [
+            {
+                "name": tab["name"][:100],
+                "sampledRows": tab["sampledRows"],
+                "columnCount": len(tab["columns"]),
+                "headersComplete": tab["headersComplete"],
+                "columnsTruncated": tab["columnsTruncated"],
+            }
+            for tab in source_evidence["tabs"][:MAX_AI_SOURCE_TAB_CATALOG]
+        ]
+        review_base = {
+            "displayName": source_evidence["displayName"],
+            "description": source_evidence["description"],
+            "sourceTabCount": len(source_evidence["tabs"]),
+            "sourceTabCatalogTruncated": (
+                len(source_evidence["tabs"]) > MAX_AI_SOURCE_TAB_CATALOG
+            ),
+            "sourceTabCatalog": source_tab_catalog,
+        }
+        for tab in source_evidence["tabs"]:
+            trial = current_group + [tab]
+            trial_size = len(json.dumps(
+                {**review_base, "tabs": trial},
+                ensure_ascii=False,
+            ))
+            if current_group and trial_size > MAX_AI_EVIDENCE_CHARS_PER_CALL:
+                groups.append(current_group)
+                current_group = [tab]
+            else:
+                current_group = trial
+            if len(json.dumps(current_group, ensure_ascii=False)) > (
+                MAX_AI_EVIDENCE_CHARS_PER_CALL
+            ):
+                job["aiReviewFailures"] += 1
+                job["aiReviewStatus"] = "failed_oversized_profile"
+                LOGGER.error(
+                    "Template-index job %s cannot review oversized profile %s/%s",
+                    job["jobId"],
+                    source["displayName"],
+                    tab["name"],
+                )
+                return
+        if current_group:
+            groups.append(current_group)
+
+        source_note = None
+        last_model_name = ""
+        reviewed_tab_count = 0
+        for group_index, group in enumerate(groups, start=1):
+            safe_evidence = {**review_base, "tabs": group}
+            serialized_size = len(json.dumps(safe_evidence, ensure_ascii=False))
+            estimated_tokens = (serialized_size + 2) // 3 + 1800
+            if (
+                job["geminiRequests"] >= MAX_TEMPLATE_AI_CALLS
+                or job["estimatedTokens"] + estimated_tokens
+                > MAX_TEMPLATE_AI_ESTIMATED_TOKENS
+            ):
+                job["aiReviewSkippedSources"] += 1
+                job["aiReviewStatus"] = "budget_exhausted"
+                LOGGER.warning(
+                    "Template-index job %s AI budget exhausted before %s "
+                    "group %d/%d",
+                    job["jobId"],
+                    source["displayName"],
+                    group_index,
+                    len(groups),
+                )
+                return
+            nightly_run_date = job.get("nightlyRunDate")
+            if nightly_run_date and not self.store.reserve_nightly_ai_call(
+                nightly_run_date,
+                estimated_tokens,
+            ):
+                job["aiReviewSkippedSources"] += 1
+                job["aiReviewStatus"] = "budget_exhausted"
+                LOGGER.warning(
+                    "Nightly discovery AI budget exhausted for %s",
+                    source["displayName"],
+                )
+                return
+            attempt = 0
+            while True:
+                if self._index_stop_event.is_set():
+                    job["status"] = "paused"
+                    job["aiReviewStatus"] = "paused"
+                    return
+                attempt += 1
+                job["geminiRequests"] += 1
+                job["estimatedTokens"] += estimated_tokens
+                try:
+                    review = await self.context_reviewer(safe_evidence)
+                    if not isinstance(review, dict):
+                        raise ValueError("AI context review is not an object")
+                    if (
+                        not isinstance(review.get("sourceNote"), dict)
+                        or not isinstance(review.get("tabs"), list)
+                        or len(review["tabs"]) != len(group)
+                    ):
+                        raise ValueError("AI context review shape is invalid")
+                    self.context_index.save_ai_context_notes(
+                        source["spreadsheetId"],
+                        evidence["sourceFingerprint"],
+                        None,
+                        review["tabs"],
+                        str(review.get("model") or ""),
+                    )
+                    source_note = review["sourceNote"]
+                    last_model_name = str(review.get("model") or "")
+                    reviewed_tab_count += len(group)
+                    job["aiReviewedTabs"] += len(group)
+                    job["aiReviewStatus"] = "running"
+                    LOGGER.info(
+                        "Template-index job %s AI context reviewed %s "
+                        "(group %d/%d, tabs=%d, model=%s)",
+                        job["jobId"],
+                        source["displayName"],
+                        group_index,
+                        len(groups),
+                        len(group),
+                        review.get("model", "unknown"),
+                    )
+                    break
+                except Exception as error:
+                    retry_delay = _index_rate_limit_delay(error, attempt)
+                    if retry_delay is None:
+                        job["aiReviewFailures"] += 1
+                        job["aiReviewStatus"] = "completed_with_errors"
+                        LOGGER.error(
+                            "Template-index job %s AI context review failed "
+                            "for %s (%s)",
+                            job["jobId"],
+                            source["displayName"],
+                            type(error).__name__,
+                        )
+                        return
+
+                    job["status"] = "paused"
+                    job["retryCount"] += 1
+                    job["aiQuotaWaitSeconds"] += retry_delay
+                    job["retryAt"] = (
+                        datetime.now().astimezone()
+                        + timedelta(seconds=retry_delay)
+                    ).isoformat(timespec="seconds")
+                    job["lastErrorType"] = type(error).__name__
+                    LOGGER.warning(
+                        "Template-index job %s waiting for Gemini quota "
+                        "(source=%s, attempt=%d, wait=%ds, retry_at=%s)",
+                        job["jobId"],
+                        source["displayName"],
+                        attempt,
+                        retry_delay,
+                        job["retryAt"],
+                    )
+                    if (
+                        job["aiQuotaWaitSeconds"] >= 3600
+                        and not job["aiQuotaNotified"]
+                        and self.notify_ai_quota is not None
+                    ):
+                        try:
+                            await self.notify_ai_quota("service_outage", "Gemini")
+                            job["aiQuotaNotified"] = True
+                        except Exception as notify_error:
+                            LOGGER.error(
+                                "Could not notify upper mind about Gemini quota "
+                                "wait (%s)",
+                                type(notify_error).__name__,
+                            )
+                    if nightly_run_date:
+                        job["aiQuotaRetryAfterSeconds"] = retry_delay
+                        job["aiReviewStatus"] = "quota_deferred"
+                        return
+                    if not await self._wait_for_index_retry(retry_delay):
+                        job["aiReviewStatus"] = "paused"
+                        return
+                    job["status"] = "running"
+                    job["retryAt"] = None
+                    LOGGER.info(
+                        "Template-index job %s resuming Gemini review for %s",
+                        job["jobId"],
+                        source["displayName"],
+                    )
+
+        if source_note is None or reviewed_tab_count != len(source_evidence["tabs"]):
+            return
+        try:
+            self.context_index.save_ai_context_notes(
+                source["spreadsheetId"],
+                evidence["sourceFingerprint"],
+                source_note,
+                [],
+                last_model_name or "unknown",
+            )
+        except Exception as error:
+            job["aiReviewFailures"] += 1
+            job["aiReviewStatus"] = "completed_with_errors"
+            LOGGER.error(
+                "Template-index job %s could not save source AI note for %s "
+                "(%s)",
+                job["jobId"],
+                source["displayName"],
+                type(error).__name__,
+            )
+            return
+        job["aiReviewSources"] += 1
+        job["aiSourceNotesStored"] += 1
+        job["aiReviewStatus"] = "completed"
+
+    async def _profile_registered_tabs(
+        self,
+        job: dict,
+        source: dict,
+        tabs: list[dict],
+    ) -> dict | None:
+        spreadsheet_id = source["spreadsheetId"]
+        log_label = job.get("logLabel", "Template-index job")
+        totals = {
+            "tabs": 0,
+            "columns": 0,
+            "rows": 0,
+            "changes": 0,
+            "incompleteHeaders": 0,
+        }
+        for tab_index, tab in enumerate(tabs, start=1):
+            expected_rows = max(tab["dataRows"] - 1, 0)
+            if tab["dataColumns"] == 0:
+                batches = []
+            else:
+                start_rows = (
+                    [2]
+                    if expected_rows == 0
+                    else range(2, tab["dataRows"] + 1, 500)
+                )
+                batches = []
+                for start_row in start_rows:
+                    if self._index_stop_event.is_set():
+                        job["status"] = "paused"
+                        return None
+                    requested_rows = (
+                        1
+                        if expected_rows == 0
+                        else min(500, tab["dataRows"] - start_row + 1)
+                    )
+                    params = {
+                        "spreadsheetId": spreadsheet_id,
+                        "sheetName": tab["name"],
+                        "startRow": start_row,
+                        "rowCount": requested_rows,
+                    }
+                    attempt = 0
+                    while True:
+                        if self._index_stop_event.is_set():
+                            job["status"] = "paused"
+                            return None
+                        attempt += 1
+                        job["gasRequests"] += 1
+                        try:
+                            batch = await self.gas.call(
+                                "sheet_profile_batch",
+                                params,
+                            )
+                            break
+                        except Exception as error:
+                            retry_delay = _index_rate_limit_delay(error, attempt)
+                            if retry_delay is None:
+                                raise
+                            job["status"] = "paused"
+                            job["retryCount"] += 1
+                            job["retryAt"] = (
+                                datetime.now().astimezone()
+                                + timedelta(seconds=retry_delay)
+                            ).isoformat(timespec="seconds")
+                            job["lastErrorType"] = type(error).__name__
+                            LOGGER.warning(
+                                "%s %s paused while profiling "
+                                "%s/%s at API quota "
+                                "(attempt=%d, retry_in=%ds, retry_at=%s)",
+                                log_label,
+                                job["jobId"],
+                                source["displayName"],
+                                tab["name"],
+                                attempt,
+                                retry_delay,
+                                job["retryAt"],
+                            )
+                            if not await self._wait_for_index_retry(retry_delay):
+                                return None
+                            job["status"] = "running"
+                            job["retryAt"] = None
+                            LOGGER.info(
+                                "%s %s resuming profile "
+                                "%s/%s",
+                                log_label,
+                                job["jobId"],
+                                source["displayName"],
+                                tab["name"],
+                            )
+                    if (
+                        not isinstance(batch, dict)
+                        or batch.get("sheetName") != tab["name"]
+                        or batch.get("startRow") != start_row
+                        or batch.get("rowCount") != (
+                            0 if expected_rows == 0 else requested_rows
+                        )
+                        or batch.get("dataColumns") != tab["dataColumns"]
+                    ):
+                        raise ValueError("Invalid or stale Sheet profile batch")
+                    batches.append(batch)
+
+            profile = aggregate_profile_batches(tab, batches)
+            stored = self.context_index.save_tab_profile(
+                spreadsheet_id,
+                tab,
+                profile,
+            )
+            clean_profile = stored["profile"]
+            tab["headers"] = [
+                column["header"]
+                for column in clean_profile["columns"]
+            ]
+            tab["headersTruncated"] = clean_profile["columnsTruncated"]
+            tab["profileStatus"] = (
+                "complete"
+                if clean_profile["headersComplete"]
+                else "partial"
+            )
+            tab["contextText"] = stored["contextText"]
+            mismatches = stored["mismatches"]
+            job["profiledTabs"] += 1
+            job["profiledColumns"] += len(clean_profile["columns"])
+            job["profiledRows"] += clean_profile["sampledRows"]
+            if not clean_profile["headersComplete"]:
+                job["incompleteHeaderTabs"] = (
+                    job.get("incompleteHeaderTabs", 0) + 1
+                )
+            job["contextChanges"] += len(mismatches)
+            totals["tabs"] += 1
+            totals["columns"] += len(clean_profile["columns"])
+            totals["rows"] += clean_profile["sampledRows"]
+            totals["changes"] += len(mismatches)
+            totals["incompleteHeaders"] += int(
+                not clean_profile["headersComplete"]
+            )
+            LOGGER.info(
+                "%s %s: tab %d/%d profiled (%s; "
+                "rows=%d/%d columns=%d headers_complete=%s blank_rows=%d "
+                "context_changes=%d)",
+                log_label,
+                job["jobId"],
+                tab_index,
+                len(tabs),
+                tab["name"],
+                clean_profile["sampledRows"],
+                expected_rows,
+                len(clean_profile["columns"]),
+                clean_profile["headersComplete"],
+                clean_profile["blankRows"],
+                len(mismatches),
+            )
+            for mismatch in mismatches:
+                if self.record_context_mismatch is None:
+                    continue
+                try:
+                    self.record_context_mismatch({
+                        "source": source,
+                        "tab": tab,
+                        "mismatch": mismatch,
+                    })
+                except Exception:
+                    job["contextIdeaFailures"] += 1
+                    LOGGER.exception(
+                        "%s could not record a context improvement idea "
+                        "(source=%s, tab=%s, column=%s)",
+                        log_label,
+                        source["displayName"],
+                        tab["name"],
+                        mismatch["columnIndex"],
+                    )
+        return totals
 
     async def _scan_source(self, source: dict, run_date: str) -> dict:
         spreadsheet_id = source["spreadsheet_id"]
         lease_owner = source["leaseOwner"]
+        ai_source = {
+            "spreadsheetId": spreadsheet_id,
+            "displayName": (
+                source.get("display_name")
+                or source.get("displayName")
+                or spreadsheet_id
+            ),
+            "description": source.get("description") or "",
+        }
         access = {}
         try:
             cached = self.registry.cached_sheet_metadata(spreadsheet_id)
@@ -242,6 +1123,14 @@ class AutonomousSheetDiscoveryWorker:
             )
             state = self.store.source_state(spreadsheet_id)
             has_snapshots = bool(self.store.snapshot_names(spreadsheet_id))
+            context = self.context_index.get_source_context(spreadsheet_id)
+            context_stale = (
+                context is None
+                or bool(
+                    modified_at
+                    and modified_at != context.get("modifiedAt")
+                )
+            )
             if (
                 state
                 and state.get("last_scan_at") is not None
@@ -249,6 +1138,7 @@ class AutonomousSheetDiscoveryWorker:
                 and modified_at == state.get("last_modified_at")
                 and inventory_unchanged
                 and has_snapshots
+                and not context_stale
             ):
                 self.registry.cache_sheet_metadata(spreadsheet_id, tabs)
                 self.store.record_unchanged_scan(
@@ -257,7 +1147,30 @@ class AutonomousSheetDiscoveryWorker:
                     modified_at,
                     run_date=run_date,
                 )
-                return {"scanned": 1, "changed": 0, "failed": 0}
+                ai_job = self._new_ai_review_job(
+                    f"nightly-{uuid.uuid4().hex[:12]}",
+                    enabled=True,
+                    nightly_run_date=run_date,
+                )
+                await self._run_nightly_ai_review(ai_job, ai_source)
+                result = {
+                    "scanned": 1,
+                    "changed": 0,
+                    "failed": 0,
+                    "aiReviewedSources": ai_job["aiReviewSources"],
+                    "aiReviewedTabs": ai_job["aiReviewedTabs"],
+                    "aiReviewFailures": ai_job["aiReviewFailures"],
+                }
+                if ai_job["aiQuotaRetryAfterSeconds"]:
+                    self.store.defer_source_scan(
+                        spreadsheet_id,
+                        ai_job["aiQuotaRetryAfterSeconds"],
+                    )
+                    result["retryAfterSeconds"] = ai_job[
+                        "aiQuotaRetryAfterSeconds"
+                    ]
+                    result["retryReason"] = "gemini_rate_limit"
+                return result
 
             self.registry.cache_sheet_metadata(spreadsheet_id, tabs)
             snapshots = []
@@ -297,30 +1210,109 @@ class AutonomousSheetDiscoveryWorker:
                 snapshots,
                 run_date=run_date,
             )
-            return {
+            profile_result = {"tabs": 0, "columns": 0, "rows": 0, "changes": 0}
+            if context_stale or recorded["changes"]:
+                profile_job = {
+                    **self._new_ai_review_job(
+                        f"nightly-{uuid.uuid4().hex[:12]}",
+                        enabled=True,
+                        nightly_run_date=run_date,
+                    ),
+                    "gasRequests": 0,
+                    "profiledTabs": 0,
+                    "profiledColumns": 0,
+                    "profiledRows": 0,
+                    "contextChanges": 0,
+                    "contextIdeaFailures": 0,
+                    "retryCount": 0,
+                    "retryAt": None,
+                    "lastErrorType": None,
+                    "logLabel": "Nightly context refresh",
+                }
+                profile_result = await self._profile_registered_tabs(
+                    profile_job,
+                    ai_source,
+                    tabs,
+                )
+                if profile_result is None:
+                    raise RuntimeError("Nightly context refresh was interrupted")
+                self.context_index.save_source_context(
+                    spreadsheet_id,
+                    ai_source["displayName"],
+                    ai_source["description"],
+                    tabs,
+                    modified_at,
+                )
+                self.registry.cache_sheet_metadata(spreadsheet_id, tabs)
+            else:
+                profile_job = self._new_ai_review_job(
+                    f"nightly-{uuid.uuid4().hex[:12]}",
+                    enabled=True,
+                    nightly_run_date=run_date,
+                )
+            await self._run_nightly_ai_review(profile_job, ai_source)
+            result = {
                 "scanned": 1,
                 "changed": int(bool(recorded["changes"])),
                 "failed": 0,
+                "profiledTabs": profile_result["tabs"],
+                "contextChanges": profile_result["changes"],
+                "aiReviewedSources": profile_job["aiReviewSources"],
+                "aiReviewedTabs": profile_job["aiReviewedTabs"],
+                "aiReviewFailures": profile_job["aiReviewFailures"],
             }
+            if profile_job["aiQuotaRetryAfterSeconds"]:
+                self.store.defer_source_scan(
+                    spreadsheet_id,
+                    profile_job["aiQuotaRetryAfterSeconds"],
+                )
+                result["retryAfterSeconds"] = profile_job[
+                    "aiQuotaRetryAfterSeconds"
+                ]
+                result["retryReason"] = "gemini_rate_limit"
+            return result
         except Exception as error:
-            LOGGER.error(
-                "Allowlisted spreadsheet discovery scan failed (%s)",
-                type(error).__name__,
-            )
+            retry_delay = _index_rate_limit_delay(error, 1)
+            if retry_delay:
+                LOGGER.warning(
+                    "Discovery paused for API quota at source %s "
+                    "(retry_in=%ds)",
+                    source.get("display_name", spreadsheet_id),
+                    retry_delay,
+                )
+            else:
+                LOGGER.error(
+                    "Allowlisted spreadsheet discovery scan failed (%s)",
+                    type(error).__name__,
+                )
             self.store.record_scan_failure(
                 spreadsheet_id,
                 lease_owner,
                 type(error).__name__,
+                retry_after_seconds=retry_delay,
             )
             if _is_access_denied(error):
                 await self._notify_revocation(access.get("sheet") or {})
-            return {"scanned": 0, "changed": 0, "failed": 1}
+            result = {
+                "scanned": 0,
+                "changed": 0,
+                "failed": 1,
+                "profiledTabs": 0,
+                "contextChanges": 0,
+            }
+            if retry_delay:
+                result["retryAfterSeconds"] = retry_delay
+            return result
 
-    async def _review_pending_events(self, run_date: str) -> tuple[int, int]:
+    async def _review_pending_events(
+        self,
+        run_date: str,
+    ) -> tuple[int, int, str | None]:
         if not self.reviewer_enabled:
-            return 0, 0
+            return 0, 0, None
         reviewed = 0
         failures = 0
+        pause_reason = None
         report_cache = {}
         for _ in range(MAX_EVENTS_PER_CYCLE):
             event = self.store.claim_pending_event()
@@ -348,7 +1340,21 @@ class AutonomousSheetDiscoveryWorker:
                 max_calls=MAX_NIGHTLY_AI_CALLS,
                 max_tokens=MAX_NIGHTLY_ESTIMATED_TOKENS,
             ):
-                self.store.release_event(event_id, lease_owner)
+                self.store.release_event(
+                    event_id,
+                    lease_owner,
+                    retry_after_seconds=DAILY_QUOTA_RETRY_SECONDS,
+                )
+                pause_reason = "nightly_ai_budget"
+                usage = self.store.nightly_usage(run_date)
+                LOGGER.warning(
+                    "Discovery review paused at configured AI budget: "
+                    "calls=%d/%d estimated_tokens=%d/%d; resumes next day",
+                    usage["ai_calls"],
+                    MAX_NIGHTLY_AI_CALLS,
+                    usage["estimated_tokens"],
+                    MAX_NIGHTLY_ESTIMATED_TOKENS,
+                )
                 break
 
             try:
@@ -380,14 +1386,23 @@ class AutonomousSheetDiscoveryWorker:
                 self.store.complete_event(event_id, lease_owner)
                 reviewed += 1
             except Exception as error:
-                LOGGER.error(
-                    "Discovery event review failed (%s)",
-                    type(error).__name__,
+                retry_delay = _index_rate_limit_delay(error, event["attempts"])
+                self.store.release_event(
+                    event_id,
+                    lease_owner,
+                    retry_after_seconds=retry_delay,
                 )
-                self.store.release_event(event_id, lease_owner)
+                pause_reason = (
+                    "gemini_rate_limit" if retry_delay else "review_error"
+                )
+                LOGGER.warning(
+                    "Discovery event review deferred (%s): retry_in=%s",
+                    type(error).__name__,
+                    retry_delay if retry_delay else "backoff",
+                )
                 failures += 1
                 break
-        return reviewed, failures
+        return reviewed, failures, pause_reason
 
     async def _include_specialized_report(
         self,
@@ -555,11 +1570,11 @@ class AutonomousSheetDiscoveryWorker:
 
     async def run(self) -> None:
         self.running = True
+        LOGGER.info("Autonomous Sheet discovery worker started")
         try:
             while not self._stop_event.is_set():
                 current = datetime.now().astimezone()
-                maintenance_override = self.maintenance_active()
-                if _is_night_mode(current) or maintenance_override:
+                if _is_night_mode(current):
                     try:
                         result = await self.run_once()
                     except Exception as error:
@@ -568,7 +1583,7 @@ class AutonomousSheetDiscoveryWorker:
                             type(error).__name__,
                         )
                         result = {}
-                    delay = (
+                    delay = result.get("retryAfterSeconds") or (
                         ACTIVE_POLL_SECONDS
                         if result.get("scanned") or result.get("reviewedEvents")
                         else IDLE_POLL_SECONDS
@@ -592,14 +1607,20 @@ class AutonomousSheetDiscoveryWorker:
                     pass
         finally:
             self.running = False
+            LOGGER.info("Autonomous Sheet discovery worker stopped")
 
     async def stop(self) -> None:
         self._stop_event.set()
+        self._index_stop_event.set()
+        task = self._template_index_task
+        if task is not None and task is not asyncio.current_task():
+            await asyncio.gather(task, return_exceptions=True)
 
     def status(self) -> dict:
         return {
             "workerRunning": self.running,
             "lastCycle": self.last_cycle,
+            "templateIndexJob": self._template_index_status(),
             **self.store.status(),
         }
 
@@ -650,6 +1671,22 @@ def _validate_tab_metadata(value: object) -> list[dict]:
             "dataColumns": columns,
             "modifiedAt": _clean_text(tab.get("modifiedAt"), 80) or None,
         })
+        if "headers" in tab:
+            headers = tab["headers"]
+            if (
+                not isinstance(headers, list)
+                or len(headers) > 100
+                or any(not isinstance(header, str) for header in headers)
+            ):
+                raise ValueError("Sheet metadata headers are invalid")
+            tabs[-1]["headers"] = [
+                _clean_text(header, 200) for header in headers
+            ]
+        if "headersTruncated" in tab:
+            headers_truncated = tab["headersTruncated"]
+            if not isinstance(headers_truncated, bool):
+                raise ValueError("Sheet metadata header truncation flag is invalid")
+            tabs[-1]["headersTruncated"] = headers_truncated
     return tabs
 
 
@@ -661,6 +1698,10 @@ def _metadata_signature(tabs: list[dict]) -> tuple:
                 _normalize_header(item.get("name", "")),
                 int(item.get("dataRows", 0)),
                 int(item.get("dataColumns", 0)),
+                tuple(
+                    _normalize_header(header)
+                    for header in item.get("headers", [])
+                ),
             )
             for item in tabs
         )

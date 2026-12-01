@@ -48,6 +48,10 @@ class WorkWorker:
                 extra={"work_item_id": item.id, "work_kind": item.kind},
             )
             return True
+        logger.info(
+            "Starting work item",
+            extra={"work_item_id": item.id, "work_kind": item.kind},
+        )
         lease_lost = asyncio.Event()
         heartbeat_stop = asyncio.Event()
         heartbeat = asyncio.create_task(
@@ -66,6 +70,18 @@ class WorkWorker:
                 )
                 return True
             self.queue.complete(item.id, self.worker_id, result)
+            logger.info(
+                "Completed work item",
+                extra={
+                    "work_item_id": item.id,
+                    "work_kind": item.kind,
+                    "result_status": (
+                        result.get("status")
+                        if isinstance(result, dict)
+                        else None
+                    ),
+                },
+            )
         except Exception as error:
             heartbeat_stop.set()
             await heartbeat

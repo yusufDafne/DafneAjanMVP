@@ -31,7 +31,10 @@ class GasResponse(TypedDict, total=False):
 GAS_ACTION_NAMES = {
     "ping": "system.ping",
     "drive_search_files": "drive.search_files",
+    "drive_list_shared_drives": "drive.shared_drives.list",
+    "drive_inventory_page": "drive.inventory.page",
     "sheet_get_metadata": "sheets.metadata",
+    "sheet_profile_batch": "sheets.profile_batch",
     "sheet_inspect_by_id": "sheets.inspect_by_id",
     "monitor_list_spreadsheets": "monitor.spreadsheets.list",
     "monitor_get_sheet_scopes": "monitor.sheet_scopes.list",
@@ -72,6 +75,7 @@ class GasClient:
         request_params = dict(params or {})
         if action in {
             "sheet_get_metadata",
+            "sheet_profile_batch",
             "sheet_read_range",
             "sheet_export_csv",
             "procurement_get_latest",

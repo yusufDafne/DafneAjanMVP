@@ -63,6 +63,41 @@ class WorkItemsApiTests(unittest.TestCase):
             "cancelled",
         )
 
+    def test_sheet_template_index_is_queued_for_worker_and_status_is_exposed(self):
+        client = TestClient(api.app, client=("192.168.1.54", 50000))
+        services = api.app.state.services
+        original_queue = services.work_queue
+        services.work_queue = self.queue
+        try:
+            response = client.post("/api/v1/sheet-discovery/run")
+            without_ai = client.post(
+                "/api/v1/sheet-discovery/run?ai_review=false"
+            )
+        finally:
+            services.work_queue = original_queue
+
+        self.assertEqual(response.status_code, 202)
+        body = response.json()
+        self.assertEqual(body["status"], "queued")
+        self.assertEqual(
+            body["statusUrl"],
+            f"/api/v1/admin/work-items/{body['jobId']}",
+        )
+        item = self.queue.get(body["jobId"])
+        self.assertEqual(item.kind, "sheet_template_index")
+        self.assertTrue(item.payload["aiReview"])
+        self.assertEqual(without_ai.status_code, 202)
+        without_ai_item = self.queue.get(without_ai.json()["jobId"])
+        self.assertFalse(without_ai_item.payload["aiReview"])
+        claimed = self.queue.claim_next("test-worker")
+        self.queue.complete(
+            claimed.id,
+            "test-worker",
+            {"status": "completed", "indexedSources": 2},
+        )
+        status = client.get(body["statusUrl"])
+        self.assertEqual(status.json()["result"]["indexedSources"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

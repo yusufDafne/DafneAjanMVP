@@ -5,10 +5,12 @@ import sqlite3
 import time
 import uuid
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, time as datetime_time, timedelta
 from email.utils import parseaddr
 from pathlib import Path
 from typing import Awaitable, Callable
+
+import httpx
 
 from nora.modules.contacts.contact_store import register_internal_contact
 from nora.modules.mail.email_policy import validate_email_content, validate_internal_email
@@ -23,6 +25,8 @@ MAX_PENDING_EMAILS_PER_AFFILIATION = 3
 GMAIL_MESSAGE_BATCH_SIZE = 3
 INBOX_POLL_MIN_DELAY_SECONDS = 30
 INBOX_POLL_MAX_DELAY_SECONDS = 23 * 60
+BUSINESS_START = datetime_time(8, 30)
+BUSINESS_END = datetime_time(19, 0)
 LOGGER = logging.getLogger(__name__)
 
 
@@ -128,6 +132,57 @@ class ScheduledMailStore:
                 connection.execute(
                     "INSERT OR IGNORE INTO mail_scan_state (id) VALUES (1)"
                 )
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS inbound_mail_processing (
+                        message_id TEXT PRIMARY KEY,
+                        work_status TEXT NOT NULL CHECK(work_status IN (
+                            'QUEUED', 'DEFERRED', 'PROCESSING', 'REPLIED',
+                            'IGNORED', 'NEEDS_REVIEW', 'AWAITING_APPROVAL',
+                            'FAILED'
+                        )),
+                        deferred_reason TEXT,
+                        next_process_at REAL,
+                        acknowledgement_status TEXT NOT NULL CHECK(
+                            acknowledgement_status IN (
+                                'NOT_REQUIRED', 'PENDING', 'SENDING',
+                                'SENT', 'UNCERTAIN'
+                            )
+                        ),
+                        acknowledged_at REAL,
+                        started_at REAL,
+                        completed_at REAL,
+                        outcome TEXT,
+                        updated_at REAL NOT NULL,
+                        FOREIGN KEY(message_id) REFERENCES inbound_mail(message_id)
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_mail_processing_status
+                    ON inbound_mail_processing (work_status, next_process_at)
+                    """
+                )
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO inbound_mail_processing (
+                        message_id, work_status, acknowledgement_status, updated_at
+                    )
+                    SELECT message_id,
+                        CASE status
+                            WHEN 'RECEIVED' THEN 'QUEUED'
+                            WHEN 'DRAFTED' THEN 'REPLIED'
+                            WHEN 'IGNORED' THEN 'IGNORED'
+                            WHEN 'NEEDS_REVIEW' THEN 'NEEDS_REVIEW'
+                            ELSE 'AWAITING_APPROVAL'
+                        END,
+                        'NOT_REQUIRED',
+                        ?
+                    FROM inbound_mail
+                    """,
+                    (time.time(),),
+                )
 
     def record_inbox_messages(self, messages: list[dict]) -> dict[str, int]:
         if not isinstance(messages, list):
@@ -207,6 +262,15 @@ class ScheduledMailStore:
                         ),
                     )
                     if cursor.rowcount:
+                        connection.execute(
+                            """
+                            INSERT INTO inbound_mail_processing (
+                                message_id, work_status, acknowledgement_status,
+                                updated_at
+                            ) VALUES (?, 'QUEUED', 'NOT_REQUIRED', ?)
+                            """,
+                            (message_id, now),
+                        )
                         inserted["internal" if is_internal else "external"] += 1
         return inserted
 
@@ -370,6 +434,199 @@ class ScheduledMailStore:
                 if cursor.rowcount != 1:
                     raise ValueError("Inbound message is missing or already handled")
 
+    def defer_pending(
+        self,
+        reason: str,
+        next_process_at: float | None,
+    ) -> list[str]:
+        if reason not in {"outside_business_hours", "maintenance"}:
+            raise ValueError("Invalid mail deferral reason")
+        now = time.time()
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            with connection:
+                pending = connection.execute(
+                    """
+                    SELECT inbound_mail.message_id, inbound_mail.from_email
+                    FROM inbound_mail
+                    WHERE inbound_mail.status IN ('RECEIVED', 'EXTERNAL_REVIEW')
+                    """
+                ).fetchall()
+                for message in pending:
+                    is_internal = message["from_email"].lower().endswith(
+                        INTERNAL_DOMAIN
+                    )
+                    connection.execute(
+                        """
+                        UPDATE inbound_mail_processing
+                        SET work_status = 'DEFERRED',
+                            deferred_reason = ?,
+                            next_process_at = ?,
+                            acknowledgement_status = CASE
+                                WHEN ? AND acknowledgement_status = 'NOT_REQUIRED'
+                                THEN 'PENDING'
+                                ELSE acknowledgement_status
+                            END,
+                            updated_at = ?
+                        WHERE message_id = ?
+                            AND work_status IN ('QUEUED', 'DEFERRED')
+                        """,
+                        (
+                            reason,
+                            next_process_at,
+                            int(is_internal),
+                            now,
+                            message["message_id"],
+                        ),
+                    )
+                rows = connection.execute(
+                    """
+                    SELECT message_id
+                    FROM inbound_mail_processing
+                    WHERE acknowledgement_status = 'PENDING'
+                    ORDER BY updated_at, message_id
+                    """
+                ).fetchall()
+        return [row["message_id"] for row in rows]
+
+    def claim_deferred_acknowledgement(self, message_id: str) -> dict | None:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            with connection:
+                cursor = connection.execute(
+                    """
+                    UPDATE inbound_mail_processing
+                    SET acknowledgement_status = 'SENDING', updated_at = ?
+                    WHERE message_id = ? AND acknowledgement_status = 'PENDING'
+                    """,
+                    (time.time(), message_id),
+                )
+                if cursor.rowcount != 1:
+                    return None
+                row = connection.execute(
+                    """
+                    SELECT inbound_mail.message_id, inbound_mail.from_email,
+                        inbound_mail.subject, inbound_mail_processing.deferred_reason,
+                        inbound_mail_processing.next_process_at
+                    FROM inbound_mail
+                    JOIN inbound_mail_processing USING (message_id)
+                    WHERE message_id = ?
+                    """,
+                    (message_id,),
+                ).fetchone()
+        return dict(row) if row else None
+
+    def finish_deferred_acknowledgement(
+        self,
+        message_id: str,
+        *,
+        sent: bool,
+    ) -> None:
+        status = "SENT" if sent else "UNCERTAIN"
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                cursor = connection.execute(
+                    """
+                    UPDATE inbound_mail_processing
+                    SET acknowledgement_status = ?,
+                        acknowledged_at = ?,
+                        updated_at = ?
+                    WHERE message_id = ? AND acknowledgement_status = 'SENDING'
+                    """,
+                    (
+                        status,
+                        time.time() if sent else None,
+                        time.time(),
+                        message_id,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError("Mail acknowledgement is not being sent")
+
+    def mark_processing_started(self, message_id: str) -> None:
+        now = time.time()
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                cursor = connection.execute(
+                    """
+                    UPDATE inbound_mail_processing
+                    SET work_status = 'PROCESSING', deferred_reason = NULL,
+                        next_process_at = NULL, started_at = COALESCE(started_at, ?),
+                        completed_at = NULL, outcome = NULL, updated_at = ?
+                    WHERE message_id = ?
+                    """,
+                    (now, now, message_id),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError("Inbound mail processing record is missing")
+
+    def finish_processing(
+        self,
+        message_id: str,
+        status: str,
+        outcome: str,
+    ) -> None:
+        if status not in {
+            "REPLIED",
+            "IGNORED",
+            "NEEDS_REVIEW",
+            "AWAITING_APPROVAL",
+            "FAILED",
+        }:
+            raise ValueError("Invalid inbound mail processing status")
+        now = time.time()
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                cursor = connection.execute(
+                    """
+                    UPDATE inbound_mail_processing
+                    SET work_status = ?, completed_at = ?, outcome = ?,
+                        deferred_reason = NULL, next_process_at = NULL,
+                        updated_at = ?
+                    WHERE message_id = ?
+                    """,
+                    (status, now, outcome, now, message_id),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError("Inbound mail processing record is missing")
+
+    def has_pending_processing(self) -> bool:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            row = connection.execute(
+                """
+                SELECT 1 FROM inbound_mail_processing
+                WHERE work_status IN ('QUEUED', 'DEFERRED')
+                LIMIT 1
+                """
+            ).fetchone()
+        return row is not None
+
+    def list_inbound_requests(self, limit: int = 50) -> list[dict]:
+        bounded_limit = max(1, min(int(limit), 100))
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                """
+                SELECT inbound_mail.message_id, inbound_mail.from_name,
+                    inbound_mail.from_email, inbound_mail.subject,
+                    inbound_mail.received_at, inbound_mail.status AS mail_status,
+                    inbound_mail_processing.work_status,
+                    inbound_mail_processing.deferred_reason,
+                    inbound_mail_processing.next_process_at,
+                    inbound_mail_processing.acknowledgement_status,
+                    inbound_mail_processing.acknowledged_at,
+                    inbound_mail_processing.started_at,
+                    inbound_mail_processing.completed_at,
+                    inbound_mail_processing.outcome
+                FROM inbound_mail
+                LEFT JOIN inbound_mail_processing USING (message_id)
+                ORDER BY inbound_mail.received_at DESC, inbound_mail.message_id DESC
+                LIMIT ?
+                """,
+                (bounded_limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def get_draft(self, approval_id: str) -> dict | None:
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             connection.row_factory = sqlite3.Row
@@ -496,10 +753,24 @@ class ScheduledMailStore:
                 LIMIT 1
                 """
             ).fetchone()
+            processing_counts = dict(
+                connection.execute(
+                    """
+                    SELECT work_status, COUNT(*)
+                    FROM inbound_mail_processing
+                    GROUP BY work_status
+                    """
+                ).fetchall()
+            )
         return {
             "pendingDraftCount": int(draft_count),
             "externalReviewCount": int(counts.get("EXTERNAL_REVIEW", 0)),
             "needsReviewCount": int(counts.get("NEEDS_REVIEW", 0)),
+            "deferredRequestCount": int(
+                processing_counts.get("QUEUED", 0)
+                + processing_counts.get("DEFERRED", 0)
+            ),
+            "processingCounts": processing_counts,
             "lastDraftPhase": (
                 {
                     "date": last_phase[0],
@@ -570,11 +841,13 @@ class MorningMailWorker:
         store: ScheduledMailStore,
         reply_generator: Callable[[dict], Awaitable[dict]],
         idea_store=None,
+        maintenance_store=None,
     ):
         self.gas = gas_client
         self.store = store
         self.reply_generator = reply_generator
         self.idea_store = idea_store
+        self.maintenance_store = maintenance_store
         self._stop_event = asyncio.Event()
         self._schedule_changed = asyncio.Event()
         self._mail_work_lock = asyncio.Lock()
@@ -629,17 +902,137 @@ class MorningMailWorker:
         finally:
             self._manual_scan_pending = False
 
-    async def scan_and_process(self, manual: bool = False) -> dict:
+    async def scan_and_process(
+        self,
+        manual: bool = False,
+        now: datetime | None = None,
+    ) -> dict:
         scan_result = await self.scan_inbox(manual=manual)
         processing_result = await self.draft_replies(
             scheduled=False,
             manual=manual,
+            current_time=now,
         )
         return {**scan_result, "processing": processing_result}
+
+    @staticmethod
+    def _next_business_start(current: datetime) -> datetime:
+        start = current.replace(
+            hour=BUSINESS_START.hour,
+            minute=BUSINESS_START.minute,
+            second=0,
+            microsecond=0,
+        )
+        if current.time() < BUSINESS_START:
+            return start
+        return start + timedelta(days=1)
+
+    def _processing_window(self, now: datetime | None = None) -> dict:
+        current = (now or datetime.now().astimezone()).astimezone()
+        in_business_hours = BUSINESS_START <= current.time() < BUSINESS_END
+        next_business_start = (
+            self._next_business_start(current)
+            if not in_business_hours
+            else current
+        )
+        maintenance = (
+            self.maintenance_store.status(current.timestamp())
+            if self.maintenance_store is not None
+            else {"active": False}
+        )
+        if maintenance.get("active"):
+            maintenance_end = maintenance.get("endsAt")
+            next_process = None
+            if maintenance_end:
+                maintenance_end_at = datetime.fromisoformat(
+                    maintenance_end
+                ).astimezone()
+                next_process = max(next_business_start, maintenance_end_at)
+            return {
+                "allowed": False,
+                "reason": "maintenance",
+                "nextProcessAt": next_process,
+                "maintenance": maintenance,
+            }
+        if not in_business_hours:
+            return {
+                "allowed": False,
+                "reason": "outside_business_hours",
+                "nextProcessAt": next_business_start,
+                "maintenance": maintenance,
+            }
+        return {
+            "allowed": True,
+            "reason": None,
+            "nextProcessAt": None,
+            "maintenance": maintenance,
+        }
+
+    async def _send_deferred_acknowledgements(
+        self,
+        message_ids: list[str],
+    ) -> None:
+        for message_id in message_ids:
+            message = self.store.claim_deferred_acknowledgement(message_id)
+            if message is None:
+                continue
+            if message["deferred_reason"] == "maintenance":
+                opening = (
+                    datetime.fromtimestamp(
+                        message["next_process_at"]
+                    ).astimezone().strftime("%Y-%m-%d %H:%M")
+                    if message["next_process_at"] is not None
+                    else "bakım tamamlandıktan sonraki ilk mesai başlangıcında"
+                )
+                body = (
+                    "Talebinizi aldım. Şu anda bakım modundayım; bakım "
+                    f"tamamlandıktan ve mesai başladığında (en erken {opening}) "
+                    "talebinizi işlemeye başlayıp size dönüş yapacağım."
+                )
+            else:
+                opening = datetime.fromtimestamp(
+                    message["next_process_at"]
+                ).astimezone().strftime("%Y-%m-%d %H:%M")
+                body = (
+                    "Talebinizi aldım. Şu anda mesai saatleri dışındayım; "
+                    f"mesai başlangıcında (en erken {opening}) talebinizi "
+                    "işlemeye başlayıp size dönüş yapacağım."
+                )
+            try:
+                email = validate_internal_email(
+                    message["from_email"],
+                    f"Re: {message['subject']}"[:255],
+                    body,
+                )
+                await self.gas.call(
+                    "gmail_send_email",
+                    {
+                        "to": email["to"],
+                        "subject": email["subject"],
+                        "body": email["body"],
+                        "replyToMessageId": message["message_id"],
+                        "approved": True,
+                    },
+                )
+            except (RuntimeError, ValueError, httpx.HTTPError):
+                self.store.finish_deferred_acknowledgement(
+                    message["message_id"],
+                    sent=False,
+                )
+                LOGGER.error("Deferred inbound email acknowledgement failed")
+            else:
+                self.store.finish_deferred_acknowledgement(
+                    message["message_id"],
+                    sent=True,
+                )
+
+    def notify_schedule_changed(self) -> None:
+        self._schedule_changed.set()
 
     def status(self, now: datetime | None = None) -> dict:
         current = now or datetime.now().astimezone()
         current = current.astimezone()
+        processing_window = self._processing_window(current)
         scan_state = self.store.scan_state()
         last_scan_at = scan_state.get("last_scan_at")
         next_scan_at = scan_state.get("next_scan_at")
@@ -659,6 +1052,17 @@ class MorningMailWorker:
                 else None
             ),
             "lastScanStatus": scan_state.get("last_status"),
+            "processingWindow": "Her gün 08:30–19:00 (sunucu yerel saati)",
+            "processingAllowed": processing_window["allowed"],
+            "processingDeferredReason": processing_window["reason"],
+            "nextProcessingAt": (
+                processing_window["nextProcessAt"].isoformat()
+                if processing_window["nextProcessAt"] is not None
+                else None
+            ),
+            "maintenanceActive": bool(
+                processing_window["maintenance"].get("active")
+            ),
             "activePhase": self._active_phase,
             "manualScanState": (
                 "queued"
@@ -676,11 +1080,40 @@ class MorningMailWorker:
         *,
         scheduled: bool = True,
         manual: bool = False,
+        current_time: datetime | None = None,
     ) -> dict:
         async with self._mail_work_lock:
             self._active_phase = "manual_processing" if manual else "draft"
             try:
-                return await self._draft_replies(date_key, scheduled=scheduled)
+                processing_window = self._processing_window(current_time)
+                if not processing_window["allowed"]:
+                    deferred_ids = self.store.defer_pending(
+                        processing_window["reason"],
+                        (
+                            processing_window["nextProcessAt"].timestamp()
+                            if processing_window["nextProcessAt"] is not None
+                            else None
+                        ),
+                    )
+                    await self._send_deferred_acknowledgements(deferred_ids)
+                    return {
+                        "status": "deferred",
+                        "reason": processing_window["reason"],
+                        "nextProcessAt": (
+                            processing_window["nextProcessAt"].isoformat()
+                            if processing_window["nextProcessAt"] is not None
+                            else None
+                        ),
+                        "deferredCount": (
+                            len(self.store.pending_inbound())
+                            + len(self.store.pending_external_inbound())
+                        ),
+                    }
+                return await self._draft_replies(
+                    date_key,
+                    scheduled=scheduled,
+                    current_time=current_time,
+                )
             finally:
                 self._active_phase = None
 
@@ -689,10 +1122,14 @@ class MorningMailWorker:
         date_key: str | None = None,
         *,
         scheduled: bool = True,
+        current_time: datetime | None = None,
     ) -> dict:
-        run_date = date_key or datetime.now().astimezone().date().isoformat()
+        run_date = date_key or (
+            current_time or datetime.now().astimezone()
+        ).astimezone().date().isoformat()
         if scheduled and not self.store.claim_draft_phase(run_date):
             return {"status": "already_planned", "runDate": run_date}
+        current_message_id = None
         try:
             internal_messages = self.store.pending_inbound()
             external_messages = self.store.pending_external_inbound()
@@ -721,6 +1158,8 @@ class MorningMailWorker:
             sent_internal = 0
             handled = 0
             for message in messages:
+                current_message_id = message["message_id"]
+                self.store.mark_processing_started(current_message_id)
                 content = message_contents.get(message["message_id"])
                 if not isinstance(content, dict):
                     raise ValueError("GAS omitted an inbound email message")
@@ -734,23 +1173,40 @@ class MorningMailWorker:
                         message["message_id"],
                         "NEEDS_REVIEW",
                     )
+                    self.store.finish_processing(
+                        message["message_id"],
+                        "NEEDS_REVIEW",
+                        "sender_mismatch",
+                    )
                     handled += 1
+                    current_message_id = None
                     continue
                 if not is_internal and message["from_email"].endswith(INTERNAL_DOMAIN):
                     self.store.set_inbound_status(
                         message["message_id"],
                         "NEEDS_REVIEW",
                     )
+                    self.store.finish_processing(
+                        message["message_id"],
+                        "NEEDS_REVIEW",
+                        "sender_mismatch",
+                    )
                     handled += 1
+                    current_message_id = None
                     continue
                 body = content.get("body")
                 if not isinstance(body, str) or not body.strip():
-                    if is_internal:
-                        self.store.set_inbound_status(
-                            message["message_id"],
-                            "NEEDS_REVIEW",
-                        )
+                    self.store.set_inbound_status(
+                        message["message_id"],
+                        "NEEDS_REVIEW",
+                    )
+                    self.store.finish_processing(
+                        message["message_id"],
+                        "NEEDS_REVIEW",
+                        "missing_message_body",
+                    )
                     handled += 1
+                    current_message_id = None
                     continue
                 message_for_reply = {
                     **message,
@@ -781,6 +1237,11 @@ class MorningMailWorker:
                             },
                         )
                         self.store.mark_draft_sent(draft["approval_id"])
+                        self.store.finish_processing(
+                            message["message_id"],
+                            "REPLIED",
+                            "internal_reply_sent",
+                        )
                         sent_internal += 1
                         LOGGER.info(
                             "Automatically sent approved internal reply: %s",
@@ -794,6 +1255,11 @@ class MorningMailWorker:
                             result.get("body"),
                         )
                         drafted += 1
+                        self.store.finish_processing(
+                            message["message_id"],
+                            "AWAITING_APPROVAL",
+                            "external_reply_requires_approval",
+                        )
                         LOGGER.info(
                             "External reply requires admin approval: %s",
                             draft["approval_id"],
@@ -803,10 +1269,20 @@ class MorningMailWorker:
                         message["message_id"],
                         "IGNORED",
                     )
+                    self.store.finish_processing(
+                        message["message_id"],
+                        "IGNORED",
+                        "not_actionable",
+                    )
                 elif decision == "escalate":
                     self.store.set_inbound_status(
                         message["message_id"],
                         "NEEDS_REVIEW",
+                    )
+                    self.store.finish_processing(
+                        message["message_id"],
+                        "NEEDS_REVIEW",
+                        "escalated_for_review",
                     )
                 elif decision == "feature_request":
                     title = _bounded_string(
@@ -855,6 +1331,11 @@ class MorningMailWorker:
                             },
                         )
                         self.store.mark_draft_sent(draft["approval_id"])
+                        self.store.finish_processing(
+                            message["message_id"],
+                            "REPLIED",
+                            "internal_feature_request_recorded",
+                        )
                         sent_internal += 1
                     else:
                         reply_subject = _bounded_string(
@@ -875,9 +1356,15 @@ class MorningMailWorker:
                             reply_body,
                         )
                         drafted += 1
+                        self.store.finish_processing(
+                            message["message_id"],
+                            "AWAITING_APPROVAL",
+                            "external_feature_request_requires_approval",
+                        )
                 else:
                     raise ValueError("Email reply model returned an invalid decision")
                 handled += 1
+                current_message_id = None
             if scheduled:
                 self.store.finish_draft_phase(run_date, "COMPLETED")
             return {
@@ -888,6 +1375,12 @@ class MorningMailWorker:
                 "handledCount": handled,
             }
         except Exception:
+            if current_message_id is not None:
+                self.store.finish_processing(
+                    current_message_id,
+                    "FAILED",
+                    "processing_failed",
+                )
             if scheduled:
                 self.store.finish_draft_phase(run_date, "FAILED")
             raise
@@ -899,9 +1392,12 @@ class MorningMailWorker:
     ) -> dict:
         current = now or datetime.now().astimezone()
         if phase is None or phase == "scan":
-            return await self.scan_and_process()
+            return await self.scan_and_process(now=current)
         if phase == "draft":
-            return await self.draft_replies(current.date().isoformat())
+            return await self.draft_replies(
+                current.date().isoformat(),
+                current_time=current,
+            )
         return {"status": "outside_schedule"}
 
     async def run(self) -> None:
@@ -924,30 +1420,43 @@ class MorningMailWorker:
                     self._schedule_changed.clear()
                     continue
 
-                date_key = current.date().isoformat()
-                draft_due = (
-                    current.hour > 8
-                    or current.hour == 8 and current.minute >= 30
-                ) and current.hour < 19
-                if draft_due and not self.store.draft_phase_claimed(date_key):
+                processing_window = self._processing_window(current)
+                if (
+                    processing_window["allowed"]
+                    and self.store.has_pending_processing()
+                ):
                     try:
-                        await self.draft_replies(date_key)
+                        await self.draft_replies(
+                            scheduled=False,
+                            current_time=current,
+                        )
+                    except Exception:
+                        LOGGER.exception("Deferred inbound email processing failed")
+                    continue
+
+                date_key = current.date().isoformat()
+                draft_due = BUSINESS_START <= current.time() < BUSINESS_END
+                if (
+                    processing_window["allowed"]
+                    and draft_due
+                    and not self.store.draft_phase_claimed(date_key)
+                ):
+                    try:
+                        await self.draft_replies(
+                            date_key,
+                            current_time=current,
+                        )
                     except Exception:
                         LOGGER.exception("Scheduled email reply planning failed")
                     continue
 
                 next_wake_at = next_scan_at
-                draft_time = current.replace(
-                    hour=8,
-                    minute=30,
-                    second=0,
-                    microsecond=0,
-                )
-                if (
-                    current < draft_time
-                    and not self.store.draft_phase_claimed(date_key)
-                ):
-                    next_wake_at = min(next_wake_at, draft_time.timestamp())
+                next_processing_at = processing_window["nextProcessAt"]
+                if next_processing_at is not None:
+                    next_wake_at = min(
+                        next_wake_at,
+                        next_processing_at.timestamp(),
+                    )
                 delay = max(0.1, next_wake_at - time.time())
                 try:
                     await asyncio.wait_for(

@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 
 from nora.modules.mail.scheduled_mail import MorningMailWorker, ScheduledMailStore
+from nora.modules.administration.maintenance_mode import MaintenanceStore
 from nora.modules.planning.development_backlog import DevelopmentIdeaStore
 
 
@@ -160,6 +161,226 @@ class ScheduledMailStoreTests(unittest.TestCase):
 
 
 class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_after_hours_request_is_acknowledged_once_and_deferred(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(root / "mail.sqlite3")
+            store.record_inbox_messages([{
+                "messageId": "msg-after-hours",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Rapor",
+                "date": "2026-06-01T20:00:00Z",
+            }])
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(return_value={"status": "sent"})
+            reply_generator = AsyncMock()
+            worker = MorningMailWorker(gas, store, reply_generator)
+            after_hours = datetime(2026, 6, 1, 20, 0).astimezone()
+
+            first = await worker.draft_replies(
+                scheduled=False,
+                current_time=after_hours,
+            )
+            second = await worker.draft_replies(
+                scheduled=False,
+                current_time=after_hours,
+            )
+            request = store.list_inbound_requests()[0]
+
+            self.assertEqual(first["status"], "deferred")
+            self.assertEqual(second["status"], "deferred")
+            self.assertEqual(request["work_status"], "DEFERRED")
+            self.assertEqual(request["acknowledgement_status"], "SENT")
+            self.assertIsNotNone(request["next_process_at"])
+            self.assertIn("mesai saatleri dışındayım", gas.call.await_args.args[1]["body"])
+            self.assertEqual(gas.call.await_count, 1)
+            reply_generator.assert_not_awaited()
+
+    async def test_uncertain_deferral_acknowledgement_is_not_retried(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(root / "mail.sqlite3")
+            store.record_inbox_messages([{
+                "messageId": "msg-uncertain-ack",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Rapor",
+                "date": "2026-06-01T20:00:00Z",
+            }])
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(side_effect=RuntimeError("GAS unavailable"))
+            worker = MorningMailWorker(gas, store, AsyncMock())
+            after_hours = datetime(2026, 6, 1, 20, 0).astimezone()
+
+            await worker.draft_replies(
+                scheduled=False,
+                current_time=after_hours,
+            )
+            await worker.draft_replies(
+                scheduled=False,
+                current_time=after_hours,
+            )
+
+            request = store.list_inbound_requests()[0]
+            self.assertEqual(request["acknowledgement_status"], "UNCERTAIN")
+            gas.call.assert_awaited_once()
+
+    async def test_external_request_is_deferred_without_automatic_acknowledgement(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(root / "mail.sqlite3")
+            store.record_inbox_messages([{
+                "messageId": "msg-external-after-hours",
+                "from": "Partner <partner@example.com>",
+                "subject": "Teklif",
+                "date": "2026-06-01T20:00:00Z",
+            }])
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock()
+            worker = MorningMailWorker(gas, store, AsyncMock())
+
+            result = await worker.draft_replies(
+                scheduled=False,
+                current_time=datetime(2026, 6, 1, 20, 0).astimezone(),
+            )
+
+            request = store.list_inbound_requests()[0]
+            self.assertEqual(result["status"], "deferred")
+            self.assertEqual(request["work_status"], "DEFERRED")
+            self.assertEqual(request["acknowledgement_status"], "NOT_REQUIRED")
+            gas.call.assert_not_awaited()
+
+    async def test_maintenance_defers_and_processing_resumes_when_maintenance_ends(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(root / "mail.sqlite3")
+            maintenance = MaintenanceStore(root / "maintenance.sqlite3")
+            maintenance.set_manual(True)
+            store.record_inbox_messages([{
+                "messageId": "msg-maintenance",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Durum",
+                "date": "2026-06-01T10:00:00Z",
+            }])
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(side_effect=[
+                {"status": "sent"},
+                [{
+                    "messageId": "msg-maintenance",
+                    "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                    "subject": "Durum",
+                    "body": "Güncel durum nedir?",
+                }],
+            ])
+            reply_generator = AsyncMock(return_value={"decision": "ignore"})
+            worker = MorningMailWorker(
+                gas,
+                store,
+                reply_generator,
+                maintenance_store=maintenance,
+            )
+            work_time = datetime(2026, 6, 1, 10, 0).astimezone()
+
+            deferred = await worker.draft_replies(
+                scheduled=False,
+                current_time=work_time,
+            )
+            maintenance.set_manual(False)
+            processed = await worker.draft_replies(
+                scheduled=False,
+                current_time=work_time,
+            )
+            request = store.list_inbound_requests()[0]
+
+            self.assertEqual(deferred["reason"], "maintenance")
+            self.assertIsNone(deferred["nextProcessAt"])
+            self.assertIn(
+                "Şu anda bakım modundayım",
+                gas.call.await_args_list[0].args[1]["body"],
+            )
+            self.assertEqual(processed["status"], "completed")
+            self.assertEqual(request["work_status"], "IGNORED")
+            self.assertIsNotNone(request["started_at"])
+            self.assertIsNotNone(request["completed_at"])
+            reply_generator.assert_awaited_once()
+
+    async def test_scheduled_maintenance_deferral_uses_maintenance_end_time(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(root / "mail.sqlite3")
+            maintenance = MaintenanceStore(root / "maintenance.sqlite3")
+            now = datetime(2026, 6, 1, 10, 0).astimezone()
+            maintenance_end = now + timedelta(hours=1)
+            maintenance.add_window(
+                now - timedelta(minutes=1),
+                maintenance_end,
+            )
+            store.record_inbox_messages([{
+                "messageId": "msg-window",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Durum",
+                "date": "2026-06-01T10:00:00Z",
+            }])
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(return_value={"status": "sent"})
+            worker = MorningMailWorker(
+                gas,
+                store,
+                AsyncMock(),
+                maintenance_store=maintenance,
+            )
+
+            result = await worker.draft_replies(
+                scheduled=False,
+                current_time=now,
+            )
+
+            request = store.list_inbound_requests()[0]
+            self.assertEqual(result["reason"], "maintenance")
+            self.assertAlmostEqual(
+                request["next_process_at"],
+                maintenance_end.timestamp(),
+                delta=1,
+            )
+
+    async def test_business_hours_processing_records_reply_completion_time(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(root / "mail.sqlite3")
+            message = {
+                "messageId": "msg-business-hours",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Durum",
+                "date": "2026-06-01T10:00:00Z",
+            }
+            store.record_inbox_messages([message])
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(side_effect=[
+                [{
+                    **message,
+                    "body": "Durum bilgisini paylaşır mısın?",
+                }],
+                {"status": "sent"},
+            ])
+            reply_generator = AsyncMock(return_value={
+                "decision": "draft",
+                "subject": "Re: Durum",
+                "body": "Bilgiyi kontrol edip paylaşacağım.",
+            })
+            worker = MorningMailWorker(gas, store, reply_generator)
+
+            result = await worker.draft_replies(
+                scheduled=False,
+                current_time=datetime(2026, 6, 1, 10, 0).astimezone(),
+            )
+
+            request = store.list_inbound_requests()[0]
+            self.assertEqual(result["sentInternalCount"], 1)
+            self.assertEqual(request["work_status"], "REPLIED")
+            self.assertEqual(request["outcome"], "internal_reply_sent")
+            self.assertIsNotNone(request["started_at"])
+            self.assertIsNotNone(request["completed_at"])
+            self.assertNotIn("body", request)
+
     async def test_scan_phase_can_run_at_any_hour_and_processes_pending_mail(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -494,7 +715,10 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
             })
             worker = MorningMailWorker(gas, store, draft_reply)
 
-            result = await worker.draft_replies("2026-06-01")
+            result = await worker.draft_replies(
+                "2026-06-01",
+                current_time=datetime(2026, 6, 1, 13, 0).astimezone(),
+            )
 
             self.assertEqual(result["sentInternalCount"], 1)
             self.assertEqual(len(store.list_pending_drafts()), 0)
@@ -533,7 +757,10 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
             })
             worker = MorningMailWorker(gas, store, draft_reply)
 
-            result = await worker.draft_replies("2026-06-01")
+            result = await worker.draft_replies(
+                "2026-06-01",
+                current_time=datetime(2026, 6, 1, 13, 0).astimezone(),
+            )
 
             self.assertEqual(result["sentInternalCount"], 1)
             self.assertEqual(store.list_pending_drafts(), [])
@@ -580,7 +807,10 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
                 idea_store,
             )
 
-            result = await worker.draft_replies("2026-06-01")
+            result = await worker.draft_replies(
+                "2026-06-01",
+                current_time=datetime(2026, 6, 1, 13, 0).astimezone(),
+            )
 
             self.assertEqual(result["draftCount"], 1)
             self.assertEqual(idea_store.open_count(), 8)

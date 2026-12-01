@@ -145,6 +145,17 @@ ile kuyruğa ekleyebilir; durum, iptal ve onay uçları aynı `/api/v1/admin/wor
 alanındadır. Bu API de diğer yönetim API'leri gibi yalnızca admin kaynak IP'sine
 açıktır.
 
+Yönetici panelindeki **Kaynak şablonlarını keşfet > Keşfi başlat** düğmesi,
+`POST /api/v1/sheet-discovery/run` uç noktası veya admin sohbetindeki açık
+indeksleme talimatı, kayıtlı Spreadsheet'lerin sekme
+başlıklarını kuyruğa ekleyebilir. Yanıttaki `jobId` ile
+`GET /api/v1/admin/work-items/{jobId}` iş durumu ve tamamlanınca indeksleme
+sonucunu verir. Ayrı `nora.worker` süreci işi yürütür; CMD penceresinde her kaynak
+ve sekmenin ilerlemesi, GAS kota bekleme/yeniden başlama zamanı ve toplam istek
+sayısı loglanır. Worker kapalıysa iş SQLite kuyruğunda bekler. Bu keşif salt
+metadata okur: kaynak Sheet'leri değiştirmez, rapor üretmez, hücre verilerini
+indekslemez ve Gemini/API token'ı kullanmaz.
+
 Gönderim sırasındaki bağlantı kesintisinde e-postanın ulaşıp ulaşmadığı bilinmeyebilir. Yinelenen gönderimi önlemek için bu görev `NEEDS_REVIEW` durumuna alınır ve otomatik tekrar edilmez. GAS'ın açıkça kota/geçici hata döndürdüğü durumlarda en fazla üç gecikmeli tekrar yapılır. `GET /api/v1/status` yerel scheduler durum sayılarını gösterir.
 
 API'yi ve ayrı kalıcı iş worker'ını Windows kullanıcısı oturum açtığında otomatik
@@ -218,7 +229,7 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 
 - Mevcut Sheets, Drive ve Gmail içeriği değiştirilemez; yeni analiz çıktıları yalnızca sabit Nora klasöründe oluşturulur.
 - E-posta gönderimi yalnızca `@dafneconstruction.com` adreslerine açıktır. Kullanıcının istediği e-postalar operatörün Komuta Merkezi'nde alıcı ve içeriği inceleyip `GMAIL_SEND_APPROVAL_TOKEN` ile açıkça onaylamasını gerektirir; kurum içi gelen e-posta yanıtları aşağıdaki ayrı kurala göre otomatik gönderilebilir. CC, BCC ve ek desteklenmez.
-- Gelen e-posta worker'ı yerel sunucu çalışırken 24 saat boyunca her kontrolden sonra 0-23 dakika aralığında rastgele bekleyerek en fazla 10 okunmamış ileti metadata'sını kontrol eder; sıfır dakikalık seçimde yoğun döngüyü önlemek için 30 saniyelik alt sınır uygulanır. Her başarılı otomatik tarama bekleyen iletileri hemen işler; admin panelindeki elle kontrol de tarama ve işlemeyi birlikte başlatır. Günlük 08:30 turu bekleyen iletiler için ek güvenlik turudur. Tarama ve yanıt işleme aynı posta kilidiyle sırayla çalışır; sohbet istekleri bu kilidi kullanmaz. Panel son ve sonraki kontrol zamanını gösterir. Her turda en fazla üç kurum içi ve üç kurum dışı ileti işlenir. Kurum içi yanıt doğrulanan alıcıya otomatik gönderilebilir; kurumdışı yanıt taslak olarak kalır ve yalnızca admin cihazındaki gönderim token/onay akışıyla gönderilir.
+- Gelen e-posta worker'ı yerel sunucu çalışırken 24 saat boyunca her kontrolden sonra 0-23 dakika aralığında rastgele bekleyerek en fazla 10 okunmamış ileti metadata'sını kontrol eder; sıfır dakikalık seçimde yoğun döngüyü önlemek için 30 saniyelik alt sınır uygulanır. Tarama 24/7 sürer ancak talepler yalnızca her gün sunucu yerel saatine göre 08:30–19:00 arasında ve bakım modu kapalıyken işlenir; admin panelindeki elle kontrol de taramayı hemen başlatır fakat mesai/bakım kuralını atlamaz. Mesai dışında veya bakımda tespit edilen kurum içi taleplere ilk kontrolde bir kez bilgilendirme gönderilir ve işlem uygun zamana kadar ertelenir. Admin paneli son/sonraki tarama zamanının yanında talep durumunu, işleme başlangıcını, tamamlanma zamanını ve sonucunu gösterir. Gövde saklanmaz. Her turda en fazla üç kurum içi ve üç kurum dışı ileti işlenir. Kurum içi yanıt doğrulanan alıcıya otomatik gönderilebilir; kurumdışı yanıt taslak olarak kalır ve yalnızca admin cihazındaki gönderim token/onay akışıyla gönderilir.
 - Kritik sistem uyarıları, `directives\ESCALATION_PROTOCOL.md` içindeki tetikleyicilerde yalnızca kişi defterindeki Yusuf Akçakaya'ya otomatik gönderilir; mesajda kullanıcı içeriği veya ham hata logları bulunmaz.
 - Veri kalitesi bildirimi kişi defterindeki doğrulanmış unvan, birim ve çalışma alanlarıyla yönlendirilebilir; eşleşme yoksa daha genel yönetici bildirimi kullanılır. Satır/hücre içeriği otomatik e-postaya eklenmez.
 - Gece geliştirme incelemesi 19:00'da çalışır; büyük işler için agentic oturum planı oluşturup Yusuf'u bilgilendirebilir, ancak kendi kendine kod değiştirmez, commit/push ya da GAS dağıtımı yapmaz.

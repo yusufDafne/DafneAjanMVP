@@ -367,6 +367,21 @@ class AdminRegistryStore:
                 "rows": rows,
                 "columns": columns,
             })
+            if "headers" in tab:
+                headers = tab["headers"]
+                if not isinstance(headers, list) or len(headers) > 100:
+                    raise ValueError("Sekme başlıkları geçersiz veya çok büyük")
+                clean_headers = []
+                for header in headers:
+                    if not isinstance(header, str):
+                        raise ValueError("Sekme başlıkları metin olmalıdır")
+                    clean_headers.append(header.strip()[:200])
+                clean_tabs[-1]["headers"] = clean_headers
+            if "headersTruncated" in tab:
+                headers_truncated = tab["headersTruncated"]
+                if not isinstance(headers_truncated, bool):
+                    raise ValueError("headersTruncated geçersiz")
+                clean_tabs[-1]["headersTruncated"] = headers_truncated
             sheet_id = tab.get("sheetId")
             if sheet_id is not None:
                 clean_sheet_id = cls._bounded_text(
@@ -475,8 +490,11 @@ class AdminRegistryStore:
         limit: int = 50,
         *,
         newest_first: bool = False,
+        offset: int = 0,
     ) -> list[dict]:
         bounded_limit = max(1, min(int(limit), 100))
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValueError("Kaynak listeleme konumu geçersiz")
         ordering = (
             "created_at DESC, spreadsheet_id"
             if newest_first
@@ -490,9 +508,9 @@ class AdminRegistryStore:
                     created_at, updated_at
                 FROM spreadsheet_sources
                 ORDER BY {ordering}
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """,
-                (bounded_limit,),
+                (bounded_limit, offset),
             ).fetchall()
         return [self._sheet_from_row(row) for row in rows]
 
@@ -551,6 +569,11 @@ class AdminRegistryStore:
                 row["description"],
                 row["business_unit"],
                 *(tab["name"] for tab in tabs),
+                *(
+                    header
+                    for tab in tabs
+                    for header in tab.get("headers", [])
+                ),
             ]
             matched_terms = [
                 term for term in terms
@@ -563,13 +586,30 @@ class AdminRegistryStore:
                 for term in terms
             )
             tab_matches = sum(
-                any(_term_matches(term, tab["name"]) for tab in tabs)
+                any(
+                    _term_matches(term, field)
+                    for tab in tabs
+                    for field in (
+                        tab["name"],
+                        *tab.get("headers", []),
+                    )
+                )
                 for term in terms
             )
+            matching_tabs = [
+                tab
+                for tab in tabs
+                if any(
+                    _term_matches(term, field)
+                    for term in terms
+                    for field in (tab["name"], *tab.get("headers", []))
+                )
+            ]
+            relevant_tabs = matching_tabs[:10] if matching_tabs else tabs[:5]
             result = {
                 **self._sheet_from_row(row),
-                "tabs": tabs[:50],
-                "tabsTruncated": len(tabs) > 50,
+                "tabs": relevant_tabs,
+                "tabsTruncated": len(relevant_tabs) < len(tabs),
                 "matchedTerms": matched_terms,
                 "matchType": (
                     "all_terms"

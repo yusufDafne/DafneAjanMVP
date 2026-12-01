@@ -100,6 +100,30 @@ function createAnalysisDocument(params) {
 }
 
 function authorizeNoraCapabilities() {
+  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
+  const driveFilesProbe = Drive.Files.list({
+    corpora: 'user',
+    pageSize: 1,
+    q: 'trashed = false',
+    fields: 'files(id)'
+  });
+  const sharedDrivesProbe = Drive.Drives.list({
+    pageSize: 1,
+    fields: 'drives(id)'
+  });
+  const gmailReadProbe = GmailApp.search('in:trash', 0, 1);
+  const triggersProbe = ScriptApp.getProjectTriggers();
+  if (
+    !driveFilesProbe ||
+    !Array.isArray(driveFilesProbe.files) ||
+    !sharedDrivesProbe ||
+    !Array.isArray(sharedDrivesProbe.drives) ||
+    !Array.isArray(gmailReadProbe) ||
+    !Array.isArray(triggersProbe)
+  ) {
+    throw new Error('A Nora authorization capability probe returned invalid data');
+  }
+
   const folder = getNoraOutputsFolder_();
   const temporaryFileIds = [];
   try {
@@ -116,7 +140,16 @@ function authorizeNoraCapabilities() {
     return {
       authorized: true,
       outputFolderUrl: folder.getUrl(),
-      temporaryFilesTrashed: true
+      temporaryFilesTrashed: true,
+      checkedCapabilities: {
+        projectOAuthScopes: true,
+        driveFilesApi: true,
+        sharedDrivesApi: true,
+        gmailRead: true,
+        triggerAccess: true,
+        spreadsheets: true,
+        documents: true
+      }
     };
   } finally {
     temporaryFileIds.forEach(trashNoraOutputFile_);

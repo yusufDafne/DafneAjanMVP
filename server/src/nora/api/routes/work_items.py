@@ -31,6 +31,7 @@ def _status_response(item: WorkItem) -> WorkItemStatusResponse:
         available_at=item.available_at,
         created_at=item.created_at,
         cancel_requested=item.cancel_requested,
+        result=item.result,
     )
 
 

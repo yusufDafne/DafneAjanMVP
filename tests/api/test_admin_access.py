@@ -36,6 +36,7 @@ class AdminAccessTests(unittest.TestCase):
             "/api/v1/directives",
             "/api/v1/escalations",
             "/api/v1/gmail/drafts",
+            "/api/v1/gmail/requests",
             "/api/v1/admin/plans",
             "/api/v1/admin/sheets",
             "/api/v1/admin/contacts",
@@ -134,6 +135,7 @@ class AdminAccessTests(unittest.TestCase):
         self.assertIn('data-admin="false"', response.text)
         self.assertIn('src="/static/dafne-logo-mark.jpg"', response.text)
         self.assertNotIn("id=\"scheduledMailDrafts\"", response.text)
+        self.assertNotIn("id=\"mailRequestHistory\"", response.text)
         self.assertNotIn("id=\"scanMailNow\"", response.text)
         self.assertNotIn("id=\"trace\"", response.text)
         self.assertIn('id="desktopMascot"', response.text)
@@ -160,6 +162,7 @@ class AdminAccessTests(unittest.TestCase):
         page = client.get("/")
         self.assertIn('data-admin="true"', page.text)
         self.assertIn("id=\"scheduledMailDrafts\"", page.text)
+        self.assertIn("id=\"mailRequestHistory\"", page.text)
         self.assertIn("id=\"scanMailNow\"", page.text)
         self.assertIn('id="adminPlanForm"', page.text)
         self.assertIn('id="adminSheetForm"', page.text)
@@ -186,6 +189,40 @@ class AdminAccessTests(unittest.TestCase):
             [item["ip"] for item in response.json()["usage"]["chatByIp"]["recent"]],
             ["192.168.1.55"],
         )
+
+    def test_admin_can_read_inbound_mail_request_history(self):
+        client = self.client_for("192.168.1.54")
+        request = {
+            "message_id": "mail-1",
+            "from_name": "Yusuf",
+            "from_email": "yusufakcakaya@dafneconstruction.com",
+            "subject": "Rapor",
+            "received_at": "2026-06-01T10:00:00Z",
+            "mail_status": "DRAFTED",
+            "work_status": "REPLIED",
+            "deferred_reason": None,
+            "next_process_at": None,
+            "acknowledgement_status": "NOT_REQUIRED",
+            "acknowledged_at": None,
+            "started_at": 1780304400.0,
+            "completed_at": 1780304460.0,
+            "outcome": "internal_reply_sent",
+            "body": "must not be exposed",
+        }
+        with patch.object(
+            self.services.scheduled_mail_store,
+            "list_inbound_requests",
+            return_value=[request],
+        ):
+            response = client.get("/api/v1/gmail/requests")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(len(body["requests"]), 1)
+        self.assertEqual(body["requests"][0]["status"], "REPLIED")
+        self.assertIsNotNone(body["requests"][0]["startedAt"])
+        self.assertIsNotNone(body["requests"][0]["completedAt"])
+        self.assertNotIn("body", body["requests"][0])
 
     def test_admin_can_request_manual_mail_scan(self):
         client = self.client_for("192.168.1.54")

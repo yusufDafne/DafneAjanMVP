@@ -32,6 +32,11 @@ function createHarness() {
         getMaxColumns: () => 4,
         getLastRow: () => 12,
         getLastColumn: () => 3,
+        getRange: (row, column, rowCount, columnCount) => ({
+          getDisplayValues: () => [
+            ["Name", "Value", "Date"].slice(0, columnCount),
+          ],
+        }),
       }];
     },
     getSheetByName(name) {
@@ -102,6 +107,8 @@ test("registered Sheet access requires an exact single-ID approval from the loca
       columns: 4,
       dataRows: 12,
       dataColumns: 3,
+      headers: ["Name", "Value", "Date"],
+      headersTruncated: false,
       modifiedAt: "2026-11-30T00:00:00.000Z",
     }],
   );
@@ -181,6 +188,8 @@ test("admin can inspect one approved shared Sheet ID and GAS detects its name wi
         columns: 4,
         dataRows: 12,
         dataColumns: 3,
+        headers: ["Name", "Value", "Date"],
+        headersTruncated: false,
         modifiedAt: "2026-11-30T00:00:00.000Z",
       }],
     },

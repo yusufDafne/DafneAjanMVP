@@ -26,6 +26,7 @@ class WorkItem:
     lease_owner: str | None
     lease_until: float | None
     cancel_requested: bool
+    result: dict[str, Any] | None
 
 
 class WorkQueue:
@@ -48,6 +49,11 @@ class WorkQueue:
             lease_owner=row["lease_owner"],
             lease_until=row["lease_until"],
             cancel_requested=bool(row["cancel_requested"]),
+            result=(
+                json.loads(row["result_json"])
+                if row["result_json"] is not None
+                else None
+            ),
         )
 
     def enqueue(

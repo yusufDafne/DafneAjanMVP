@@ -56,6 +56,7 @@
     }
     #maintenanceNotice[hidden] { display:none; }
     main { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,50vw); height:calc(100vh - 76px); }
+    body[data-admin="true"] main { grid-template-columns:clamp(320px,25vw,50vw) minmax(0,1fr); }
     body[data-admin="false"] main { grid-template-columns:minmax(0,1fr); }
     body[data-admin="false"] .system-status { display:none; }
     body[data-admin="false"] section { border-right:0; }
@@ -260,6 +261,11 @@
     button:hover { background:var(--primary-hover); transform:translateY(-1px); }
     button:disabled { opacity:.58; cursor:wait; transform:none; }
     aside { overflow:auto; background:linear-gradient(180deg,#0b1a10,#07120b); }
+    body[data-admin="true"] aside {
+      display:grid;
+      grid-template-columns:repeat(2,minmax(0,1fr));
+      align-content:start;
+    }
     .card {
       margin:16px;
       border:1px solid var(--line);
@@ -334,13 +340,14 @@
     @media (max-width:980px) {
       header { padding:0 18px; }
       main { grid-template-columns:minmax(0,1fr); height:auto; min-height:calc(100vh - 76px); }
+      body[data-admin="true"] main { grid-template-columns:minmax(0,1fr); }
       #chat { height:72vh; min-height:0; }
       body[data-admin="false"] main { height:calc(100vh - 76px); min-height:0; }
       body[data-admin="false"] #chat { height:100%; }
       body[data-admin="false"] #messages { padding-inline:16px; }
       body[data-admin="false"] #form { width:100%; margin-inline:0; }
       section { border-right:0; }
-      aside { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); border-top:1px solid var(--line); }
+      aside { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); border-top:1px solid var(--line); }
     }
     @media (max-width:560px) {
       header { height:68px; padding:0 13px; }
@@ -379,6 +386,7 @@
       }
       #mobileMascot img { width:38px; height:30px; image-rendering:pixelated; }
       #maintenanceScheduleForm { grid-template-columns:repeat(2,minmax(0,1fr)); }
+      body[data-admin="true"] aside { grid-template-columns:minmax(0,1fr); }
       #messages { padding-bottom:100px; }
       #newMessageIndicator { bottom:92px; }
       body[data-admin="true"] aside { padding-bottom:95px; }
@@ -447,6 +455,26 @@
         <div id="maintenanceWindows">Planlanmış bakım yok.</div>
       </div>
       <div class="card">
+        <h3>Kaynak şablonlarını keşfet</h3>
+        <p>Admin kaydındaki Spreadsheet sekmelerinin başlıkları salt okunur biçimde indekslenir.</p>
+        <p id="sheetDiscoveryJobState" role="status" aria-live="polite">
+          Keşif işi durumu yükleniyor...
+        </p>
+        <label>
+          <input id="sheetDiscoveryAiReview" type="checkbox" checked>
+          Bu keşif isteğinde AI ile bağlam notları üret (ham hücreler gönderilmez)
+        </label>
+        <div class="maintenance-controls">
+          <button id="startSheetDiscovery" type="button">Keşfi başlat</button>
+          <button id="refreshSheetDiscoveryJob" type="button">Durumu yenile</button>
+        </div>
+        <p class="usage-note">
+          Ayrıntılı kaynak/sekme ilerlemesi ve kota bekleme bilgisi worker CMD penceresinde görünür.
+          AI incelemesi bu istek için kapatılabilir. Gece taraması AI notlarını yalnızca profil değiştiğinde veya kontrol tarihi geldiğinde yeniler.
+          Bu işlem kaynakları değiştirmez ve rapor oluşturmaz.
+        </p>
+      </div>
+      <div class="card">
         <h3>Sistem Özeti</h3>
         <button id="refreshSystem" type="button">Durumu yenile</button>
         <pre id="system"></pre>
@@ -466,7 +494,10 @@
         <p id="mailScanSchedule">Kontrol zamanları yükleniyor...</p>
         <p id="mailScanStatus" role="status">Posta worker durumu yükleniyor...</p>
         <button id="scanMailNow" type="button">Şimdi kontrol et</button>
-        <p class="usage-note">Tarama sonrası bekleyen iletiler hemen işlenir. Kurum içi yanıtlar otomatik gönderilebilir; kurum dışı yanıtlar admin onayı için taslak kalır.</p>
+        <p class="usage-note">Posta 24/7 kontrol edilir; talepler her gün 08:30–19:00 arasında ve bakım modu kapalıyken işlenir. Kurum dışı yanıtlar admin onayı için taslak kalır.</p>
+        <h4>Talep işleme geçmişi</h4>
+        <button id="refreshMailRequests" type="button">Geçmişi yenile</button>
+        <div id="mailRequestHistory" aria-live="polite">Talep geçmişi yükleniyor...</div>
       </div>
       <div class="card">
         <h3>Planlanmış E-posta Taslakları</h3>
@@ -574,12 +605,14 @@
   </main>
   <script>
     const IS_ADMIN = document.body.dataset.admin === 'true';
+    const SHEET_INDEX_JOB_KEY = 'noraSheetTemplateIndexJobId';
     const messages = document.querySelector('#messages');
     const form = document.querySelector('#form');
     const input = document.querySelector('#input');
     const newMessageIndicator = document.querySelector('#newMessageIndicator');
     let pendingResponseIndicator = false;
     let userScrolledUp = false;
+    let sheetIndexStatusPoll = null;
 
     function isNearMessageBottom() {
       return messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
@@ -653,6 +686,7 @@
           data.gas?.ok ? 'GAS çevrimiçi' : 'GAS bekliyor';
         renderMailScanStatus(data.morningMail);
         refreshScheduledMailDrafts();
+        refreshMailRequestHistory();
         refreshAgenticPlans();
         refreshDevelopmentReviews();
         refreshMaintenanceControls();
@@ -685,9 +719,102 @@
       } else if (mail?.lastScanStatus === 'FAILED') {
         state.textContent = 'Son posta kontrolü başarısız oldu.';
       } else if (mail?.lastScanStatus === 'COMPLETED') {
-        state.textContent = 'Son posta kontrolü tamamlandı.';
+        state.textContent = `Son posta kontrolü tamamlandı · talepler ${mail.processingWindow || '08:30–19:00'} mesai saatinde işlenir · bekleyen ${mail.deferredRequestCount ?? 0}`;
       } else {
-        state.textContent = 'Posta kontrolü henüz çalışmadı.';
+        state.textContent = `Posta kontrolü henüz çalışmadı · talepler ${mail?.processingWindow || '08:30–19:00'} mesai saatinde işlenir · bekleyen ${mail?.deferredRequestCount ?? 0}`;
+      }
+    }
+
+    async function refreshMailRequestHistory() {
+      const target = document.querySelector('#mailRequestHistory');
+      if (!target) return;
+      try {
+        const response = await fetch('/api/v1/gmail/requests?limit=50');
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'Talep geçmişi alınamadı.');
+        target.replaceChildren();
+        if (!data.requests?.length) {
+          target.textContent = 'Henüz gelen e-posta talebi yok.';
+          return;
+        }
+        const statusLabels = {
+          QUEUED: 'İşlem sırasını bekliyor',
+          DEFERRED: 'Mesai/bakım bitene kadar bekliyor',
+          PROCESSING: 'İşleniyor',
+          REPLIED: 'Yanıtlandı / sonuçlandırıldı',
+          IGNORED: 'İşlem gerektirmiyor',
+          NEEDS_REVIEW: 'İnceleme gerekiyor',
+          AWAITING_APPROVAL: 'Admin yanıt onayı bekliyor',
+          FAILED: 'İşleme başarısız',
+          RECEIVED: 'İşlem durumu henüz kaydedilmedi'
+        };
+        const outcomeLabels = {
+          internal_reply_sent: 'Kurum içi yanıt gönderildi',
+          external_reply_requires_approval: 'Kurum dışı yanıt admin onayı bekliyor',
+          not_actionable: 'İşlem gerektirmedi',
+          escalated_for_review: 'İncelemeye yönlendirildi',
+          sender_mismatch: 'Gönderen doğrulaması başarısız',
+          missing_message_body: 'E-posta gövdesi alınamadı',
+          internal_feature_request_recorded: 'Talep geliştirme listesine kaydedildi',
+          external_feature_request_requires_approval: 'Kurum dışı talep admin onayı bekliyor',
+          processing_failed: 'İşleme başarısız oldu'
+        };
+        const formatDate = value => value
+          ? new Date(value).toLocaleString()
+          : '—';
+        for (const request of data.requests) {
+          const card = document.createElement('article');
+          card.className = 'message email-draft';
+          const heading = document.createElement('strong');
+          heading.textContent = statusLabels[request.status] || request.status;
+          card.appendChild(heading);
+          const subject = document.createElement('p');
+          subject.textContent = `Konu: ${request.subject}`;
+          card.appendChild(subject);
+          const sender = document.createElement('p');
+          sender.textContent = `Gönderen: ${request.fromName || request.fromEmail} · ${request.fromEmail}`;
+          card.appendChild(sender);
+          const received = document.createElement('p');
+          received.textContent = `Geliş: ${formatDate(request.receivedAt)}`;
+          card.appendChild(received);
+          const started = document.createElement('p');
+          started.textContent = `İşleme başlangıcı: ${formatDate(request.startedAt)}`;
+          card.appendChild(started);
+          const completed = document.createElement('p');
+          completed.textContent =
+            `İşleme sonucu/zamanı: ${outcomeLabels[request.outcome] || statusLabels[request.status] || request.status} · ${formatDate(request.completedAt)}`;
+          card.appendChild(completed);
+          if (request.deferredReason) {
+            const deferred = document.createElement('p');
+            deferred.textContent = request.deferredReason === 'maintenance'
+              ? 'Bakım modu nedeniyle bekliyor.'
+              : 'Mesai başlangıcına kadar bekliyor.';
+            card.appendChild(deferred);
+            if (request.nextProcessAt) {
+              const nextProcess = document.createElement('p');
+              nextProcess.textContent =
+                `En erken işleme zamanı: ${formatDate(request.nextProcessAt)}`;
+              card.appendChild(nextProcess);
+            }
+          }
+          if (request.acknowledgementStatus === 'SENT') {
+            const acknowledgement = document.createElement('p');
+            acknowledgement.textContent =
+              `Bekleme bilgilendirmesi gönderildi: ${formatDate(request.acknowledgedAt)}`;
+            card.appendChild(acknowledgement);
+          } else if (
+            request.acknowledgementStatus === 'UNCERTAIN'
+            || request.acknowledgementStatus === 'SENDING'
+          ) {
+            const acknowledgement = document.createElement('p');
+            acknowledgement.textContent =
+              'Bekleme bilgilendirmesinin gönderim sonucu doğrulanamıyor.';
+            card.appendChild(acknowledgement);
+          }
+          target.appendChild(card);
+        }
+      } catch (error) {
+        target.textContent = `Talep geçmişi alınamadı: ${error.message}`;
       }
     }
 
@@ -835,6 +962,101 @@
         banner.textContent = data.active ? data.message : '';
       } catch (error) {
         console.error('Maintenance status unavailable:', error);
+      }
+    }
+
+    function renderSheetDiscoveryJob(item) {
+      const state = document.querySelector('#sheetDiscoveryJobState');
+      const startButton = document.querySelector('#startSheetDiscovery');
+      const active = ['queued', 'running', 'waiting_approval'].includes(item.status);
+      const labels = {
+        queued: 'kuyrukta',
+        running: 'çalışıyor',
+        waiting_approval: 'onay bekliyor',
+        completed: 'tamamlandı',
+        failed: 'başarısız',
+        cancelled: 'iptal edildi'
+      };
+      let message = `İş ${item.id}: ${labels[item.status] || item.status}.`;
+      const result = item.result;
+      if (result) {
+        const sheetResult = result.sheetDiscovery || result;
+        const driveResult = result.driveInventory;
+        const indexStatus = {
+          completed: 'tamamlandı',
+          completed_with_errors: 'bazı kaynaklarda hatayla tamamlandı',
+          failed: 'başarısız',
+          paused: 'duraklatıldı'
+        }[sheetResult.status] || sheetResult.status || 'bilinmiyor';
+        message +=
+          ` Sheet indeksi ${indexStatus}; ${sheetResult.indexedSources || 0} kaynak indekslendi, ` +
+          `${sheetResult.failedSources || 0} kaynak başarısız, ` +
+          `${sheetResult.processedSources || 0}/${sheetResult.totalSources || 0} işlendi; ` +
+          `${sheetResult.profiledTabs || 0} sekme, ${sheetResult.profiledColumns || 0} kolon, ` +
+          `${sheetResult.profiledRows || 0} satır profillendi; ` +
+          `${sheetResult.incompleteHeaderTabs || 0} sekmede eksik başlık; ` +
+          `${sheetResult.contextChanges || 0} bağlam farkı, ` +
+          `${sheetResult.gasRequests || 0} GAS isteği, ` +
+          `${sheetResult.retryCount || 0} kota tekrarı; ` +
+          `${sheetResult.geminiRequests || 0} Gemini isteği, ` +
+          `${sheetResult.estimatedTokens || 0} tahmini token; ` +
+          `${sheetResult.aiReviewSources || 0} kaynak AI notu, ` +
+          `${sheetResult.aiReviewedTabs || 0} sekme notu, ` +
+          `${sheetResult.aiReviewFailures || 0} AI inceleme hatası ` +
+          `(${sheetResult.aiReviewStatus || 'bilinmiyor'}).`;
+        if (sheetResult.retryAt) {
+          message += ` Sheet yeniden deneme: ${sheetResult.retryAt}.`;
+        }
+        if (driveResult) {
+          const driveStatus = {
+            COMPLETED: 'tamamlandı',
+            COMPLETED_WITH_GAPS: 'eksik kapsamla tamamlandı',
+            FAILED: 'başarısız',
+            RUNNING: 'çalışıyor'
+          }[driveResult.status] || driveResult.status || 'bilinmiyor';
+          message +=
+            ` Drive envanteri ${driveStatus}; ${driveResult.filesSeen || 0} dosya, ` +
+            `${driveResult.pagesScanned || 0} sayfa, ` +
+            `${driveResult.sharedDrives || 0} Shared Drive, ` +
+            `${driveResult.incompleteScopes || 0} eksik kapsam.`;
+          if (driveResult.errorType) {
+            message += ` Drive hata türü: ${driveResult.errorType}.`;
+          }
+          if (driveResult.retryAt) {
+            message += ` Drive yeniden deneme: ${driveResult.retryAt}.`;
+          }
+        }
+      } else if (active) {
+        message +=
+          ' Ayrıntılı kaynak/sekme ilerlemesi ve kota bekleme bilgisi worker CMD penceresinde.';
+      }
+      state.textContent = message;
+      startButton.disabled = active;
+      startButton.textContent = active ? 'Keşif sürüyor...' : 'Keşfi başlat';
+
+      if (sheetIndexStatusPoll) clearTimeout(sheetIndexStatusPoll);
+      if (active) {
+        sheetIndexStatusPoll = setTimeout(refreshSheetDiscoveryJobStatus, 4000);
+      }
+    }
+
+    async function refreshSheetDiscoveryJobStatus() {
+      const state = document.querySelector('#sheetDiscoveryJobState');
+      const startButton = document.querySelector('#startSheetDiscovery');
+      const jobId = localStorage.getItem(SHEET_INDEX_JOB_KEY);
+      if (!jobId) {
+        state.textContent = 'Henüz bir keşif işi başlatılmadı.';
+        startButton.disabled = false;
+        return;
+      }
+      try {
+        const item = await adminRequest(
+          `/api/v1/admin/work-items/${encodeURIComponent(jobId)}`
+        );
+        renderSheetDiscoveryJob(item);
+      } catch (error) {
+        state.textContent = `Keşif işi durumu alınamadı: ${error.message}`;
+        startButton.disabled = false;
       }
     }
 
@@ -1525,9 +1747,38 @@
         }
       });
       document.querySelector('#refreshSystem').addEventListener('click', refreshStatus);
+      document.querySelector('#startSheetDiscovery').addEventListener(
+        'click',
+        async event => {
+          const button = event.currentTarget;
+          const state = document.querySelector('#sheetDiscoveryJobState');
+          button.disabled = true;
+          state.textContent = 'Keşif işi kuyruğa ekleniyor...';
+          try {
+            const aiReview = document.querySelector('#sheetDiscoveryAiReview').checked;
+            const item = await adminRequest(
+              `/api/v1/sheet-discovery/run?ai_review=${aiReview}`,
+              'POST'
+            );
+            localStorage.setItem(SHEET_INDEX_JOB_KEY, item.jobId);
+            await refreshSheetDiscoveryJobStatus();
+          } catch (error) {
+            button.disabled = false;
+            state.textContent = `Keşif başlatılamadı: ${error.message}`;
+          }
+        }
+      );
+      document.querySelector('#refreshSheetDiscoveryJob').addEventListener(
+        'click',
+        refreshSheetDiscoveryJobStatus,
+      );
       document.querySelector('#refreshMailDrafts').addEventListener(
         'click',
         refreshScheduledMailDrafts,
+      );
+      document.querySelector('#refreshMailRequests').addEventListener(
+        'click',
+        refreshMailRequestHistory,
       );
       document.querySelector('#scanMailNow').addEventListener('click', async event => {
         const button = event.currentTarget;
@@ -1549,12 +1800,18 @@
               ? 'Mevcut iş bitince çalıştı. '
               : '';
             const processing = result.processing || {};
-            state.textContent =
-              `${queued}Kontrol tamamlandı: ${result.internal || 0} kurum içi, ` +
-              `${result.external || 0} kurum dışı yeni ileti bulundu; ` +
-              `${processing.handledCount || 0} ileti işlendi, ` +
-              `${processing.sentInternalCount || 0} kurum içi yanıt gönderildi, ` +
-              `${processing.draftCount || 0} kurum dışı taslak oluşturuldu.`;
+            if (processing.status === 'deferred') {
+              state.textContent =
+                `${queued}Kontrol tamamlandı; ${processing.deferredCount || 0} ` +
+                'talep mesai başlangıcına/bakım bitimine kadar bekletiliyor.';
+            } else {
+              state.textContent =
+                `${queued}Kontrol tamamlandı: ${result.internal || 0} kurum içi, ` +
+                `${result.external || 0} kurum dışı yeni ileti bulundu; ` +
+                `${processing.handledCount || 0} ileti işlendi, ` +
+                `${processing.sentInternalCount || 0} kurum içi yanıt gönderildi, ` +
+                `${processing.draftCount || 0} kurum dışı taslak oluşturuldu.`;
+            }
           }
           await refreshStatus();
         } catch (error) {
@@ -1860,6 +2117,7 @@
       refreshStatus();
       refreshEscalations();
       refreshAdminManagement();
+      refreshSheetDiscoveryJobStatus();
     }
     refreshPublicMaintenanceStatus();
   </script>

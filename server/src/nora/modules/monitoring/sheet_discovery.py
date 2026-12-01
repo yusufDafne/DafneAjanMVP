@@ -22,6 +22,7 @@ MAX_NIGHTLY_AI_CALLS = 10
 MAX_NIGHTLY_ESTIMATED_TOKENS = 50000
 EVENT_RETRY_BASE_SECONDS = 15 * 60
 MAX_EVENT_RETRY_SECONDS = 6 * 60 * 60
+MAX_EXPLICIT_EVENT_RETRY_SECONDS = 24 * 60 * 60
 
 
 class SheetDiscoveryStore:
@@ -563,7 +564,15 @@ class SheetDiscoveryStore:
         lease_owner: str,
         error_type: str,
         now: float | None = None,
+        *,
+        retry_after_seconds: int | None = None,
     ) -> None:
+        if retry_after_seconds is not None and (
+            isinstance(retry_after_seconds, bool)
+            or not isinstance(retry_after_seconds, int)
+            or retry_after_seconds < 1
+        ):
+            raise ValueError("retry_after_seconds must be a positive integer")
         current = time.time() if now is None else now
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             connection.row_factory = sqlite3.Row
@@ -576,12 +585,16 @@ class SheetDiscoveryStore:
                     (spreadsheet_id,),
                 ).fetchone()
                 self._require_lease(state, lease_owner)
-                retry_delay = min(
-                    MAX_SCAN_INTERVAL_SECONDS,
-                    max(
-                        FAILED_SCAN_RETRY_SECONDS,
-                        int(state["interval_seconds"]),
-                    ),
+                retry_delay = (
+                    min(MAX_EXPLICIT_EVENT_RETRY_SECONDS, retry_after_seconds)
+                    if retry_after_seconds is not None
+                    else min(
+                        MAX_SCAN_INTERVAL_SECONDS,
+                        max(
+                            FAILED_SCAN_RETRY_SECONDS,
+                            int(state["interval_seconds"]),
+                        ),
+                    )
                 )
                 connection.execute(
                     """
@@ -598,6 +611,36 @@ class SheetDiscoveryStore:
                         spreadsheet_id,
                     ),
                 )
+
+    def defer_source_scan(
+        self,
+        spreadsheet_id: str,
+        retry_after_seconds: int,
+        now: float | None = None,
+    ) -> None:
+        if (
+            isinstance(retry_after_seconds, bool)
+            or not isinstance(retry_after_seconds, int)
+            or retry_after_seconds < 1
+        ):
+            raise ValueError("retry_after_seconds must be a positive integer")
+        current = time.time() if now is None else now
+        next_scan_at = current + min(
+            MAX_EXPLICIT_EVENT_RETRY_SECONDS,
+            retry_after_seconds,
+        )
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                cursor = connection.execute(
+                    """
+                    UPDATE sheet_discovery_state
+                    SET next_scan_at = MIN(next_scan_at, ?), updated_at = ?
+                    WHERE spreadsheet_id = ?
+                    """,
+                    (next_scan_at, current, spreadsheet_id),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError("Discovery source state does not exist")
 
     def reserve_nightly_ai_call(
         self,
@@ -707,15 +750,34 @@ class SheetDiscoveryStore:
     def complete_event(self, event_id: str, lease_owner: str) -> None:
         self._set_event_status(event_id, lease_owner, "REVIEWED")
 
-    def release_event(self, event_id: str, lease_owner: str) -> None:
-        self._set_event_status(event_id, lease_owner, "PENDING")
+    def release_event(
+        self,
+        event_id: str,
+        lease_owner: str,
+        *,
+        retry_after_seconds: int | None = None,
+    ) -> None:
+        self._set_event_status(
+            event_id,
+            lease_owner,
+            "PENDING",
+            retry_after_seconds=retry_after_seconds,
+        )
 
     def _set_event_status(
         self,
         event_id: str,
         lease_owner: str,
         status: str,
+        *,
+        retry_after_seconds: int | None = None,
     ) -> None:
+        if retry_after_seconds is not None and (
+            isinstance(retry_after_seconds, bool)
+            or not isinstance(retry_after_seconds, int)
+            or retry_after_seconds < 1
+        ):
+            raise ValueError("retry_after_seconds must be a positive integer")
         current = time.time()
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             connection.row_factory = sqlite3.Row
@@ -734,10 +796,17 @@ class SheetDiscoveryStore:
                     )
                 retry_delay = 0
                 if status == "PENDING":
-                    retry_delay = min(
-                        MAX_EVENT_RETRY_SECONDS,
-                        EVENT_RETRY_BASE_SECONDS
-                        * (2 ** min(max(int(row["attempts"]) - 1, 0), 4)),
+                    retry_delay = (
+                        min(
+                            MAX_EXPLICIT_EVENT_RETRY_SECONDS,
+                            retry_after_seconds,
+                        )
+                        if retry_after_seconds is not None
+                        else min(
+                            MAX_EVENT_RETRY_SECONDS,
+                            EVENT_RETRY_BASE_SECONDS
+                            * (2 ** min(max(int(row["attempts"]) - 1, 0), 4)),
+                        )
                     )
                 cursor = connection.execute(
                     """

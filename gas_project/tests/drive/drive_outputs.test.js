@@ -164,6 +164,32 @@ function createHarness() {
       getFolderById: (id) => folders.get(id),
       getFileById: (id) => files.get(id),
     },
+    Drive: {
+      Files: {
+        list() {
+          return {files: []};
+        },
+      },
+      Drives: {
+        list() {
+          return {drives: []};
+        },
+      },
+    },
+    GmailApp: {
+      search() {
+        return [];
+      },
+    },
+    ScriptApp: {
+      AuthMode: {FULL: "FULL"},
+      requireAllScopes(mode) {
+        assert.equal(mode, "FULL");
+      },
+      getProjectTriggers() {
+        return [];
+      },
+    },
     SpreadsheetApp,
     DocumentApp,
     PropertiesService: {
@@ -297,6 +323,34 @@ test("authorization probe creates the folder and trashes its temporary files", (
   assert.equal(root.children.length, 1);
   assert.equal([...files.values()].length, 2);
   assert.ok([...files.values()].every((file) => file.trashed));
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(result.checkedCapabilities)),
+    {
+      projectOAuthScopes: true,
+      driveFilesApi: true,
+      sharedDrivesApi: true,
+      gmailRead: true,
+      triggerAccess: true,
+      spreadsheets: true,
+      documents: true,
+    },
+  );
+});
+
+test("authorization probe requests all manifest scopes before side effects", () => {
+  const { context, root } = createHarness();
+  let required = false;
+  context.ScriptApp.requireAllScopes = () => {
+    required = true;
+    throw new Error("Missing authorization scope");
+  };
+
+  assert.throws(
+    () => context.authorizeNoraCapabilities(),
+    /Missing authorization scope/,
+  );
+  assert.equal(required, true);
+  assert.equal(root.children.length, 0);
 });
 
 test("gateway routes the new document creation action", () => {

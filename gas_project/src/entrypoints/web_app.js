@@ -27,7 +27,10 @@ function doPost(e) {
     const handlers = {
       'system.ping': ping,
       'drive.search_files': driveSearchFiles,
+      'drive.shared_drives.list': driveListSharedDrives,
+      'drive.inventory.page': driveInventoryPage,
       'sheets.metadata': sheetGetMetadata,
+      'sheets.profile_batch': sheetProfileBatch,
       'sheets.inspect_by_id': sheetInspectById,
       'monitor.spreadsheets.list': monitorListSpreadsheets,
       'monitor.sheet_scopes.list': monitorGetSheetScopes,

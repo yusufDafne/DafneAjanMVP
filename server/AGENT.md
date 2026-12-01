@@ -41,17 +41,26 @@ with `python -m nora.worker`.
 - Keep personal content, secrets, and raw external-service errors out of logs.
 - Never run deployment, external writes, or code execution without explicit
   operator approval.
+- Gmail polling remains 24/7 at its existing randomized interval, but inbound
+  mail processing is limited to 08:30–19:00 in the server's local timezone and
+  pauses during maintenance. Only internal senders receive one deferral
+  acknowledgement; preserve the admin approval policy for external mail and
+  do not persist email bodies in processing history.
 - Background discovery runs from 19:00–07:00 local time or while admin
   maintenance mode is active. It only reads sources currently registered in
   SQLite and checks access before every GAS call. Its per-night limits are 20
   sources, 3 scans per cycle, 10 model calls, and 50,000 estimated tokens.
 - Discovery keeps row hashes and aggregate counts locally, not raw row values.
-  Gemini receives schema/change summaries only. Pending mini plans are written
-  to the repository-root `AgentPlans/`; leave those individual files visible
-  and untracked. After a plan is implemented and verified, append its full
-  contents to `AgentPlans/UygulananPlanlar.md`, then remove the individual file.
-  The combined history is eligible for normal commits. The discovery worker
-  does not modify source code.
+  Gemini receives schema/change summaries and compact, aggregate-profile-based
+  source/tab/selected-column context reviews only; raw cell values are never sent. Admin runs
+  can disable AI review, and nightly review runs only when a profile changes or
+  a stored note reaches its review date. AI notes are fingerprinted, bounded,
+  and treated as untrusted hints. Pending mini plans are written to the
+  repository-root `AgentPlans/`; leave those individual files visible and
+  untracked. After a plan is implemented and verified, append its full contents
+  to `AgentPlans/UygulananPlanlar.md`, then remove the individual file. The
+  combined history is eligible for normal commits. The discovery worker does
+  not modify source code.
 
 ## Validation
 

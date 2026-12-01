@@ -28,6 +28,7 @@ from nora.modules.contacts.contact_store import (
     remove_internal_contact,
     register_internal_contacts,
 )
+from nora.modules.monitoring.drive_inventory import DriveInventoryStore
 from nora.platform.config import (
     DIRECTIVES_DIR,
     WORKSPACE_DIR,
@@ -92,7 +93,8 @@ async def status(services: AppServices = Depends(get_services)):
             "workerRunning": services.morning_mail_worker.running,
             "scanWindow": "24/7",
             "pollIntervalMinutes": "0-23 random (30-second minimum)",
-            "draftPlanningTime": "08:30",
+            "processingWindow": "Her gün 08:30–19:00 (sunucu yerel saati)",
+            "draftPlanningTime": "08:30 daily safety pass",
             "sendingPolicy": "operator_approval_required",
             **services.scheduled_mail_store.status(),
             **services.morning_mail_worker.status(),
@@ -109,11 +111,41 @@ async def status(services: AppServices = Depends(get_services)):
     }
 
 
+@router.post(
+    "/sheet-discovery/run",
+    dependencies=[Depends(require_admin)],
+    status_code=202,
+)
+async def start_sheet_template_index(
+    ai_review: bool = True,
+    services: AppServices = Depends(get_services),
+):
+    item = services.work_queue.enqueue(
+        "sheet_template_index",
+        {
+            "requestedBy": "admin-api",
+            "driveInventoryRunId": secrets.token_hex(16),
+            "aiReview": ai_review,
+        },
+        priority=2,
+        max_attempts=3,
+    )
+    return {
+        "jobId": item.id,
+        "status": item.status,
+        "statusUrl": f"/api/v1/admin/work-items/{item.id}",
+    }
+
+
 @router.get("/sheet-discovery", dependencies=[Depends(require_admin)])
 async def sheet_discovery_status(services: AppServices = Depends(get_services)):
     return {
         **services.sheet_discovery_worker.status(),
         "findings": services.sheet_discovery_worker.store.list_findings(limit=50),
+        "contextFindings": (
+            services.sheet_discovery_worker.context_index.list_findings(limit=50)
+        ),
+        "driveInventory": DriveInventoryStore().latest_summary(),
     }
 
 

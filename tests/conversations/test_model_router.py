@@ -9,9 +9,14 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 
-from nora.adapters.gemini.model_router import GeminiModelRouter, classify_request
+from nora.adapters.gemini.model_router import (
+    GeminiModelRouter,
+    ModelCapacityError,
+    classify_request,
+)
 from nora.platform.auth.request_context import client_ip_context
 from nora.platform.config import settings
+from nora.modules.monitoring.index_retry import index_rate_limit_delay
 
 
 MODEL_A = "gemini-3.5-flash-lite"
@@ -52,6 +57,38 @@ class ModelRouterTests(unittest.TestCase):
                 {MODEL_A: {"rpm": 1, "tpm": 1000, "rpd": 1}},
             )
             self.assertIsNone(restarted_router.reserve(MODEL_A, 100))
+
+    def test_local_daily_quota_exposes_retry_time_to_discovery(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            quotas = {MODEL_A: {"rpm": 10, "tpm": 1000, "rpd": 1}}
+            router = self.make_router(
+                Path(temporary) / "usage.sqlite3",
+                [MODEL_A],
+                quotas,
+            )
+            self.assertIsNotNone(router.reserve(MODEL_A, 100))
+            client = SimpleNamespace(
+                models=SimpleNamespace(
+                    generate_content=lambda **kwargs: self.fail(
+                        "A locally exhausted model must not be called"
+                    )
+                )
+            )
+
+            with self.assertRaises(ModelCapacityError) as raised:
+                router.generate_content(
+                    client=client,
+                    contents=[],
+                    config=None,
+                    complexity="standard",
+                    available_models={MODEL_A},
+                    estimated_tokens=100,
+                )
+
+            self.assertEqual(
+                index_rate_limit_delay(raised.exception, 1),
+                86400,
+            )
 
     def test_quota_error_falls_back_to_another_available_model(self):
         with tempfile.TemporaryDirectory() as temporary:

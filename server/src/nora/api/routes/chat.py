@@ -55,6 +55,7 @@ async def chat(
             memory_key=memory_key,
             public_user=not is_admin,
             self_patch_enabled=is_admin and maintenance["active"],
+            admin_user=is_admin,
         )
     finally:
         client_ip_context.reset(context_token)

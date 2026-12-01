@@ -39,6 +39,7 @@ async def set_manual_maintenance(
                 services.agent.capability_store
                 .activate_admin_feedback_proposals()
             )
+        services.morning_mail_worker.notify_schedule_changed()
         return status
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -54,11 +55,13 @@ async def schedule_maintenance(
     services: AppServices = Depends(get_services),
 ):
     try:
-        return services.maintenance_store.add_window(
+        status = services.maintenance_store.add_window(
             request.starts_at,
             request.ends_at,
             request.message,
         )
+        services.morning_mail_worker.notify_schedule_changed()
+        return status
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -73,4 +76,5 @@ async def cancel_maintenance_window(
 ):
     if not services.maintenance_store.cancel_window(window_id):
         raise HTTPException(status_code=404, detail="Maintenance window not found")
+    services.morning_mail_worker.notify_schedule_changed()
     return services.maintenance_store.status()

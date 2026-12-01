@@ -221,6 +221,18 @@ class SheetDiscoveryStoreTests(unittest.TestCase):
             unchanged["intervalSeconds"],
             MIN_SCAN_INTERVAL_SECONDS,
         )
+        self.store.defer_source_scan(
+            SPREADSHEET_ID,
+            3600,
+            now=1000 + DEFAULT_SCAN_INTERVAL_SECONDS + 1,
+        )
+        self.assertEqual(
+            self.store.source_state(SPREADSHEET_ID)["next_scan_at"],
+            min(
+                unchanged["nextScanAt"],
+                1000 + DEFAULT_SCAN_INTERVAL_SECONDS + 1 + 3600,
+            ),
+        )
 
 
 class AutonomousDiscoveryWorkerTests(unittest.IsolatedAsyncioTestCase):
@@ -267,6 +279,48 @@ class AutonomousDiscoveryWorkerTests(unittest.IsolatedAsyncioTestCase):
             [create_snapshot("a" * 64, "b" * 64)],
             now=1000,
         )
+        context_profile = self.worker.context_index.save_tab_profile(
+            SPREADSHEET_ID,
+            tabs[0],
+            {
+                "sampledRows": 2,
+                "blankRows": 0,
+                "blankRate": 0,
+                "columnsTruncated": False,
+                "headersComplete": True,
+                "columns": [
+                    {
+                        "index": 1,
+                        "header": "Date",
+                        "typeCounts": {"text": 2},
+                        "inferredType": "text",
+                        "emptyRate": 0,
+                        "errorRate": 0,
+                        "mixedTypes": False,
+                    },
+                    {
+                        "index": 2,
+                        "header": "Hours",
+                        "typeCounts": {"number": 2},
+                        "inferredType": "number",
+                        "emptyRate": 0,
+                        "errorRate": 0,
+                        "mixedTypes": False,
+                    },
+                ],
+            },
+        )
+        self.worker.context_index.save_source_context(
+            SPREADSHEET_ID,
+            "Generic workbook",
+            "Allowlisted test source",
+            [{
+                **tabs[0],
+                "contextText": context_profile["contextText"],
+                "profileStatus": "complete",
+            }],
+            MODIFIED_AT,
+        )
         self.gas.call.return_value = tabs
 
         result = await self.worker.run_once(
@@ -279,6 +333,82 @@ class AutonomousDiscoveryWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.gas.call.assert_awaited_once_with(
             "sheet_get_metadata",
             {"spreadsheetId": SPREADSHEET_ID},
+        )
+
+    async def test_nightly_scan_builds_context_for_newly_changed_source(self):
+        modified_at = "2026-12-01T00:00:00.000Z"
+        tabs = [{
+            "name": "Operations",
+            "sheetId": "58",
+            "rows": 100,
+            "columns": 20,
+            "dataRows": 3,
+            "dataColumns": 2,
+            "modifiedAt": modified_at,
+        }]
+        profile_batch = {
+            "sheetName": "Operations",
+            "startRow": 2,
+            "rowCount": 2,
+            "blankRows": 0,
+            "dataColumns": 2,
+            "columnsTruncated": False,
+            "columns": [
+                {
+                    "index": 1,
+                    "header": "Item",
+                    "emptyCount": 0,
+                    "errorCount": 0,
+                    "typeCounts": {
+                        "text": 2,
+                        "number": 0,
+                        "date": 0,
+                        "boolean": 0,
+                        "error": 0,
+                    },
+                },
+                {
+                    "index": 2,
+                    "header": "Hours",
+                    "emptyCount": 0,
+                    "errorCount": 0,
+                    "typeCounts": {
+                        "text": 0,
+                        "number": 2,
+                        "date": 0,
+                        "boolean": 0,
+                        "error": 0,
+                    },
+                },
+            ],
+        }
+
+        async def gas_call(action, params):
+            if action == "sheet_get_metadata":
+                return tabs
+            if action == "sheet_export_csv":
+                return "Item,Hours\nA,8\nB,7\n"
+            if action == "sheet_profile_batch":
+                return profile_batch
+            raise AssertionError(f"Unexpected GAS action: {action}")
+
+        self.gas.call.side_effect = gas_call
+        source = self.store.claim_next_source()
+
+        result = await self.worker._scan_source(source, "2026-12-01")
+
+        self.assertEqual(result["scanned"], 1)
+        self.assertEqual(result["profiledTabs"], 1)
+        context = self.worker.context_index.get_source_context(SPREADSHEET_ID)
+        self.assertIsNotNone(context)
+        self.assertIn("Item: tür=text", context["tabProfiles"][0]["contextText"])
+        self.assertEqual(
+            [call.args[0] for call in self.gas.call.await_args_list],
+            [
+                "sheet_get_metadata",
+                "sheet_export_csv",
+                "sheet_profile_batch",
+            ],
         )
 
     async def test_remote_allowlist_removal_is_detected_before_gas_call(self):
@@ -321,6 +451,218 @@ class AutonomousDiscoveryWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.gas.call.assert_not_awaited()
         self.worker.notify_revocation.assert_awaited_once()
 
+    async def test_admin_template_index_refreshes_all_tab_metadata_without_llm(self):
+        tabs = [{
+            "name": "Operations",
+            "sheetId": "58",
+            "rows": 100,
+            "columns": 20,
+            "dataRows": 3,
+            "dataColumns": 2,
+            "headers": ["Invoice Number", "Total"],
+            "headersTruncated": False,
+            "modifiedAt": MODIFIED_AT,
+        }]
+        profile_batch = {
+            "sheetName": "Operations",
+            "startRow": 2,
+            "rowCount": 2,
+            "blankRows": 0,
+            "dataColumns": 2,
+            "columnsTruncated": False,
+            "columns": [
+                {
+                    "index": 1,
+                    "header": "Invoice Number",
+                    "emptyCount": 0,
+                    "errorCount": 0,
+                    "typeCounts": {
+                        "text": 2,
+                        "number": 0,
+                        "date": 0,
+                        "boolean": 0,
+                        "error": 0,
+                    },
+                },
+                {
+                    "index": 2,
+                    "header": "Total",
+                    "emptyCount": 0,
+                    "errorCount": 0,
+                    "typeCounts": {
+                        "text": 0,
+                        "number": 2,
+                        "date": 0,
+                        "boolean": 0,
+                        "error": 0,
+                    },
+                },
+            ],
+        }
+        self.gas.call.side_effect = [tabs, profile_batch]
+
+        job = await self.worker.run_template_index_job()
+
+        indexed_tabs = self.registry.cached_sheet_metadata(
+            SPREADSHEET_ID
+        )["tabs"]
+        self.assertEqual(job["status"], "completed")
+        self.assertEqual(job["indexedSources"], 1)
+        self.assertEqual(job["geminiRequests"], 0)
+        self.assertEqual(job["estimatedTokens"], 0)
+        self.assertEqual(job["profiledTabs"], 1)
+        self.assertEqual(job["profiledColumns"], 2)
+        self.assertEqual(job["profiledRows"], 2)
+        self.assertEqual(indexed_tabs[0]["headers"], ["Invoice Number", "Total"])
+        self.assertEqual(
+            self.gas.call.await_args_list[0].args,
+            ("sheet_get_metadata", {"spreadsheetId": SPREADSHEET_ID}),
+        )
+        self.assertEqual(
+            self.gas.call.await_args_list[1].args,
+            (
+                "sheet_profile_batch",
+                {
+                    "spreadsheetId": SPREADSHEET_ID,
+                    "sheetName": "Operations",
+                    "startRow": 2,
+                    "rowCount": 2,
+                },
+            ),
+        )
+        self.reviewer.assert_not_awaited()
+
+    async def test_admin_template_index_records_profile_mismatch(self):
+        tab = {
+            "name": "Operations",
+            "sheetId": "58",
+            "rows": 100,
+            "columns": 20,
+            "dataRows": 3,
+            "dataColumns": 1,
+        }
+        self.worker.context_index.save_tab_profile(
+            SPREADSHEET_ID,
+            tab,
+            {
+                "sampledRows": 2,
+                "blankRows": 0,
+                "blankRate": 0,
+                "columnsTruncated": False,
+                "headersComplete": True,
+                "columns": [{
+                    "index": 1,
+                    "header": "Status",
+                    "typeCounts": {"text": 2},
+                    "inferredType": "text",
+                    "emptyRate": 0,
+                    "errorRate": 0,
+                    "mixedTypes": False,
+                }],
+            },
+        )
+        current_batch = {
+            "sheetName": "Operations",
+            "startRow": 2,
+            "rowCount": 2,
+            "blankRows": 0,
+            "dataColumns": 1,
+            "columnsTruncated": False,
+            "columns": [{
+                "index": 1,
+                "header": "Status",
+                "emptyCount": 0,
+                "errorCount": 1,
+                "typeCounts": {
+                    "text": 1,
+                    "number": 0,
+                    "date": 0,
+                    "boolean": 0,
+                    "error": 1,
+                },
+            }],
+        }
+        self.gas.call.side_effect = [[tab], current_batch]
+        recorded = []
+        self.worker.record_context_mismatch = recorded.append
+
+        job = await self.worker.run_template_index_job()
+
+        self.assertEqual(job["contextChanges"], 1)
+        self.assertEqual(len(recorded), 1)
+        self.assertIn(
+            "error_rate_increased",
+            recorded[0]["mismatch"]["changes"],
+        )
+
+    async def test_admin_template_index_waits_and_resumes_after_api_quota(self):
+        tabs = [{
+            "name": "Operations",
+            "sheetId": "58",
+            "rows": 100,
+            "columns": 20,
+            "dataRows": 3,
+            "dataColumns": 2,
+            "headers": ["Invoice Number", "Total"],
+        }]
+        profile_batch = {
+            "sheetName": "Operations",
+            "startRow": 2,
+            "rowCount": 2,
+            "blankRows": 0,
+            "dataColumns": 2,
+            "columnsTruncated": False,
+            "columns": [
+                {
+                    "index": 1,
+                    "header": "Invoice Number",
+                    "emptyCount": 0,
+                    "errorCount": 0,
+                    "typeCounts": {
+                        "text": 2,
+                        "number": 0,
+                        "date": 0,
+                        "boolean": 0,
+                        "error": 0,
+                    },
+                },
+                {
+                    "index": 2,
+                    "header": "Total",
+                    "emptyCount": 0,
+                    "errorCount": 0,
+                    "typeCounts": {
+                        "text": 0,
+                        "number": 2,
+                        "date": 0,
+                        "boolean": 0,
+                        "error": 0,
+                    },
+                },
+            ],
+        }
+        self.gas.call.side_effect = [
+            RuntimeError("HTTP 429: quota exceeded"),
+            tabs,
+            profile_batch,
+        ]
+        with patch.object(
+            self.worker,
+            "_wait_for_index_retry",
+            new=AsyncMock(return_value=True),
+        ) as wait_for_retry:
+            await self.worker.request_template_index()
+            await self.worker._template_index_task
+
+        job = self.worker.status()["templateIndexJob"]
+        self.assertEqual(wait_for_retry.await_args.args, (60,))
+        self.assertEqual(job["status"], "completed")
+        self.assertEqual(job["retryCount"], 1)
+        self.assertEqual(job["gasRequests"], 3)
+        self.assertEqual(job["indexedSources"], 1)
+        self.assertEqual(job["failedSources"], 0)
+        self.assertEqual(self.gas.call.await_count, 3)
+
     async def test_verified_finding_creates_deduplicated_plan_and_notification(self):
         self.worker.reviewer_enabled = True
         self.worker.notify_finding = AsyncMock(return_value={"sent": True})
@@ -345,12 +687,50 @@ class AutonomousDiscoveryWorkerTests(unittest.IsolatedAsyncioTestCase):
             "dataColumns": 2,
             "modifiedAt": MODIFIED_AT,
         }]
+        profile_batch = {
+            "sheetName": "Operations",
+            "startRow": 2,
+            "rowCount": 2,
+            "blankRows": 0,
+            "dataColumns": 2,
+            "columnsTruncated": False,
+            "columns": [
+                {
+                    "index": 1,
+                    "header": "Name",
+                    "emptyCount": 0,
+                    "errorCount": 0,
+                    "typeCounts": {
+                        "text": 2,
+                        "number": 0,
+                        "date": 0,
+                        "boolean": 0,
+                        "error": 0,
+                    },
+                },
+                {
+                    "index": 2,
+                    "header": "Hours",
+                    "emptyCount": 0,
+                    "errorCount": 0,
+                    "typeCounts": {
+                        "text": 2,
+                        "number": 0,
+                        "date": 0,
+                        "boolean": 0,
+                        "error": 0,
+                    },
+                },
+            ],
+        }
 
         async def gas_call(action, params):
             if action == "sheet_get_metadata":
                 return tabs
             if action == "sheet_export_csv":
                 return "Name,,Hours\nAli,5,8\n"
+            if action == "sheet_profile_batch":
+                return profile_batch
             raise AssertionError(f"Unexpected GAS action: {action}")
 
         self.gas.call.side_effect = gas_call

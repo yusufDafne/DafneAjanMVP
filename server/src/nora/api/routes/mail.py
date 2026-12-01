@@ -1,8 +1,9 @@
 import secrets
 import time
+from datetime import datetime
 
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
 from nora.adapters.google_apps_script.mcp_bridge import gas
 from nora.api.dependencies import get_services, require_admin
@@ -80,6 +81,41 @@ async def gmail_drafts(services: AppServices = Depends(get_services)):
                 "createdAt": draft["created_at"],
             }
             for draft in services.scheduled_mail_store.list_pending_drafts()
+        ]
+    }
+
+
+@router.get("/gmail/requests", dependencies=[Depends(require_admin)])
+async def gmail_requests(
+    limit: int = Query(default=50, ge=1, le=100),
+    services: AppServices = Depends(get_services),
+):
+    def as_local_iso(timestamp: float | None) -> str | None:
+        return (
+            datetime.fromtimestamp(timestamp).astimezone().isoformat()
+            if timestamp is not None
+            else None
+        )
+
+    requests = services.scheduled_mail_store.list_inbound_requests(limit)
+    return {
+        "requests": [
+            {
+                "messageId": item["message_id"],
+                "fromName": item["from_name"],
+                "fromEmail": item["from_email"],
+                "subject": item["subject"],
+                "receivedAt": item["received_at"],
+                "status": item["work_status"] or item["mail_status"],
+                "deferredReason": item["deferred_reason"],
+                "nextProcessAt": as_local_iso(item["next_process_at"]),
+                "acknowledgementStatus": item["acknowledgement_status"],
+                "acknowledgedAt": as_local_iso(item["acknowledged_at"]),
+                "startedAt": as_local_iso(item["started_at"]),
+                "completedAt": as_local_iso(item["completed_at"]),
+                "outcome": item["outcome"],
+            }
+            for item in requests
         ]
     }
 

@@ -20,6 +20,102 @@ function sheetGetMetadata(params) {
   return getSheetTabMetadata_(sheet);
 }
 
+function sheetProfileBatch(params) {
+  const spreadsheet = assertApprovedSpreadsheet(
+    params.spreadsheetId,
+    params.approvedSpreadsheetIds
+  );
+  const sheetName = String(params.sheetName || '').trim();
+  const sheet = spreadsheet.getSheetByName(sheetName);
+  if (!sheet) throw new Error('İzinli Spreadsheet içinde sekme bulunamadı');
+
+  const startRow = Number(params.startRow);
+  const requestedRows = Number(params.rowCount);
+  if (
+    !Number.isInteger(startRow) ||
+    startRow < 2 ||
+    !Number.isInteger(requestedRows) ||
+    requestedRows < 1 ||
+    requestedRows > 500
+  ) {
+    throw new Error('Profil aralığı geçersiz');
+  }
+
+  const dataRows = sheet.getLastRow();
+  const dataColumns = sheet.getLastColumn();
+  const columnCount = Math.min(dataColumns, 100);
+  const rowCount = Math.min(requestedRows, Math.max(0, dataRows - startRow + 1));
+  const headers = columnCount
+    ? sheet.getRange(1, 1, 1, columnCount).getDisplayValues()[0]
+    : [];
+  const profiles = headers.map(function(header, index) {
+    return {
+      index: index + 1,
+      header: String(header || '').slice(0, 200),
+      emptyCount: 0,
+      errorCount: 0,
+      typeCounts: {
+        text: 0,
+        number: 0,
+        date: 0,
+        boolean: 0,
+        error: 0
+      }
+    };
+  });
+  if (!rowCount || !columnCount) {
+    return {
+      sheetName: sheetName,
+      startRow: startRow,
+      rowCount: 0,
+      blankRows: 0,
+      dataColumns: dataColumns,
+      columnsTruncated: dataColumns > columnCount,
+      columns: profiles
+    };
+  }
+
+  const values = sheet.getRange(startRow, 1, rowCount, columnCount).getValues();
+  let blankRows = 0;
+  values.forEach(function(row) {
+    let hasValue = false;
+    row.forEach(function(value, index) {
+      const profile = profiles[index];
+      if (value === '' || value === null || typeof value === 'undefined') {
+        profile.emptyCount++;
+        return;
+      }
+      hasValue = true;
+      if (
+        typeof value === 'string' &&
+        /^#(?:REF!|VALUE!|DIV\/0!|N\/A|NAME\?|NUM!|NULL!)/i.test(value.trim())
+      ) {
+        profile.errorCount++;
+        profile.typeCounts.error++;
+      } else if (value instanceof Date && !isNaN(value.getTime())) {
+        profile.typeCounts.date++;
+      } else if (typeof value === 'number' && isFinite(value)) {
+        profile.typeCounts.number++;
+      } else if (typeof value === 'boolean') {
+        profile.typeCounts.boolean++;
+      } else {
+        profile.typeCounts.text++;
+      }
+    });
+    if (!hasValue) blankRows++;
+  });
+
+  return {
+    sheetName: sheetName,
+    startRow: startRow,
+    rowCount: rowCount,
+    blankRows: blankRows,
+    dataColumns: dataColumns,
+    columnsTruncated: dataColumns > columnCount,
+    columns: profiles
+  };
+}
+
 function sheetInspectById(params) {
   const spreadsheet = assertApprovedSpreadsheet(
     params.spreadsheetId,
@@ -37,13 +133,25 @@ function getSheetTabMetadata_(sheet) {
     .getLastUpdated()
     .toISOString();
   return sheet.getSheets().map(function(item) {
+    const dataRows = item.getLastRow();
+    const dataColumns = item.getLastColumn();
+    const headerCount = Math.min(dataColumns, 100);
+    const headers = dataRows && headerCount
+      ? item.getRange(1, 1, 1, headerCount)
+        .getDisplayValues()[0]
+        .map(function(value) {
+          return String(value || '').slice(0, 200);
+        })
+      : [];
     return {
       name: item.getName(),
       sheetId: String(item.getSheetId()),
       rows: item.getMaxRows(),
       columns: item.getMaxColumns(),
-      dataRows: item.getLastRow(),
-      dataColumns: item.getLastColumn(),
+      dataRows: dataRows,
+      dataColumns: dataColumns,
+      headers: headers,
+      headersTruncated: dataColumns > headerCount,
       modifiedAt: modifiedAt
     };
   });
