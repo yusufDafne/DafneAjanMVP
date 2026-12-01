@@ -16,4 +16,4 @@ Bu rehber `server/src/nora/web/static/` içindir; üst kurallar için
 - Gelen posta kontrol kartı admin-only panel bloğunda kalmalı; elle tarama durumu, sonraki otomatik kontrol ve hata bilgisi bu kartta görünmeli.
 - Admin sistemi, IP bazlı kullanım ve token metriklerini `textContent` kullanan tablolarla gösterir; mevcut Gemini model kataloğu/kota listesi panelde gösterilmez.
 - API'den gelen mesajları `textContent` veya DOM text node ile göster; ham HTML olarak ekleme. Yeni form ve işlem hatalarını kullanıcıya görünür yap.
-- CSS ve script testleri için canlı `7000` sunucusunu kullanma veya kapatma; değişiklikten sonra `tests/test_admin_access.py` ve ilgili bakım testlerini çalıştır.
+- CSS ve script testleri için canlı `7000` sunucusunu kullanma veya kapatma; değişiklikten sonra `tests/api/test_admin_access.py` ve ilgili bakım testlerini çalıştır.

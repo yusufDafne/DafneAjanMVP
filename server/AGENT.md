@@ -57,6 +57,6 @@ with `python -m nora.worker`.
 
 From the repository root, install the package with `pip install -r requirements.txt`.
 Run unit tests with `python -m unittest discover -s tests -t .`; run focused
-tests with `python -m unittest tests.test_work_queue` or
-`python -m unittest tests.test_sheet_discovery`.
+tests with `python -m unittest tests.work.test_work_queue` or
+`python -m unittest tests.monitoring.test_sheet_discovery`.
 Do not start, stop, or restart an existing server process during development.

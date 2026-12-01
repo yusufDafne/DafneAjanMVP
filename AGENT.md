@@ -30,7 +30,7 @@ Bu rehber yalnızca `kurumsal-ajan-mvp/` içindeki işler içindir. Kod ile belg
 | API, admin erişimi, sohbet | `server/src/nora/api/` | IP denetimini ve kamu/admin yanıt farkını koru |
 | Model, araçlar, posta, profil, Drive çıktıları | `server/src/nora/modules/conversations/`, `server/src/nora/adapters/` | İçerik ve kimlik bilgisini loglara/harici çağrılara taşımama; çıktıyı yalnızca kullanıcı isterse oluştur |
 | Gece değerlendirmesi ve rapor | `server/src/nora/modules/planning/` | Rapor/plan uygulama yetkisi değildir |
-| Bakım modu | `server/src/nora/modules/administration/maintenance_mode.py`, `tests/test_maintenance_mode.py` | Yönetim uçları admin-only; kamu durumu yalnızca mesaj ve etkinlik |
+| Bakım modu | `server/src/nora/modules/administration/maintenance_mode.py`, `tests/administration/test_maintenance_mode.py` | Yönetim uçları admin-only; kamu durumu yalnızca mesaj ve etkinlik |
 | Arayüz | `server/src/nora/web/static/index.html` | Güvenilmeyen metni `textContent` ile göster; admin paneli sunucuda kaldırılır |
 | Apps Script | `gas_project/AGENT.md`, sonra `gas_project/src/` | Stabil Web App deployment'ı; dağıtım açık onay gerektirir |
 | İç analiz/iş planlama yöntemi | `directives/INTERNAL_ANALYSIS.md` | Ham düşünce zinciri değil; özet, kanıt, varsayım, güven ve maliyet kaydı |

@@ -1,0 +1,475 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
+
+from fastapi.testclient import TestClient
+
+import nora.modules.contacts.contact_store as contact_store
+import nora.api.app as main
+import nora.api.routes.admin as admin_routes
+from nora.modules.administration.admin_registry import AdminRegistryStore
+from nora.modules.conversations.capability_store import AgentCapabilityStore
+from nora.modules.planning.development_backlog import DevelopmentIdeaStore
+
+
+class AdminAccessTests(unittest.TestCase):
+    def client_for(self, address: str) -> TestClient:
+        return TestClient(main.app, client=(address, 50000))
+
+    @property
+    def services(self):
+        return main.app.state.services
+
+    def test_non_admin_cannot_read_system_or_scheduled_mail_data(self):
+        client = self.client_for("192.168.1.55")
+        for endpoint in (
+            "/api/v1/status",
+            "/api/v1/development-ideas",
+            "/api/v1/development-reviews",
+            "/api/v1/agentic-plans",
+            "/api/v1/maintenance",
+            "/api/v1/gemini/models",
+            "/api/v1/directives",
+            "/api/v1/escalations",
+            "/api/v1/gmail/drafts",
+            "/api/v1/admin/plans",
+            "/api/v1/admin/sheets",
+            "/api/v1/admin/contacts",
+        ):
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(client.get(endpoint).status_code, 403)
+
+    def test_non_admin_cannot_change_system_configuration_or_send_scheduled_drafts(self):
+        client = self.client_for("192.168.1.55")
+        self.assertEqual(
+            client.put(
+                "/api/v1/directives/CONSTITUTION.md",
+                json={"content": "not allowed"},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/v1/clasp/deploy",
+                json={"approved": True},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/v1/gmail/drafts/example/send",
+                json={"approval_id": "example", "approved": True},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(client.post("/api/v1/gmail/scan").status_code, 403)
+        for endpoint, payload in (
+            (
+                "/api/v1/admin/plans",
+                {
+                    "title": "Plan",
+                    "rationale": "Amaç",
+                    "bounded_scope": "Kapsam",
+                    "acceptance_criteria": ["Test"],
+                },
+            ),
+            ("/api/v1/admin/ideas", {"title": "Fikir", "description": "Açıklama"}),
+            (
+                "/api/v1/admin/sheets",
+                {
+                    "spreadsheet_id": "abcdefghijklmnopqrstuvwx1234567890",
+                    "description": "Amaç",
+                },
+            ),
+            (
+                "/api/v1/admin/contacts",
+                {
+                    "contacts": [
+                        {
+                            "display_name": "Ayşe Demir",
+                            "email": "ayse.demir@dafneconstruction.com",
+                        }
+                    ]
+                },
+            ),
+        ):
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(
+                    client.post(endpoint, json=payload).status_code,
+                    403,
+                )
+
+    def test_forwarded_header_cannot_impersonate_admin(self):
+        client = self.client_for("192.168.1.55")
+        response = client.get(
+            "/api/v1/status",
+            headers={"X-Forwarded-For": "192.168.1.54"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_api_v1_uses_request_ids_and_has_no_unversioned_routes(self):
+        client = self.client_for("192.168.1.55")
+        response = client.post(
+            "/api/v1/chat",
+            json={},
+            headers={"X-Request-ID": "contract-test-42"},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.headers["X-Request-ID"], "contract-test-42")
+        self.assertEqual(response.json()["requestId"], "contract-test-42")
+        self.assertEqual(
+            response.json()["error"]["code"],
+            "validation_error",
+        )
+        self.assertEqual(client.post("/api/chat", json={}).status_code, 404)
+
+    def test_public_dashboard_omits_admin_panel_and_shows_mascot(self):
+        response = self.client_for("192.168.1.55").get("/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('data-admin="false"', response.text)
+        self.assertIn('src="/static/dafne-logo-mark.jpg"', response.text)
+        self.assertNotIn("id=\"scheduledMailDrafts\"", response.text)
+        self.assertNotIn("id=\"scanMailNow\"", response.text)
+        self.assertNotIn("id=\"trace\"", response.text)
+        self.assertIn('id="desktopMascot"', response.text)
+        self.assertIn('id="mobileMascot"', response.text)
+        self.assertIn('id="maintenanceNotice"', response.text)
+        self.assertIn('href="/static/agent-avatar.svg"', response.text)
+        logo = self.client_for("192.168.1.55").get("/static/dafne-logo-mark.jpg")
+        self.assertEqual(logo.status_code, 200)
+        self.assertTrue(logo.headers["content-type"].startswith("image/jpeg"))
+        favicon = self.client_for("192.168.1.55").get("/static/agent-avatar.svg")
+        self.assertEqual(favicon.status_code, 200)
+        self.assertIn("<svg", favicon.text)
+        self.assertEqual(
+            self.client_for("192.168.1.55").get(
+                "/api/v1/maintenance/status"
+            ).status_code,
+            200,
+        )
+        self.assertNotIn('id="adminPlanForm"', response.text)
+        self.assertNotIn('id="adminSheetForm"', response.text)
+
+    def test_admin_ip_receives_metrics_panel_and_can_read_system_status(self):
+        client = self.client_for("192.168.1.54")
+        page = client.get("/")
+        self.assertIn('data-admin="true"', page.text)
+        self.assertIn("id=\"scheduledMailDrafts\"", page.text)
+        self.assertIn("id=\"scanMailNow\"", page.text)
+        self.assertIn('id="adminPlanForm"', page.text)
+        self.assertIn('id="adminSheetForm"', page.text)
+        client_usage = {
+            "recent": [{"ip": "192.168.1.54"}, {"ip": "192.168.1.55"}],
+            "mostActive": [{"ip": "192.168.1.54"}, {"ip": "192.168.1.55"}],
+            "retention": "IP usage only",
+        }
+        with (
+            patch.object(admin_routes.gas, "call", new=AsyncMock(return_value={"ok": True})),
+            patch.object(
+                self.services.client_usage_store,
+                "summary",
+                return_value=client_usage,
+            ),
+        ):
+            response = client.get("/api/v1/status")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["gas"]["ok"])
+        self.assertIn("usage", response.json())
+        self.assertIn("geminiLast24Hours", response.json()["usage"])
+        self.assertIn("chatByIp", response.json()["usage"])
+        self.assertEqual(
+            [item["ip"] for item in response.json()["usage"]["chatByIp"]["recent"]],
+            ["192.168.1.55"],
+        )
+
+    def test_admin_can_request_manual_mail_scan(self):
+        client = self.client_for("192.168.1.54")
+        result = {
+            "status": "scanned",
+            "requestStatus": "started",
+            "internal": 1,
+            "external": 0,
+        }
+        with patch.object(
+            self.services.morning_mail_worker,
+            "request_manual_scan",
+            new=AsyncMock(return_value=result),
+        ) as scan:
+            response = client.post("/api/v1/gmail/scan")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), result)
+        scan.assert_awaited_once()
+
+    def test_admin_sheet_directory_returns_only_the_five_most_recent_entries(self):
+        client = self.client_for("192.168.1.54")
+        with tempfile.TemporaryDirectory() as temporary:
+            registry = AdminRegistryStore(Path(temporary) / "registry.sqlite3")
+            with patch(
+                "nora.modules.administration.admin_registry.time.time",
+                side_effect=range(100, 106),
+            ):
+                for index in range(6):
+                    registry.register_sheet(
+                        f"sheet-identifier-{index:012d}",
+                        f"Sheet {index}",
+                        "Test",
+                    )
+
+            with patch.object(self.services.agent, "admin_registry", registry):
+                response = client.get("/api/v1/admin/sheets")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [sheet["displayName"] for sheet in response.json()["sheets"]],
+            ["Sheet 5", "Sheet 4", "Sheet 3", "Sheet 2", "Sheet 1"],
+        )
+
+    def test_non_admin_chat_response_does_not_include_internal_trace(self):
+        client = self.client_for("192.168.1.55")
+        with (
+            patch.object(
+                self.services.agent,
+                "chat",
+                new=AsyncMock(
+                    return_value={
+                        "answer": "C:\\repo\\dosya.xlsx için Merhaba.",
+                        "trace": [{"tool": "internal_tool"}],
+                    }
+                ),
+            ),
+            patch.object(self.services.client_usage_store, "record"),
+        ):
+            response = client.post("/api/v1/chat", json={"message": "Merhaba"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"answer": "[dizin gizli] için Merhaba."})
+
+    def test_admin_management_routes_persist_validated_records(self):
+        client = self.client_for("192.168.1.54")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            admin_registry = AdminRegistryStore(root / "admin.sqlite3")
+            capabilities = AgentCapabilityStore(root / "admin.sqlite3")
+            ideas = DevelopmentIdeaStore(root / "ideas.sqlite3")
+            contacts_db = root / "contacts.sqlite3"
+            with (
+                patch.object(self.services.agent, "admin_registry", admin_registry),
+                patch.object(self.services.agent, "capability_store", capabilities),
+                patch.object(self.services.agent, "development_ideas", ideas),
+                patch.object(
+                    admin_routes,
+                    "register_internal_contacts",
+                    side_effect=lambda entries: contact_store.register_internal_contacts(
+                        entries,
+                        contacts_db,
+                    ),
+                ),
+                patch.object(
+                    admin_routes,
+                    "list_internal_contacts",
+                    side_effect=lambda: contact_store.list_internal_contacts(
+                        contacts_db,
+                    ),
+                ),
+                patch.object(
+                    admin_routes,
+                    "remove_internal_contact",
+                    side_effect=lambda email: contact_store.remove_internal_contact(
+                        email,
+                        contacts_db,
+                    ),
+                ),
+                patch.object(
+                    admin_routes.gas,
+                    "call",
+                    new=AsyncMock(
+                        return_value={
+                            "spreadsheetId": "abcdefghijklmnopqrstuvwx1234567890",
+                            "spreadsheetName": "Otomatik bulunan tablo adı",
+                            "tabs": [
+                                {"name": "Data", "rows": 100, "columns": 10}
+                            ],
+                        }
+                    ),
+                ) as gas_call,
+            ):
+                plan = client.post(
+                    "/api/v1/admin/plans",
+                    json={
+                        "title": "Günlük raporları geliştir",
+                        "rationale": "Kontrollerin takibini kolaylaştır.",
+                        "bounded_scope": "Yalnızca rapor görünümünü değiştir.",
+                        "acceptance_criteria": ["Testler geçer"],
+                    },
+                )
+                self.assertEqual(plan.status_code, 200)
+                plan_id = plan.json()["plan"]["id"]
+                self.assertEqual(
+                    client.get("/api/v1/admin/plans").json()["plans"][0]["id"],
+                    plan_id,
+                )
+                completed = client.post(
+                    f"/api/v1/admin/plans/{plan_id}/complete",
+                )
+                self.assertEqual(completed.json()["plan"]["status"], "DONE")
+
+                idea = client.post(
+                    "/api/v1/admin/ideas",
+                    json={"title": "Yeni rapor", "description": "Günlük özet ekle."},
+                )
+                self.assertEqual(idea.status_code, 200)
+                self.assertEqual(idea.json()["idea"]["source"], "admin-panel")
+
+                capability = client.post(
+                    "/api/v1/admin/capabilities",
+                    json={
+                        "title": "Puantaj test analizi",
+                        "domain": "puantaj",
+                        "instructions": "Başlıkları doğrula, test verisini production diye sunma.",
+                    },
+                )
+                self.assertEqual(capability.status_code, 200)
+                capability_id = capability.json()["capability"]["id"]
+                self.assertEqual(
+                    capability.json()["capability"]["status"],
+                    "ACTIVE",
+                )
+                proposal = capabilities.propose(
+                    "Yeni rapor kuralı",
+                    "puantaj",
+                    "Onaydan sonra aktif edilecek.",
+                )
+                activated = client.post(
+                    f"/api/v1/admin/capabilities/{proposal['id']}/activate",
+                )
+                self.assertEqual(activated.status_code, 200)
+                self.assertEqual(
+                    activated.json()["capability"]["status"],
+                    "ACTIVE",
+                )
+                self.assertIn(
+                    capability_id,
+                    [
+                        item["id"]
+                        for item in client.get(
+                            "/api/v1/admin/capabilities"
+                        ).json()["capabilities"]
+                    ],
+                )
+
+                spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+                sheet = client.post(
+                    "/api/v1/admin/sheets",
+                    json={
+                        "spreadsheet_id": spreadsheet_id,
+                        "description": "Yönetici analizleri için.",
+                        "business_unit": "Puantaj",
+                    },
+                )
+                self.assertEqual(sheet.status_code, 200)
+                self.assertEqual(
+                    sheet.json()["sheet"]["accessScope"],
+                    "all_users",
+                )
+                self.assertEqual(
+                    sheet.json()["sheet"]["displayName"],
+                    "Otomatik bulunan tablo adı",
+                )
+                self.assertEqual(
+                    sheet.json()["sheet"]["businessUnit"],
+                    "Puantaj",
+                )
+                gas_call.assert_awaited_once_with(
+                    "sheet_inspect_by_id",
+                    {
+                        "spreadsheetId": spreadsheet_id,
+                        "approvedSpreadsheetIds": [spreadsheet_id],
+                    },
+                )
+                gas_call.side_effect = RuntimeError("Sheet erişimi reddedildi")
+                rejected_id = "zyxwvutsrqponmlkjihgfedcba987654"
+                rejected = client.post(
+                    "/api/v1/admin/sheets",
+                    json={
+                        "spreadsheet_id": rejected_id,
+                        "description": "Doğrulama testi.",
+                    },
+                )
+                self.assertEqual(rejected.status_code, 502)
+                self.assertIsNone(admin_registry.get_sheet(rejected_id))
+
+                gas_call.side_effect = None
+                gas_call.return_value = {
+                    "spreadsheetId": "different-id",
+                    "spreadsheetName": "Başka dosya",
+                    "tabs": [],
+                }
+                mismatched = client.post(
+                    "/api/v1/admin/sheets",
+                    json={
+                        "spreadsheet_id": rejected_id,
+                        "description": "Kimlik eşleşmesi testi.",
+                    },
+                )
+                self.assertEqual(mismatched.status_code, 502)
+                self.assertIsNone(admin_registry.get_sheet(rejected_id))
+
+                contacts = client.post(
+                    "/api/v1/admin/contacts",
+                    json={
+                        "contacts": [
+                            {
+                                "display_name": "Ayşe Demir",
+                                "email": "ayse.demir@dafneconstruction.com",
+                                "title": "Puantaj Yetkilisi",
+                                "department": "Puantaj",
+                                "work_areas": ["Mesai", "Puantaj"],
+                                "is_temporary": True,
+                            }
+                        ]
+                    },
+                )
+                self.assertEqual(contacts.status_code, 200)
+                self.assertTrue(
+                    any(
+                        item["email"] == "ayse.demir@dafneconstruction.com"
+                        and item["department"] == "Puantaj"
+                        and item["isTemporary"] is True
+                        for item in contacts.json()["contacts"]
+                    )
+                )
+                removed_contact = client.delete(
+                    "/api/v1/admin/contacts/ayse.demir%40dafneconstruction.com",
+                )
+                self.assertEqual(removed_contact.status_code, 200)
+
+    def test_chat_response_redacts_admin_network_identifier_for_all_users(self):
+        for address in ("192.168.1.54", "192.168.1.55"):
+            client = self.client_for(address)
+            with (
+                patch.object(
+                    self.services.agent,
+                    "chat",
+                    new=AsyncMock(
+                        return_value={
+                            "answer": "Erişim adresi 192.168.1.54",
+                            "trace": [{"detail": "192.168.1.54"}],
+                            "pendingEmails": [{"body": "192.168.1.54"}],
+                        }
+                    ),
+                ),
+                patch.object(self.services.client_usage_store, "record"),
+            ):
+                response = client.post("/api/v1/chat", json={"message": "Selam"})
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("192.168.1.54", response.text)
+            self.assertIn("[gizli erişim bilgisi]", response.text)
+
+
+if __name__ == "__main__":
+    unittest.main()

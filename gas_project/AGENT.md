@@ -9,3 +9,4 @@ Bu rehber `gas_project/` içindir; üst güvenlik ve veri kuralları [../AGENT.m
 - `clasp push`, yeni deployment veya mevcut deployment güncellemesi gerçek dış etki yaratır; kullanıcı açıkça onaylamadıkça çalıştırma.
 - Bu cihazdaki clasp oturumu yaklaşık 24 saatte bir yenilenmelidir. Kimlik doğrulama nedeniyle clasp işlemi başarısız olursa, operatörden `clasp login` çalıştırıp tarayıcıda ilgili Google hesabına yeniden giriş yapmasını iste; sonra işlemi tekrar dene. Kalıcı bir kimlik doğrulama çözümü henüz yoktur ve ayrıca planlanacaktır.
 - GAS kaynak testleri Node tabanlıdır; `npm test` ile aynı global scope altında çalıştır. Python sunucusunu başlatma.
+- GAS testlerini `tests/drive/`, `tests/gmail/`, `tests/sheets/` ve `tests/scheduler/` altında modüle göre tut; ortak kaynak yükleyicisi `tests/helpers/` dizininde kalır.

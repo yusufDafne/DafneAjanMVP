@@ -1,8 +1,13 @@
 import json
 import os
+import sys
 import tempfile
 from pathlib import Path
 
+
+_SERVER_SOURCE = str(Path(__file__).resolve().parents[1] / "server" / "src")
+if _SERVER_SOURCE not in sys.path:
+    sys.path.insert(0, _SERVER_SOURCE)
 
 _TEST_WORKSPACE = tempfile.TemporaryDirectory(prefix="nora-tests-")
 _TEST_WORKSPACE_PATH = Path(_TEST_WORKSPACE.name)
