@@ -53,6 +53,60 @@ class ScheduledMailStoreTests(unittest.TestCase):
             self.assertEqual(state["last_status"], "COMPLETED")
             self.assertIsNone(state["next_scan_at"])
 
+    def test_existing_inbound_mail_schema_is_migrated(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            db_path = Path(temporary) / "mail.sqlite3"
+            with closing(sqlite3.connect(db_path)) as connection:
+                connection.execute(
+                    """
+                    CREATE TABLE inbound_mail (
+                        message_id TEXT PRIMARY KEY,
+                        from_name TEXT NOT NULL,
+                        from_email TEXT NOT NULL,
+                        subject TEXT NOT NULL,
+                        received_at TEXT NOT NULL,
+                        body TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        updated_at REAL NOT NULL
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    INSERT INTO inbound_mail (
+                        message_id, from_name, from_email, subject,
+                        received_at, body, status, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "legacy-message",
+                        "Yusuf",
+                        "yusufakcakaya@dafneconstruction.com",
+                        "Old",
+                        "2026-06-01T07:00:00Z",
+                        "",
+                        "RECEIVED",
+                        1.0,
+                    ),
+                )
+                connection.commit()
+
+            store = ScheduledMailStore(db_path)
+
+            with closing(sqlite3.connect(db_path)) as connection:
+                columns = {
+                    row[1] for row in connection.execute(
+                        "PRAGMA table_info(inbound_mail)"
+                    )
+                }
+                thread_id = connection.execute(
+                    "SELECT thread_id FROM inbound_mail WHERE message_id = ?",
+                    ("legacy-message",),
+                ).fetchone()[0]
+            self.assertIn("body_saved_at", columns)
+            self.assertIn("thread_id", columns)
+            self.assertEqual(thread_id, "legacy-message")
+
     def test_scans_and_remembers_internal_and_external_senders_without_external_body(self):
         messages = [
             {
@@ -92,6 +146,57 @@ class ScheduledMailStoreTests(unittest.TestCase):
         self.assertEqual(external_body, "")
         self.assertEqual(external_status, "EXTERNAL_REVIEW")
         self.assertEqual(contact, ("external", "email_header"))
+
+    def test_internal_body_is_saved_privately_and_expires_after_retention(self):
+        self.store.record_inbox_messages([{
+            "messageId": "msg-retained",
+            "threadId": "thread-retained",
+            "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+            "subject": "Rapor",
+            "date": "2026-06-01T07:00:00Z",
+        }])
+        saved_at = 1_800_000_000.0
+        self.store.save_inbound_body(
+            "msg-retained",
+            "Raporu incele.",
+            now=saved_at,
+        )
+
+        with closing(sqlite3.connect(self.store.db_path)) as connection:
+            body, body_saved_at, thread_id = connection.execute(
+                "SELECT body, body_saved_at, thread_id FROM inbound_mail "
+                "WHERE message_id = 'msg-retained'"
+            ).fetchone()
+        self.assertEqual(body, "Raporu incele.")
+        self.assertEqual(body_saved_at, saved_at)
+        self.assertEqual(thread_id, "thread-retained")
+        self.assertNotIn("body", self.store.list_inbound_requests()[0])
+
+        expired_count = self.store.expire_inbound_bodies(
+            saved_at + 90 * 24 * 60 * 60 + 1,
+        )
+        with closing(sqlite3.connect(self.store.db_path)) as connection:
+            expired_body, expired_at = connection.execute(
+                "SELECT body, body_saved_at FROM inbound_mail "
+                "WHERE message_id = 'msg-retained'"
+            ).fetchone()
+        self.assertEqual(expired_count, 1)
+        self.assertEqual(expired_body, "")
+        self.assertIsNone(expired_at)
+
+    def test_external_body_cannot_be_saved(self):
+        self.store.record_inbox_messages([{
+            "messageId": "msg-external-body",
+            "from": "Outside <outside@example.com>",
+            "subject": "Offer",
+            "date": "2026-06-01T07:00:00Z",
+        }])
+
+        with self.assertRaises(ValueError):
+            self.store.save_inbound_body(
+                "msg-external-body",
+                "External content.",
+            )
 
     def test_draft_requires_exact_internal_sender_and_send_can_only_be_claimed_once(self):
         self.store.record_inbox_messages([{
@@ -380,6 +485,48 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(request["started_at"])
             self.assertIsNotNone(request["completed_at"])
             self.assertNotIn("body", request)
+            with closing(sqlite3.connect(store.db_path)) as connection:
+                body = connection.execute(
+                    "SELECT body FROM inbound_mail WHERE message_id = ?",
+                    ("msg-business-hours",),
+                ).fetchone()[0]
+            self.assertEqual(body, "Durum bilgisini paylaşır mısın?")
+
+    async def test_internal_capability_plan_outcome_is_recorded_after_reply(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(root / "mail.sqlite3")
+            message = {
+                "messageId": "msg-capability-gap",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Rapor",
+                "date": "2026-06-01T10:00:00Z",
+            }
+            store.record_inbox_messages([message])
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(side_effect=[
+                [{**message, "body": "Gelişmiş raporu hazırla."}],
+                {"status": "sent"},
+            ])
+            processor = AsyncMock(return_value={
+                "decision": "draft",
+                "subject": "Re: Rapor",
+                "body": "Plan kaydedildi.",
+                "outcome": "internal_capability_gap_plan_created",
+            })
+            worker = MorningMailWorker(gas, store, processor)
+
+            result = await worker.draft_replies(
+                scheduled=False,
+                current_time=datetime(2026, 6, 1, 10, 0).astimezone(),
+            )
+
+            request = store.list_inbound_requests()[0]
+            self.assertEqual(result["sentInternalCount"], 1)
+            self.assertEqual(
+                request["outcome"],
+                "internal_capability_gap_plan_created",
+            )
 
     async def test_scan_phase_can_run_at_any_hour_and_processes_pending_mail(self):
         with tempfile.TemporaryDirectory() as temporary:

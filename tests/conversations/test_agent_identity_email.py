@@ -1,8 +1,11 @@
+import asyncio
 import base64
+import json
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 
@@ -66,6 +69,75 @@ class AgentIdentityEmailTests(unittest.TestCase):
         self.assertIn("Adın Nora", instruction)
         self.assertIn("en fazla %10", instruction)
         self.assertIn("Yusuf profilini aktif oturumun sahibi", instruction)
+        self.assertIn("e-tablo kaynaklarına veriler elle girilir", instruction)
+        self.assertIn("geçici çalışma veya rapor sayfaları olabilir", instruction)
+        self.assertIn(
+            "Eksik başlık ya da düzensizlik tek başına",
+            instruction,
+        )
+        self.assertIn("sheet_get_date_summary", instruction)
+        self.assertIn("ayrıntılı puantaj kaynağının IdariKadro olduğunu", instruction)
+        self.assertIn("GAS action, allowlist, test ve deploy adımlarını", instruction)
+        self.assertIn("üst aklın gece incelemesine", instruction)
+
+    def test_sheet_context_review_sends_data_reality_to_gemini(self):
+        response = SimpleNamespace(
+            usage_metadata=SimpleNamespace(total_token_count=120),
+            text=json.dumps({
+                "sourceNote": {"name": "Workbook"},
+                "tabs": [{"name": "Temporary"}],
+            }),
+        )
+        agent = AgentEngine()
+        agent.api_key = "test-key"
+        agent.audit = Mock()
+        agent.model_router.generate_content = Mock(
+            return_value=(response, "test-model")
+        )
+
+        fake_types = SimpleNamespace(
+            Content=lambda **kwargs: SimpleNamespace(**kwargs),
+            Part=lambda **kwargs: SimpleNamespace(**kwargs),
+            GenerateContentConfig=lambda **kwargs: SimpleNamespace(**kwargs),
+        )
+        google_package = ModuleType("google")
+        google_package.__path__ = []
+        genai_module = ModuleType("google.genai")
+        genai_module.Client = Mock(return_value=object())
+        genai_module.types = fake_types
+        google_package.genai = genai_module
+        evidence = {
+            "displayName": "Workbook",
+            "description": "",
+            "knownTabCount": 1,
+            "tabs": [{
+                "name": "Temporary",
+                "headersComplete": False,
+                "columns": [{
+                    "index": 1,
+                    "header": "",
+                    "type": "text",
+                }],
+                "rawRows": [["Private cell text"]],
+            }],
+        }
+
+        with patch.dict(
+            sys.modules,
+            {"google": google_package, "google.genai": genai_module},
+        ):
+            asyncio.run(agent.review_sheet_discovery_context(evidence))
+
+        request = agent.model_router.generate_content.call_args.kwargs
+        self.assertIn(
+            "e-tablo kaynaklarına veriler elle girilir",
+            request["config"].system_instruction,
+        )
+        self.assertIn(
+            "geçici çalışma veya rapor sayfaları olabilir",
+            request["config"].system_instruction,
+        )
+        self.assertNotIn("Private cell text", str(request["contents"]))
 
     def test_missing_agent_capabilities_are_captured_as_development_ideas(self):
         instruction = AgentEngine().load_system_instruction()

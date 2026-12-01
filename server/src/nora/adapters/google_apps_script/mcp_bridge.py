@@ -40,6 +40,7 @@ GAS_ACTION_NAMES = {
     "monitor_get_sheet_scopes": "monitor.sheet_scopes.list",
     "monitor_sheet_scope": "monitor.sheet_scope.get",
     "sheet_read_range": "sheets.read_range",
+    "sheet_get_date_summary": "sheets.date_summary",
     "procurement_get_latest": "sheets.procurement.latest",
     "procurement_quality_summary": "sheets.procurement.quality_summary",
     "sheet_export_csv": "sheets.export_csv",
@@ -77,6 +78,7 @@ class GasClient:
             "sheet_get_metadata",
             "sheet_profile_batch",
             "sheet_read_range",
+            "sheet_get_date_summary",
             "sheet_export_csv",
             "procurement_get_latest",
             "procurement_quality_summary",
@@ -178,6 +180,30 @@ if FastMCP:
         return await gas.call(
             "sheet_read_range",
             {"spreadsheetId": spreadsheetId, "sheetName": sheetName, "rangeA1": rangeA1},
+        )
+
+    @mcp.tool()
+    async def sheet_get_date_summary(
+        spreadsheetId: str,
+        sheetName: str,
+        mode: str,
+        columnIndex: int | None = None,
+        headerRow: int = 1,
+        dataStartRow: int | None = None,
+        dateHeaderStartColumn: int = 1,
+    ) -> dict:
+        """Return date maxima and counts from an approved sheet without raw rows."""
+        return await gas.call(
+            "sheet_get_date_summary",
+            {
+                "spreadsheetId": spreadsheetId,
+                "sheetName": sheetName,
+                "mode": mode,
+                "columnIndex": columnIndex,
+                "headerRow": headerRow,
+                "dataStartRow": dataStartRow,
+                "dateHeaderStartColumn": dateHeaderStartColumn,
+            },
         )
 
     @mcp.tool()

@@ -448,6 +448,35 @@ class GeminiModelRouter:
             ),
         }
 
+    def local_capacity_snapshot(self) -> dict:
+        models = []
+        for model in self.enabled_models:
+            limits = self.limits[model]
+            usage = self.usage(model)
+            models.append({
+                "model": model,
+                "rpmRemaining": max(
+                    0,
+                    limits["rpm"] - usage["requestsPerMinute"],
+                ),
+                "tpmRemaining": max(
+                    0,
+                    limits["tpm"] - usage["tokensPerMinute"],
+                ),
+                "rpdRemaining": max(
+                    0,
+                    limits["rpd"] - usage["requestsPer24Hours"],
+                ),
+                "rpmLimit": limits["rpm"],
+                "tpmLimit": limits["tpm"],
+                "rpdLimit": limits["rpd"],
+            })
+        return {
+            "source": "local_router_estimate",
+            "window": "rolling_local_usage",
+            "models": models,
+        }
+
     def usage_by_client_ip(
         self,
         limit: int = 10,

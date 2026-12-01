@@ -464,6 +464,20 @@
           <input id="sheetDiscoveryAiReview" type="checkbox" checked>
           Bu keşif isteğinde AI ile bağlam notları üret (ham hücreler gönderilmez)
         </label>
+        <label for="sheetDiscoveryAiIntensity">
+          AI inceleme yoğunluğu
+          <select id="sheetDiscoveryAiIntensity">
+            <option value="low">Düşük — en fazla 3 çağrı / 15 bin tahmini token</option>
+            <option value="medium" selected>Orta — en fazla 6 çağrı / 38 bin tahmini token</option>
+            <option value="high">Yüksek — en fazla 10 çağrı / 50 bin tahmini token</option>
+          </select>
+        </label>
+        <p id="sheetDiscoveryOverview" role="status" aria-live="polite">
+          Son keşif ölçümleri yükleniyor...
+        </p>
+        <p id="sheetDiscoveryRecommendation" class="usage-note">
+          Sonraki keşif önerisi yükleniyor...
+        </p>
         <div class="maintenance-controls">
           <button id="startSheetDiscovery" type="button">Keşfi başlat</button>
           <button id="refreshSheetDiscoveryJob" type="button">Durumu yenile</button>
@@ -471,6 +485,7 @@
         <p class="usage-note">
           Ayrıntılı kaynak/sekme ilerlemesi ve kota bekleme bilgisi worker CMD penceresinde görünür.
           AI incelemesi bu istek için kapatılabilir. Gece taraması AI notlarını yalnızca profil değiştiğinde veya kontrol tarihi geldiğinde yeniler.
+          Yoğunluk profilleri istek/token bütçesini sınırlar. Kota göstergeleri yerel tahmindir; Google AI Studio kotasının canlı değeri değildir.
           Bu işlem kaynakları değiştirmez ve rapor oluşturmaz.
         </p>
       </div>
@@ -750,6 +765,8 @@
         };
         const outcomeLabels = {
           internal_reply_sent: 'Kurum içi yanıt gönderildi',
+          internal_chat_request_processed: 'Kurum içi talep sohbet araçlarıyla işlendi',
+          internal_capability_gap_plan_created: 'Yetenek açığı planı kaydedildi ve yanıtlandı',
           external_reply_requires_approval: 'Kurum dışı yanıt admin onayı bekliyor',
           not_actionable: 'İşlem gerektirmedi',
           escalated_for_review: 'İncelemeye yönlendirildi',
@@ -965,6 +982,120 @@
       }
     }
 
+    function renderSheetDiscoveryOverview(data) {
+      const overview = document.querySelector('#sheetDiscoveryOverview');
+      const recommendationTarget = document.querySelector(
+        '#sheetDiscoveryRecommendation'
+      );
+      const latestJob = data.latestJob;
+      const result = latestJob?.result?.sheetDiscovery;
+      const run = result?.discoveryMetrics?.run || {};
+      const memory =
+        result?.discoveryMetrics?.memory || data.discoveryMetrics || {};
+      const metrics = Object.keys(run).length ? run : memory;
+      const profileCoverage =
+        metrics.profileCoveragePercent ?? memory.profileCoveragePercent ?? 0;
+      const headerCoverage =
+        metrics.headerCompletenessPercent ??
+        memory.headerCompletenessPercent ??
+        0;
+      const noteCoverage = memory.aiNoteCoveragePercent || 0;
+      const metricValue = key => metrics[key] ?? memory[key] ?? 0;
+      const readiness = Math.round(
+        (profileCoverage + headerCoverage + noteCoverage) / 3
+      );
+      const completedAt = result?.completedAt || latestJob?.updatedAt;
+      const completedLabel = completedAt
+        ? new Date(
+            typeof completedAt === 'number' ? completedAt * 1000 : completedAt
+          ).toLocaleString('tr-TR')
+        : 'henüz yok';
+      overview.textContent =
+        `Son keşif: ${completedLabel}; ` +
+        `yeterlilik %${readiness} (profil, başlık ve AI notu kapsamı ortalaması); ` +
+        `${metricValue('profiledTabs')}/${metricValue('knownTabs')} sekme profili ` +
+        `(%${profileCoverage}), ` +
+        `${metrics.headersCompleteTabs || 0} başlığı tam, ` +
+        `${metricValue('hiddenTabs')} gizli, ` +
+        `${metricValue('protectedTabs')} korumalı, ` +
+        `${metricValue('inaccessibleTabs')} erişilemeyen. ` +
+        `AI notu kapsamı: %${noteCoverage} ` +
+        `(${memory.currentAiNotes || 0}/${memory.expectedAiNotes || 0}), ` +
+        `${memory.dueAiNotes || 0} vadesi gelen.`;
+
+      const savedRecommendation = result?.strategyRecommendation
+        ? {
+            strategy: result.strategyRecommendation,
+            decisionSource: result.strategyDecisionSource
+          }
+        : data.nextManualStrategy;
+      const manualStrategy = savedRecommendation?.strategy;
+      const nightlyStrategy = data.latestNightlyStrategy?.strategy;
+      if (!manualStrategy && !nightlyStrategy) {
+        recommendationTarget.textContent =
+          'Sonraki keşif önerisi henüz yok. İlk keşif sonunda ölçümlere göre oluşturulur.';
+        return;
+      }
+      const levelNames = {low: 'düşük', medium: 'orta', high: 'yüksek'};
+      const renderRecommendation = (strategy, source) => {
+        if (!strategy) return '';
+        const reason = [
+          strategy.reason,
+          strategy.fallbackReason,
+          strategy.fallbackErrorType
+            ? `AI hata türü: ${strategy.fallbackErrorType}`
+            : ''
+        ].filter(Boolean).join(' ');
+        return (
+          `${levelNames[strategy.recommendedLevel] || 'belirsiz'} yoğunluk ` +
+          `(${source}); ${reason} ` +
+          `kontrol aralığı: ${strategy.nextReviewDays || '?'} gün`
+        );
+      };
+      const source = savedRecommendation?.decisionSource === 'ai'
+        ? 'AI'
+        : 'yerel ölçütler';
+      const messages = [];
+      if (manualStrategy) {
+        messages.push(
+          `Sonraki manuel keşif: ${renderRecommendation(manualStrategy, source)}`
+        );
+      }
+      if (nightlyStrategy) {
+        const nightlySource =
+          data.latestNightlyStrategy.decisionSource === 'ai'
+            ? 'AI'
+            : 'yerel ölçütler';
+        messages.push(
+          `Gece profili: ${renderRecommendation(nightlyStrategy, nightlySource)}`
+        );
+      }
+      const quotaModels = (data.localQuota?.models || [])
+        .slice(0, 5)
+        .map(model =>
+          `${model.model}: RPM ${model.rpmRemaining}/${model.rpmLimit}, ` +
+          `TPM ${model.tpmRemaining}/${model.tpmLimit}, ` +
+          `RPD ${model.rpdRemaining}/${model.rpdLimit}`
+        )
+        .join('; ');
+      const quota = data.localQuota?.source === 'local_router_estimate'
+        ? `Yerel kalan kota tahmini — ${quotaModels || 'model kullanımı yok'}. ` +
+          'Google AI Studio kotasının canlı ölçümü değildir.'
+        : 'Canlı kota bilgisi mevcut değil.';
+      recommendationTarget.textContent =
+        `${messages.join(' · ')}. ${quota}`;
+    }
+
+    async function refreshSheetDiscoveryOverview() {
+      try {
+        const data = await adminRequest('/api/v1/sheet-discovery');
+        renderSheetDiscoveryOverview(data);
+      } catch (error) {
+        document.querySelector('#sheetDiscoveryOverview').textContent =
+          `Keşif ölçümleri alınamadı: ${error.message}`;
+      }
+    }
+
     function renderSheetDiscoveryJob(item) {
       const state = document.querySelector('#sheetDiscoveryJobState');
       const startButton = document.querySelector('#startSheetDiscovery');
@@ -1037,6 +1168,8 @@
       if (sheetIndexStatusPoll) clearTimeout(sheetIndexStatusPoll);
       if (active) {
         sheetIndexStatusPoll = setTimeout(refreshSheetDiscoveryJobStatus, 4000);
+      } else {
+        refreshSheetDiscoveryOverview();
       }
     }
 
@@ -1756,8 +1889,12 @@
           state.textContent = 'Keşif işi kuyruğa ekleniyor...';
           try {
             const aiReview = document.querySelector('#sheetDiscoveryAiReview').checked;
+            const aiIntensity = document.querySelector(
+              '#sheetDiscoveryAiIntensity'
+            ).value;
             const item = await adminRequest(
-              `/api/v1/sheet-discovery/run?ai_review=${aiReview}`,
+              `/api/v1/sheet-discovery/run?ai_review=${aiReview}` +
+                `&ai_intensity=${encodeURIComponent(aiIntensity)}`,
               'POST'
             );
             localStorage.setItem(SHEET_INDEX_JOB_KEY, item.jobId);
@@ -1770,7 +1907,12 @@
       );
       document.querySelector('#refreshSheetDiscoveryJob').addEventListener(
         'click',
-        refreshSheetDiscoveryJobStatus,
+        async () => {
+          await Promise.all([
+            refreshSheetDiscoveryJobStatus(),
+            refreshSheetDiscoveryOverview()
+          ]);
+        },
       );
       document.querySelector('#refreshMailDrafts').addEventListener(
         'click',
@@ -2118,6 +2260,7 @@
       refreshEscalations();
       refreshAdminManagement();
       refreshSheetDiscoveryJobStatus();
+      refreshSheetDiscoveryOverview();
     }
     refreshPublicMaintenanceStatus();
   </script>

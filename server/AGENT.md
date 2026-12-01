@@ -44,8 +44,12 @@ with `python -m nora.worker`.
 - Gmail polling remains 24/7 at its existing randomized interval, but inbound
   mail processing is limited to 08:30–19:00 in the server's local timezone and
   pauses during maintenance. Only internal senders receive one deferral
-  acknowledgement; preserve the admin approval policy for external mail and
-  do not persist email bodies in processing history.
+  acknowledgement. Internal bodies are stored in SQLite for 90 days and then
+  erased; never copy raw bodies to audit/logs or agentic plans. Process internal
+  requests through existing chat tools as a non-admin user; preserve source
+  allowlists and approval gates. External mail stays on the admin review path
+  and its body is not stored. Capability gaps create bounded, privacy-safe
+  plans in `workspace/agentic_plans/`; a plan is not execution approval.
 - Background discovery runs from 19:00–07:00 local time or while admin
   maintenance mode is active. It only reads sources currently registered in
   SQLite and checks access before every GAS call. Its per-night limits are 20

@@ -47,9 +47,72 @@ MAX_TEMPLATE_AI_CALLS = MAX_NIGHTLY_AI_CALLS
 MAX_TEMPLATE_AI_ESTIMATED_TOKENS = MAX_NIGHTLY_ESTIMATED_TOKENS
 MAX_AI_EVIDENCE_CHARS_PER_CALL = 20_000
 MAX_AI_SOURCE_TAB_CATALOG = 20
+AI_REVIEW_LEVELS = {
+    "low": {
+        "maxCalls": 3,
+        "maxEstimatedTokens": 15_000,
+        "refreshMode": "due",
+    },
+    "medium": {
+        "maxCalls": 6,
+        "maxEstimatedTokens": 38_000,
+        "refreshMode": "weak",
+    },
+    "high": {
+        "maxCalls": 10,
+        "maxEstimatedTokens": 50_000,
+        "refreshMode": "all",
+    },
+}
 IDLE_POLL_SECONDS = 300
 ACTIVE_POLL_SECONDS = 60
 PLAN_DIRECTORY = PROJECT_ROOT / "AgentPlans"
+
+
+def local_discovery_recommendation(metrics: dict, purpose: str) -> dict:
+    if purpose not in {"next_manual", "nightly"}:
+        raise ValueError("Keşif önerisi amacı geçersiz")
+    known_tabs = int(metrics.get("knownTabs", 0) or 0)
+    profile_coverage = float(metrics.get("profileCoveragePercent", 0) or 0)
+    note_coverage = float(metrics.get("aiNoteCoveragePercent", 0) or 0)
+    due_notes = int(metrics.get("dueAiNotes", 0) or 0)
+    expected_notes = int(metrics.get("expectedAiNotes", 0) or 0)
+    confidence = metrics.get("averageAiConfidence")
+    if known_tabs and (
+        profile_coverage < 60
+        or note_coverage < 55
+        or due_notes > max(5, expected_notes * 0.25)
+    ):
+        level = "high"
+    elif known_tabs and (
+        profile_coverage < 90
+        or note_coverage < 85
+        or due_notes > 0
+        or metrics.get("contextChanges", 0) > 0
+        or (confidence is not None and confidence < 0.7)
+    ):
+        level = "medium"
+    else:
+        level = "low"
+    focus_areas = []
+    if metrics.get("incompleteHeaderTabs", 0):
+        focus_areas.append(
+            "Eksik başlıklı sekmelerin amacını belirsizliğiyle not et"
+        )
+    if metrics.get("inaccessibleTabs", 0):
+        focus_areas.append("Erişilemeyen sekmelerin izinlerini doğrula")
+    if due_notes:
+        focus_areas.append("Vadesi gelen AI bağlam notlarını yenile")
+    return {
+        "status": "fallback",
+        "recommendedLevel": level,
+        "reason": (
+            "Yerel kapsama ve not tazeliği ölçütleriyle belirlenen "
+            f"{level} yoğunluk önerisi; canlı Google kotası doğrulanmadı."
+        ),
+        "nextReviewDays": 7 if level == "high" else 14 if level == "medium" else 30,
+        "focusAreas": focus_areas[:5],
+    }
 
 
 def _normalize_header(value: object) -> str:
@@ -163,6 +226,8 @@ class AutonomousSheetDiscoveryWorker:
         plans_dir: Path | None = None,
         context_index: SheetContextIndex | None = None,
         record_context_mismatch: Callable[[dict], None] | None = None,
+        strategy_recommender: Callable[..., Awaitable[dict]] | None = None,
+        local_quota_snapshot: Callable[[], dict] | None = None,
     ):
         self.gas = gas_client
         self.registry = registry
@@ -177,6 +242,8 @@ class AutonomousSheetDiscoveryWorker:
         self.plans_dir = plans_dir or PLAN_DIRECTORY
         self.context_index = context_index or SheetContextIndex()
         self.record_context_mismatch = record_context_mismatch
+        self.strategy_recommender = strategy_recommender
+        self.local_quota_snapshot = local_quota_snapshot
         self._stop_event = asyncio.Event()
         self._index_stop_event = asyncio.Event()
         self._activity_lock = asyncio.Lock()
@@ -200,6 +267,85 @@ class AutonomousSheetDiscoveryWorker:
     ) -> dict:
         current = now or datetime.now().astimezone()
         date_key = run_date or _night_session_date(current).isoformat()
+        stored_strategy = self.context_index.get_discovery_strategy(
+            "nightly",
+            date_key,
+        )
+        if stored_strategy is None:
+            strategy_metrics = self.context_index.discovery_metrics()
+            strategy_metrics["localQuota"] = (
+                self.local_quota_snapshot()
+                if self.local_quota_snapshot is not None
+                else {"source": "unavailable"}
+            )
+            strategy_estimated_tokens = max(
+                1_800,
+                (len(json.dumps(strategy_metrics, ensure_ascii=False)) + 2)
+                // 3
+                + 1_800,
+            )
+            has_sources = strategy_metrics.get("registeredSources", 0) > 0
+            reserved = (
+                self.store.reserve_nightly_ai_call(
+                    date_key,
+                    strategy_estimated_tokens,
+                    max_calls=MAX_NIGHTLY_AI_CALLS,
+                    max_tokens=MAX_NIGHTLY_ESTIMATED_TOKENS,
+                )
+                if (
+                    has_sources
+                    and self.reviewer_enabled
+                    and self.strategy_recommender is not None
+                )
+                else False
+            )
+            if reserved:
+                try:
+                    nightly_strategy = await self.strategy_recommender(
+                        strategy_metrics,
+                        purpose="nightly",
+                        max_estimated_tokens=strategy_estimated_tokens,
+                    )
+                    decision_source = "ai"
+                except Exception as error:
+                    LOGGER.warning(
+                        "Nightly discovery strategy uses local fallback for %s (%s)",
+                        date_key,
+                        type(error).__name__,
+                    )
+                    nightly_strategy = local_discovery_recommendation(
+                        strategy_metrics,
+                        "nightly",
+                    )
+                    nightly_strategy["fallbackErrorType"] = type(error).__name__
+                    decision_source = "local_fallback"
+            else:
+                nightly_strategy = local_discovery_recommendation(
+                    strategy_metrics,
+                    "nightly",
+                )
+                if has_sources:
+                    nightly_strategy["fallbackReason"] = (
+                        "API devre dışı veya gecelik yerel bütçe yetersiz."
+                    )
+                decision_source = "local_fallback"
+            stored_strategy = self.context_index.save_discovery_strategy(
+                "nightly",
+                date_key,
+                nightly_strategy,
+                strategy_metrics,
+                decision_source,
+            )
+        nightly_ai_intensity = stored_strategy["strategy"]["recommendedLevel"]
+        if nightly_ai_intensity not in AI_REVIEW_LEVELS:
+            raise ValueError("Kaydedilmiş gece keşif stratejisi geçersiz")
+        LOGGER.info(
+            "Nightly discovery strategy for %s: intensity=%s source=%s; "
+            "local quota estimates are non-authoritative",
+            date_key,
+            nightly_ai_intensity,
+            stored_strategy["decisionSource"],
+        )
         usage = self.store.nightly_usage(date_key)
         revoked_alerts = 0
         for sheet in self.registry.detect_removed_sheets():
@@ -231,7 +377,11 @@ class AutonomousSheetDiscoveryWorker:
             source = self.store.claim_next_source(now=current.timestamp())
             if source is None:
                 break
-            result = await self._scan_source(source, date_key)
+            result = await self._scan_source(
+                source,
+                date_key,
+                ai_intensity=nightly_ai_intensity,
+            )
             scanned += result["scanned"]
             changed += result["changed"]
             failed += result["failed"]
@@ -255,6 +405,9 @@ class AutonomousSheetDiscoveryWorker:
         notified = await self._notify_pending_findings()
         result = {
             "runDate": date_key,
+            "aiIntensity": nightly_ai_intensity,
+            "strategyRecommendation": stored_strategy["strategy"],
+            "strategyDecisionSource": stored_strategy["decisionSource"],
             "scanned": scanned,
             "changed": changed,
             "failed": failed,
@@ -288,7 +441,13 @@ class AutonomousSheetDiscoveryWorker:
         )
         return result
 
-    async def request_template_index(self, ai_review: bool = True) -> dict:
+    async def request_template_index(
+        self,
+        ai_review: bool = True,
+        ai_intensity: str = "medium",
+    ) -> dict:
+        if ai_intensity not in AI_REVIEW_LEVELS:
+            raise ValueError("AI keşif yoğunluğu low, medium veya high olmalıdır")
         if (
             self._template_index_task is not None
             and not self._template_index_task.done()
@@ -307,6 +466,7 @@ class AutonomousSheetDiscoveryWorker:
                 break
 
         now = datetime.now().astimezone().isoformat(timespec="seconds")
+        policy = AI_REVIEW_LEVELS[ai_intensity]
         self._template_index_job = {
             "jobId": uuid.uuid4().hex,
             "status": "queued" if sources else "completed",
@@ -315,6 +475,10 @@ class AutonomousSheetDiscoveryWorker:
             "completedAt": now if not sources else None,
             "totalSources": len(sources),
             "aiReviewEnabled": bool(ai_review),
+            "aiIntensity": ai_intensity,
+            "maxAiCalls": policy["maxCalls"],
+            "maxEstimatedTokens": policy["maxEstimatedTokens"],
+            "refreshMode": policy["refreshMode"],
             "processedSources": 0,
             "indexedSources": 0,
             "failedSources": 0,
@@ -335,11 +499,19 @@ class AutonomousSheetDiscoveryWorker:
             "profiledColumns": 0,
             "profiledRows": 0,
             "incompleteHeaderTabs": 0,
+            "knownTabs": 0,
+            "hiddenTabs": 0,
+            "protectedTabs": 0,
+            "inaccessibleTabs": 0,
+            "unknownAccessTabs": 0,
+            "headersCompleteTabs": 0,
             "contextChanges": 0,
             "contextIdeaFailures": 0,
             "retryCount": 0,
             "retryAt": None,
             "lastErrorType": None,
+            "actualTokens": 0,
+            "routerEstimatedTokens": 0,
         }
         if sources:
             self._index_stop_event.clear()
@@ -361,8 +533,12 @@ class AutonomousSheetDiscoveryWorker:
     async def run_template_index_job(
         self,
         ai_review: bool = True,
+        ai_intensity: str = "medium",
     ) -> dict:
-        await self.request_template_index(ai_review=ai_review)
+        await self.request_template_index(
+            ai_review=ai_review,
+            ai_intensity=ai_intensity,
+        )
         task = self._template_index_task
         if task is not None:
             await task
@@ -427,6 +603,20 @@ class AutonomousSheetDiscoveryWorker:
                             {"spreadsheetId": spreadsheet_id},
                         )
                         tabs = _validate_tab_metadata(tabs)
+                        job["knownTabs"] += len(tabs)
+                        job["hiddenTabs"] += sum(
+                            tab.get("isHidden") is True for tab in tabs
+                        )
+                        job["protectedTabs"] += sum(
+                            (tab.get("protectionCount") or 0) > 0
+                            for tab in tabs
+                        )
+                        for tab in tabs:
+                            self.context_index.save_tab_access_observation(
+                                spreadsheet_id,
+                                tab,
+                                "unknown",
+                            )
                         self.registry.cache_sheet_metadata(spreadsheet_id, tabs)
                         profile_result = await self._profile_registered_tabs(
                             job,
@@ -538,6 +728,40 @@ class AutonomousSheetDiscoveryWorker:
                     break
 
             if job["status"] != "paused":
+                job["unknownAccessTabs"] = max(
+                    0,
+                    job["knownTabs"]
+                    - job["profiledTabs"]
+                    - job["inaccessibleTabs"],
+                )
+                job["discoveryMetrics"] = {
+                    "run": {
+                        "registeredSources": job["totalSources"],
+                        "knownTabs": job["knownTabs"],
+                        "profiledTabs": job["profiledTabs"],
+                        "inaccessibleTabs": job["inaccessibleTabs"],
+                        "unknownAccessTabs": job["unknownAccessTabs"],
+                        "hiddenTabs": job["hiddenTabs"],
+                        "protectedTabs": job["protectedTabs"],
+                        "headersCompleteTabs": job["headersCompleteTabs"],
+                        "incompleteHeaderTabs": job["incompleteHeaderTabs"],
+                        "profileCoveragePercent": round(
+                            job["profiledTabs"] / job["knownTabs"] * 100
+                        ) if job["knownTabs"] else 0,
+                        "headerCompletenessPercent": round(
+                            job["headersCompleteTabs"]
+                            / job["profiledTabs"]
+                            * 100
+                        ) if job["profiledTabs"] else 0,
+                        "contextChanges": job["contextChanges"],
+                        "aiReviewFailures": job["aiReviewFailures"],
+                        "geminiRequests": job["geminiRequests"],
+                        "estimatedTokens": job["estimatedTokens"],
+                        "routerEstimatedTokens": job["routerEstimatedTokens"],
+                        "actualTokens": job["actualTokens"],
+                    },
+                    "memory": self.context_index.discovery_metrics(),
+                }
                 outcomes = set(job["aiReviewOutcomes"])
                 if not job["aiReviewEnabled"]:
                     job["aiReviewStatus"] = "disabled"
@@ -568,6 +792,7 @@ class AutonomousSheetDiscoveryWorker:
                     if (
                         job["failedSources"]
                         or job["incompleteHeaderTabs"]
+                        or job["inaccessibleTabs"]
                         or job["contextIdeaFailures"]
                         or job["aiReviewFailures"]
                     )
@@ -581,6 +806,7 @@ class AutonomousSheetDiscoveryWorker:
                 "Admin template-index job %s %s: indexed=%d failed=%d "
                 "processed=%d/%d GAS requests=%d profile_tabs=%d "
                 "profile_columns=%d profile_rows=%d incomplete_headers=%d "
+                "hidden_tabs=%d protected_tabs=%d inaccessible_tabs=%d "
                 "context_changes=%d AI_sources=%d AI_tabs=%d "
                 "AI_failures=%d Gemini_requests=%d estimated_tokens=%d",
                 job_id,
@@ -594,6 +820,9 @@ class AutonomousSheetDiscoveryWorker:
                 job["profiledColumns"],
                 job["profiledRows"],
                 job["incompleteHeaderTabs"],
+                job["hiddenTabs"],
+                job["protectedTabs"],
+                job["inaccessibleTabs"],
                 job["contextChanges"],
                 job["aiReviewSources"],
                 job["aiReviewedTabs"],
@@ -637,16 +866,26 @@ class AutonomousSheetDiscoveryWorker:
         *,
         enabled: bool,
         nightly_run_date: str | None = None,
+        ai_intensity: str = "medium",
     ) -> dict:
+        policy = AI_REVIEW_LEVELS[ai_intensity]
         return {
             "jobId": job_id,
             "aiReviewEnabled": enabled,
+            "aiIntensity": ai_intensity,
+            "maxAiCalls": policy["maxCalls"],
+            "maxEstimatedTokens": policy["maxEstimatedTokens"],
+            "refreshMode": policy["refreshMode"],
             "nightlyRunDate": nightly_run_date,
             "aiReviewSkippedSources": 0,
             "aiReviewFailures": 0,
             "aiReviewStatus": "queued" if enabled else "disabled",
             "geminiRequests": 0,
             "estimatedTokens": 0,
+            "routerEstimatedTokens": 0,
+            "actualTokens": 0,
+            "inaccessibleTabs": 0,
+            "headersCompleteTabs": 0,
             "status": "running",
             "retryCount": 0,
             "retryAt": None,
@@ -689,11 +928,21 @@ class AutonomousSheetDiscoveryWorker:
             return
 
         evidence = self.context_index.ai_review_evidence(source["spreadsheetId"])
-        if evidence is None or not evidence["evidence"]["tabs"]:
+        if evidence is None or (
+            not evidence["evidence"]["tabs"]
+            and not evidence["evidence"].get("accessObservations")
+        ):
             job["aiReviewSkippedSources"] += 1
             job["aiReviewStatus"] = "skipped_no_profile"
             return
-        if not evidence["due"]:
+        note_quality = evidence.get("noteQuality", {})
+        refresh_mode = job.get("refreshMode", "due")
+        refresh_weak_notes = (
+            refresh_mode == "weak"
+            and note_quality.get("weakNotes", 0) > 0
+        )
+        force_refresh = refresh_mode == "all"
+        if not evidence["due"] and not refresh_weak_notes and not force_refresh:
             job["aiReviewSkippedSources"] += 1
             job["aiReviewStatus"] = "current"
             LOGGER.info(
@@ -706,24 +955,56 @@ class AutonomousSheetDiscoveryWorker:
         groups = []
         current_group = []
         source_evidence = evidence["evidence"]
+        profiles_by_id = {
+            tab["sheetId"]: tab
+            for tab in source_evidence["tabs"]
+        }
+        source_access_catalog = source_evidence.get("accessObservations", [])
         source_tab_catalog = [
             {
-                "name": tab["name"][:100],
-                "sampledRows": tab["sampledRows"],
-                "columnCount": len(tab["columns"]),
-                "headersComplete": tab["headersComplete"],
-                "columnsTruncated": tab["columnsTruncated"],
+                "name": observation["name"][:100],
+                "sampledRows": profile.get("sampledRows", 0),
+                "columnCount": len(profile.get("columns", [])),
+                "headersComplete": profile.get("headersComplete", False),
+                "columnsTruncated": profile.get("columnsTruncated", False),
+                "visibility": observation.get("visibility", "unknown"),
+                "protectionCount": observation.get("protectionCount"),
+                "accessStatus": observation.get("accessStatus", "unknown"),
             }
-            for tab in source_evidence["tabs"][:MAX_AI_SOURCE_TAB_CATALOG]
+            for observation in source_access_catalog[:MAX_AI_SOURCE_TAB_CATALOG]
+            for profile in [
+                profiles_by_id.get(observation.get("sheetId"), {})
+            ]
         ]
+        if not source_tab_catalog:
+            source_tab_catalog = [
+                {
+                    "name": tab["name"][:100],
+                    "sampledRows": tab["sampledRows"],
+                    "columnCount": len(tab["columns"]),
+                    "headersComplete": tab["headersComplete"],
+                    "columnsTruncated": tab["columnsTruncated"],
+                    "visibility": tab.get("visibility", "unknown"),
+                    "protectionCount": tab.get("protectionCount"),
+                    "accessStatus": tab.get("accessStatus", "unknown"),
+                }
+                for tab in source_evidence["tabs"][:MAX_AI_SOURCE_TAB_CATALOG]
+            ]
         review_base = {
             "displayName": source_evidence["displayName"],
             "description": source_evidence["description"],
-            "sourceTabCount": len(source_evidence["tabs"]),
+            "knownTabCount": source_evidence.get(
+                "knownTabCount",
+                len(source_evidence["tabs"]),
+            ),
             "sourceTabCatalogTruncated": (
-                len(source_evidence["tabs"]) > MAX_AI_SOURCE_TAB_CATALOG
+                source_evidence.get(
+                    "knownTabCount",
+                    len(source_evidence["tabs"]),
+                ) > MAX_AI_SOURCE_TAB_CATALOG
             ),
             "sourceTabCatalog": source_tab_catalog,
+            "accessObservations": source_access_catalog[:40],
         }
         for tab in source_evidence["tabs"]:
             trial = current_group + [tab]
@@ -750,6 +1031,8 @@ class AutonomousSheetDiscoveryWorker:
                 return
         if current_group:
             groups.append(current_group)
+        if not groups and source_access_catalog:
+            groups.append([])
 
         source_note = None
         last_model_name = ""
@@ -759,9 +1042,9 @@ class AutonomousSheetDiscoveryWorker:
             serialized_size = len(json.dumps(safe_evidence, ensure_ascii=False))
             estimated_tokens = (serialized_size + 2) // 3 + 1800
             if (
-                job["geminiRequests"] >= MAX_TEMPLATE_AI_CALLS
+                job["geminiRequests"] >= job["maxAiCalls"]
                 or job["estimatedTokens"] + estimated_tokens
-                > MAX_TEMPLATE_AI_ESTIMATED_TOKENS
+                > job["maxEstimatedTokens"]
             ):
                 job["aiReviewSkippedSources"] += 1
                 job["aiReviewStatus"] = "budget_exhausted"
@@ -778,6 +1061,8 @@ class AutonomousSheetDiscoveryWorker:
             if nightly_run_date and not self.store.reserve_nightly_ai_call(
                 nightly_run_date,
                 estimated_tokens,
+                max_calls=job["maxAiCalls"],
+                max_tokens=job["maxEstimatedTokens"],
             ):
                 job["aiReviewSkippedSources"] += 1
                 job["aiReviewStatus"] = "budget_exhausted"
@@ -805,13 +1090,18 @@ class AutonomousSheetDiscoveryWorker:
                         or len(review["tabs"]) != len(group)
                     ):
                         raise ValueError("AI context review shape is invalid")
-                    self.context_index.save_ai_context_notes(
-                        source["spreadsheetId"],
-                        evidence["sourceFingerprint"],
-                        None,
-                        review["tabs"],
-                        str(review.get("model") or ""),
+                    job["routerEstimatedTokens"] += int(
+                        review.get("estimatedTokens") or 0
                     )
+                    job["actualTokens"] += int(review.get("actualTokens") or 0)
+                    if review["tabs"]:
+                        self.context_index.save_ai_context_notes(
+                            source["spreadsheetId"],
+                            evidence["sourceFingerprint"],
+                            None,
+                            review["tabs"],
+                            str(review.get("model") or ""),
+                        )
                     source_note = review["sourceNote"]
                     last_model_name = str(review.get("model") or "")
                     reviewed_tab_count += len(group)
@@ -927,9 +1217,12 @@ class AutonomousSheetDiscoveryWorker:
             "rows": 0,
             "changes": 0,
             "incompleteHeaders": 0,
+            "headersComplete": 0,
+            "inaccessibleTabs": 0,
         }
         for tab_index, tab in enumerate(tabs, start=1):
             expected_rows = max(tab["dataRows"] - 1, 0)
+            tab_unavailable = False
             if tab["dataColumns"] == 0:
                 batches = []
             else:
@@ -970,7 +1263,34 @@ class AutonomousSheetDiscoveryWorker:
                         except Exception as error:
                             retry_delay = _index_rate_limit_delay(error, attempt)
                             if retry_delay is None:
-                                raise
+                                if not _is_tab_access_unavailable(error):
+                                    raise
+                                tab_unavailable = True
+                                tab["accessStatus"] = "inaccessible"
+                                tab["accessErrorType"] = type(error).__name__
+                                tab["accessCauseHint"] = _access_cause_hint(
+                                    tab,
+                                    error,
+                                )
+                                self.context_index.save_tab_access_observation(
+                                    spreadsheet_id,
+                                    tab,
+                                    "inaccessible",
+                                    error_type=type(error).__name__,
+                                    cause_hint=tab["accessCauseHint"],
+                                )
+                                job["inaccessibleTabs"] += 1
+                                job["lastErrorType"] = type(error).__name__
+                                LOGGER.warning(
+                                    "%s %s could not profile tab %s "
+                                    "(%s; cause=%s)",
+                                    log_label,
+                                    job["jobId"],
+                                    tab["name"],
+                                    type(error).__name__,
+                                    tab["accessCauseHint"],
+                                )
+                                break
                             job["status"] = "paused"
                             job["retryCount"] += 1
                             job["retryAt"] = (
@@ -1002,6 +1322,8 @@ class AutonomousSheetDiscoveryWorker:
                                 source["displayName"],
                                 tab["name"],
                             )
+                    if tab_unavailable:
+                        break
                     if (
                         not isinstance(batch, dict)
                         or batch.get("sheetName") != tab["name"]
@@ -1013,8 +1335,23 @@ class AutonomousSheetDiscoveryWorker:
                     ):
                         raise ValueError("Invalid or stale Sheet profile batch")
                     batches.append(batch)
+                if tab_unavailable:
+                    break
+
+            if tab_unavailable:
+                tab["profileStatus"] = "inaccessible"
+                totals["inaccessibleTabs"] += 1
+                continue
 
             profile = aggregate_profile_batches(tab, batches)
+            tab["accessStatus"] = "accessible"
+            tab["accessErrorType"] = ""
+            tab["accessCauseHint"] = ""
+            self.context_index.save_tab_access_observation(
+                spreadsheet_id,
+                tab,
+                "accessible",
+            )
             stored = self.context_index.save_tab_profile(
                 spreadsheet_id,
                 tab,
@@ -1040,6 +1377,8 @@ class AutonomousSheetDiscoveryWorker:
                 job["incompleteHeaderTabs"] = (
                     job.get("incompleteHeaderTabs", 0) + 1
                 )
+            else:
+                job["headersCompleteTabs"] += 1
             job["contextChanges"] += len(mismatches)
             totals["tabs"] += 1
             totals["columns"] += len(clean_profile["columns"])
@@ -1048,6 +1387,7 @@ class AutonomousSheetDiscoveryWorker:
             totals["incompleteHeaders"] += int(
                 not clean_profile["headersComplete"]
             )
+            totals["headersComplete"] += int(clean_profile["headersComplete"])
             LOGGER.info(
                 "%s %s: tab %d/%d profiled (%s; "
                 "rows=%d/%d columns=%d headers_complete=%s blank_rows=%d "
@@ -1085,7 +1425,12 @@ class AutonomousSheetDiscoveryWorker:
                     )
         return totals
 
-    async def _scan_source(self, source: dict, run_date: str) -> dict:
+    async def _scan_source(
+        self,
+        source: dict,
+        run_date: str,
+        ai_intensity: str = "medium",
+    ) -> dict:
         spreadsheet_id = source["spreadsheet_id"]
         lease_owner = source["leaseOwner"]
         ai_source = {
@@ -1098,6 +1443,8 @@ class AutonomousSheetDiscoveryWorker:
             "description": source.get("description") or "",
         }
         access = {}
+        tabs = []
+        current_tab = None
         try:
             cached = self.registry.cached_sheet_metadata(spreadsheet_id)
             access = self.registry.check_sheet_access(spreadsheet_id)
@@ -1151,6 +1498,7 @@ class AutonomousSheetDiscoveryWorker:
                     f"nightly-{uuid.uuid4().hex[:12]}",
                     enabled=True,
                     nightly_run_date=run_date,
+                    ai_intensity=ai_intensity,
                 )
                 await self._run_nightly_ai_review(ai_job, ai_source)
                 result = {
@@ -1173,10 +1521,19 @@ class AutonomousSheetDiscoveryWorker:
                 return result
 
             self.registry.cache_sheet_metadata(spreadsheet_id, tabs)
+            for tab in tabs:
+                self.context_index.save_tab_access_observation(
+                    spreadsheet_id,
+                    tab,
+                    "unknown",
+                )
             snapshots = []
             for tab in tabs:
+                current_tab = tab
                 rows = tab.get("dataRows", 0)
                 columns = tab.get("dataColumns", 0)
+                is_hidden = tab.get("isHidden")
+                protection_count = tab.get("protectionCount")
                 if (
                     rows > MAX_SNAPSHOT_ROWS
                     or rows * columns > MAX_SNAPSHOT_CELLS
@@ -1187,20 +1544,40 @@ class AutonomousSheetDiscoveryWorker:
                     if access.get("status") == "revoked":
                         await self._notify_revocation(access.get("sheet") or {})
                     raise ValueError("AccessNotGranted")
-                csv_text = await self.gas.call(
-                    "sheet_export_csv",
-                    {
-                        "spreadsheetId": spreadsheet_id,
-                        "sheetName": tab["name"],
-                        "maxCells": MAX_SNAPSHOT_CELLS,
-                        "maxCharacters": MAX_SNAPSHOT_CHARS,
-                    },
-                )
+                try:
+                    csv_text = await self.gas.call(
+                        "sheet_export_csv",
+                        {
+                            "spreadsheetId": spreadsheet_id,
+                            "sheetName": tab["name"],
+                            "maxCells": MAX_SNAPSHOT_CELLS,
+                            "maxCharacters": MAX_SNAPSHOT_CHARS,
+                        },
+                    )
+                except Exception as error:
+                    if _is_tab_access_unavailable(error):
+                        tab["accessStatus"] = "inaccessible"
+                        tab["accessErrorType"] = type(error).__name__
+                        tab["accessCauseHint"] = _access_cause_hint(tab, error)
+                        self.context_index.save_tab_access_observation(
+                            spreadsheet_id,
+                            tab,
+                            "inaccessible",
+                            error_type=type(error).__name__,
+                            cause_hint=tab["accessCauseHint"],
+                        )
+                    raise
                 if (
                     not isinstance(csv_text, str)
                     or len(csv_text) > MAX_SNAPSHOT_CHARS
                 ):
                     raise ValueError("InvalidCsvResponse")
+                tab["accessStatus"] = "accessible"
+                self.context_index.save_tab_access_observation(
+                    spreadsheet_id,
+                    tab,
+                    "accessible",
+                )
                 snapshots.append(_snapshot_from_csv(tab, csv_text))
 
             recorded = self.store.record_scan(
@@ -1217,6 +1594,7 @@ class AutonomousSheetDiscoveryWorker:
                         f"nightly-{uuid.uuid4().hex[:12]}",
                         enabled=True,
                         nightly_run_date=run_date,
+                        ai_intensity=ai_intensity,
                     ),
                     "gasRequests": 0,
                     "profiledTabs": 0,
@@ -1249,6 +1627,7 @@ class AutonomousSheetDiscoveryWorker:
                     f"nightly-{uuid.uuid4().hex[:12]}",
                     enabled=True,
                     nightly_run_date=run_date,
+                    ai_intensity=ai_intensity,
                 )
             await self._run_nightly_ai_review(profile_job, ai_source)
             result = {
@@ -1291,7 +1670,39 @@ class AutonomousSheetDiscoveryWorker:
                 type(error).__name__,
                 retry_after_seconds=retry_delay,
             )
-            if _is_access_denied(error):
+            ai_job = None
+            if (
+                current_tab is not None
+                and _is_tab_access_unavailable(error)
+            ):
+                current_tab["accessStatus"] = "inaccessible"
+                current_tab["accessErrorType"] = type(error).__name__
+                current_tab["accessCauseHint"] = _access_cause_hint(
+                    current_tab,
+                    error,
+                )
+                self.context_index.save_tab_access_observation(
+                    spreadsheet_id,
+                    current_tab,
+                    "inaccessible",
+                    error_type=type(error).__name__,
+                    cause_hint=current_tab["accessCauseHint"],
+                )
+                self.context_index.save_source_context(
+                    spreadsheet_id,
+                    ai_source["displayName"],
+                    ai_source["description"],
+                    tabs,
+                    _modified_at(tabs),
+                )
+                ai_job = self._new_ai_review_job(
+                    f"nightly-{uuid.uuid4().hex[:12]}",
+                    enabled=True,
+                    nightly_run_date=run_date,
+                    ai_intensity=ai_intensity,
+                )
+                await self._run_nightly_ai_review(ai_job, ai_source)
+            if _is_access_denied(error) and current_tab is None:
                 await self._notify_revocation(access.get("sheet") or {})
             result = {
                 "scanned": 0,
@@ -1302,6 +1713,13 @@ class AutonomousSheetDiscoveryWorker:
             }
             if retry_delay:
                 result["retryAfterSeconds"] = retry_delay
+            if ai_job is not None:
+                result.update({
+                    "aiReviewedSources": ai_job["aiReviewSources"],
+                    "aiReviewedTabs": ai_job["aiReviewedTabs"],
+                    "aiReviewFailures": ai_job["aiReviewFailures"],
+                    "aiReviewStatus": ai_job["aiReviewStatus"],
+                })
             return result
 
     async def _review_pending_events(
@@ -1647,6 +2065,8 @@ def _validate_tab_metadata(value: object) -> list[dict]:
         seen.add(key)
         rows = tab.get("dataRows", 0)
         columns = tab.get("dataColumns", 0)
+        is_hidden = tab.get("isHidden")
+        protection_count = tab.get("protectionCount")
         if (
             isinstance(rows, bool)
             or not isinstance(rows, int)
@@ -1662,6 +2082,14 @@ def _validate_tab_metadata(value: object) -> list[dict]:
             or grid_columns < 1
         ):
             raise ValueError("Sheet metadata dimensions are invalid")
+        if is_hidden is not None and not isinstance(is_hidden, bool):
+            raise ValueError("Sheet hidden state is invalid")
+        if protection_count is not None and (
+            isinstance(protection_count, bool)
+            or not isinstance(protection_count, int)
+            or protection_count < 0
+        ):
+            raise ValueError("Sheet protection count is invalid")
         tabs.append({
             "name": name,
             "sheetId": sheet_id,
@@ -1670,6 +2098,11 @@ def _validate_tab_metadata(value: object) -> list[dict]:
             "dataRows": rows,
             "dataColumns": columns,
             "modifiedAt": _clean_text(tab.get("modifiedAt"), 80) or None,
+            "isHidden": is_hidden,
+            "protectionCount": protection_count,
+            "accessStatus": "unknown",
+            "accessErrorType": "",
+            "accessCauseHint": "",
         })
         if "headers" in tab:
             headers = tab["headers"]
@@ -1698,6 +2131,8 @@ def _metadata_signature(tabs: list[dict]) -> tuple:
                 _normalize_header(item.get("name", "")),
                 int(item.get("dataRows", 0)),
                 int(item.get("dataColumns", 0)),
+                item.get("isHidden"),
+                item.get("protectionCount"),
                 tuple(
                     _normalize_header(header)
                     for header in item.get("headers", [])
@@ -1911,3 +2346,33 @@ def _is_access_denied(error: Exception) -> bool:
             "forbidden",
         )
     )
+
+
+def _is_tab_access_unavailable(error: Exception) -> bool:
+    message = str(error).casefold()
+    return _is_access_denied(error) or any(
+        phrase in message
+        for phrase in (
+            "tab not found",
+            "sheet not found",
+            "sekme bulunamadı",
+            "sheet is not available",
+        )
+    )
+
+
+def _access_cause_hint(tab: dict, error: Exception) -> str:
+    message = str(error).casefold()
+    causes = []
+    if tab.get("isHidden") is True:
+        causes.append("hidden")
+    if (
+        isinstance(tab.get("protectionCount"), int)
+        and tab["protectionCount"] > 0
+    ):
+        causes.append("protected")
+    if "permission" in message or "forbidden" in message or "access denied" in message:
+        causes.append("permission")
+    if causes:
+        return "possible:" + ",".join(sorted(set(causes)))
+    return "unknown"

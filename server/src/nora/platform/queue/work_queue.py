@@ -322,6 +322,34 @@ class WorkQueue:
             ).fetchone()
             return self._from_row(row) if row else None
 
+    def latest(self, kind: str) -> dict | None:
+        if not kind.strip():
+            raise ValueError("Work item kind is required")
+        with database_connection(self.db_path) as connection:
+            row = connection.execute(
+                """
+                SELECT id, status, result_json, created_at, updated_at
+                FROM work_items
+                WHERE kind = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (kind.strip(),),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "id": row["id"],
+            "status": row["status"],
+            "result": (
+                json.loads(row["result_json"])
+                if row["result_json"] is not None
+                else None
+            ),
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+        }
+
     def status_counts(self) -> dict[str, int]:
         with database_connection(self.db_path) as connection:
             return {

@@ -43,6 +43,7 @@ class AgentCapabilityStoreTests(unittest.TestCase):
         first = self.store.list_capabilities(status="ACTIVE")
         self.assertIn("general-tabular-analysis", [item["id"] for item in first])
         self.assertIn("payroll-test-review", [item["id"] for item in first])
+        self.assertIn("attendance-date-header-analysis", [item["id"] for item in first])
 
         self.store.set_status("payroll-test-review", "DISABLED")
         second_store = AgentCapabilityStore(self.db_path)
@@ -94,6 +95,8 @@ class AgentCapabilityStoreTests(unittest.TestCase):
         self.assertIn("beyninin ve tekrar kullanılabilir yeteneklerinin genişletilebilir", prompt)
         self.assertIn("Etkin ve Yönetici Onaylı Yetenekler", prompt)
         self.assertIn("Payroll and overtime test review", prompt)
+        self.assertIn("Attendance date-header and latest-date analysis", prompt)
+        self.assertIn("sheet_get_date_summary", prompt)
         self.assertIn("find_registered_sources", prompt)
         sources = registry.search_sheets("Puantaj")
         self.assertEqual(sources[0]["businessUnit"], "Puantaj")

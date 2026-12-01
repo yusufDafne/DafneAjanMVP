@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 
@@ -19,6 +20,7 @@ from nora.modules.monitoring.source_context_index import (
     SheetContextIndex,
     aggregate_profile_batches,
 )
+from nora.modules.administration.admin_registry import AdminRegistryStore
 
 
 SPREADSHEET_ID = "abcdefghijklmnopqrstuvwx1234567890"
@@ -201,6 +203,124 @@ class SheetContextIndexTests(unittest.TestCase):
                     }],
                 }],
             )
+
+    def test_access_observations_include_unprofiled_tabs_in_metrics_and_ai_evidence(self):
+        registry = AdminRegistryStore(self.db_path)
+        registry.register_sheet(SPREADSHEET_ID, "Operations", "Source")
+        hidden_tab = {
+            "sheetId": "77",
+            "name": "Restricted",
+            "isHidden": True,
+            "protectionCount": 2,
+            "accessStatus": "inaccessible",
+            "accessErrorType": "PermissionError",
+            "accessCauseHint": "Koruma veya erişim izni olası neden.",
+            "profileStatus": "inaccessible",
+        }
+        self.index.save_tab_access_observation(
+            SPREADSHEET_ID,
+            hidden_tab,
+            "inaccessible",
+            error_type="PermissionError",
+            cause_hint=hidden_tab["accessCauseHint"],
+        )
+        self.index.save_source_context(
+            SPREADSHEET_ID,
+            "Operations",
+            "Approved source",
+            [hidden_tab],
+            None,
+        )
+
+        evidence = self.index.ai_review_evidence(SPREADSHEET_ID)
+        metrics = self.index.discovery_metrics()
+
+        self.assertEqual(evidence["evidence"]["tabs"], [])
+        self.assertEqual(
+            evidence["evidence"]["accessObservations"][0]["accessStatus"],
+            "inaccessible",
+        )
+        self.assertEqual(
+            evidence["evidence"]["accessObservations"][0]["visibility"],
+            "hidden",
+        )
+        self.assertEqual(metrics["knownTabs"], 1)
+        self.assertEqual(metrics["profiledTabs"], 0)
+        self.assertEqual(metrics["hiddenTabs"], 1)
+        self.assertEqual(metrics["protectedTabs"], 1)
+        self.assertEqual(metrics["inaccessibleTabs"], 1)
+
+    def test_access_unknown_refresh_preserves_last_confirmed_state(self):
+        tab = {"sheetId": "88", "name": "Data", "isHidden": False}
+        self.index.save_tab_access_observation(
+            SPREADSHEET_ID,
+            tab,
+            "accessible",
+        )
+
+        self.index.save_tab_access_observation(
+            SPREADSHEET_ID,
+            tab,
+            "unknown",
+        )
+
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            row = connection.execute(
+                """
+                SELECT access_status, visibility
+                FROM sheet_tab_access_observations
+                WHERE spreadsheet_id = ? AND sheet_id = ?
+                """,
+                (SPREADSHEET_ID, "88"),
+            ).fetchone()
+        self.assertEqual(row, ("accessible", "visible"))
+
+    def test_discovery_strategy_is_persisted_by_run_and_purpose(self):
+        nightly_metrics = {"knownTabs": 4, "profileCoveragePercent": 50}
+        first_strategy = {
+            "recommendedLevel": "high",
+            "reason": "Düşük kapsam.",
+        }
+        saved = self.index.save_discovery_strategy(
+            "nightly",
+            "2026-12-01",
+            first_strategy,
+            nightly_metrics,
+            "ai",
+        )
+        self.index.save_discovery_strategy(
+            "nightly",
+            "2026-12-01",
+            {"recommendedLevel": "low"},
+            {},
+            "local_fallback",
+        )
+        self.index.save_discovery_strategy(
+            "manual",
+            "2026-12-01",
+            {"recommendedLevel": "medium"},
+            {"knownTabs": 4},
+            "local_fallback",
+        )
+
+        self.assertEqual(
+            self.index.get_discovery_strategy(
+                "nightly",
+                "2026-12-01",
+            )["strategy"],
+            first_strategy,
+        )
+        self.assertEqual(
+            self.index.get_discovery_strategy("nightly")["strategy"],
+            first_strategy,
+        )
+        self.assertEqual(
+            self.index.get_discovery_strategy("manual")["strategy"][
+                "recommendedLevel"
+            ],
+            "medium",
+        )
+        self.assertEqual(saved["decisionSource"], "ai")
 
     def test_blank_or_truncated_headers_are_marked_incomplete(self):
         profile = aggregate_profile_batches(
@@ -503,24 +623,10 @@ class AutonomousDiscoveryAiTests(unittest.IsolatedAsyncioTestCase):
             reviewer_enabled=True,
             context_index=index,
         )
-        job = {
-            "aiReviewEnabled": True,
-            "aiReviewSkippedSources": 0,
-            "aiReviewFailures": 0,
-            "aiReviewStatus": "queued",
-            "jobId": "job-1",
-            "geminiRequests": 0,
-            "estimatedTokens": 0,
-            "status": "running",
-            "retryCount": 0,
-            "aiQuotaWaitSeconds": 0,
-            "retryAt": None,
-            "lastErrorType": None,
-            "aiQuotaNotified": False,
-            "aiReviewedTabs": 0,
-            "aiReviewSources": 0,
-            "aiSourceNotesStored": 0,
-        }
+        job = AutonomousSheetDiscoveryWorker._new_ai_review_job(
+            "job-1",
+            enabled=True,
+        )
         source = {
             "spreadsheetId": SPREADSHEET_ID,
             "displayName": "Operations",
@@ -535,6 +641,80 @@ class AutonomousDiscoveryAiTests(unittest.IsolatedAsyncioTestCase):
         await worker._review_source_context(job, source)
         self.assertEqual(job["aiReviewSkippedSources"], 1)
         self.assertEqual(len(calls), 1)
+
+    async def test_source_note_is_generated_when_all_tabs_are_unprofiled(self):
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        index = SheetContextIndex(Path(temp_dir.name) / "nora.sqlite3")
+        tab = {
+            "sheetId": "77",
+            "name": "Restricted",
+            "isHidden": True,
+            "protectionCount": 1,
+            "accessStatus": "inaccessible",
+            "accessErrorType": "PermissionError",
+            "accessCauseHint": "Koruma veya erişim izni olası neden.",
+            "profileStatus": "inaccessible",
+        }
+        index.save_tab_access_observation(
+            SPREADSHEET_ID,
+            tab,
+            "inaccessible",
+            error_type="PermissionError",
+            cause_hint=tab["accessCauseHint"],
+        )
+        index.save_source_context(
+            SPREADSHEET_ID,
+            "Operations",
+            "Approved operations workbook",
+            [tab],
+            None,
+        )
+        source_note = {
+            "name": "Operations",
+            "purpose": "İşlem kaynağı",
+            "note": "Tek sekme biliniyor ancak profil erişimi yok.",
+            "keyFields": [],
+            "caveats": ["Sekme profili erişim hatası nedeniyle alınamadı."],
+            "priority": "review",
+            "confidence": 0.6,
+            "reviewAfterDays": 14,
+            "contextCharBudget": 500,
+        }
+        context_reviewer = AsyncMock(return_value={
+            "sourceNote": source_note,
+            "tabs": [],
+            "model": "test-model",
+            "estimatedTokens": 250,
+            "actualTokens": 200,
+        })
+        worker = AutonomousSheetDiscoveryWorker(
+            gas_client=None,
+            registry=None,
+            store=None,
+            reviewer=None,
+            context_reviewer=context_reviewer,
+            reviewer_enabled=True,
+            context_index=index,
+        )
+        job = worker._new_ai_review_job("job-2", enabled=True)
+        source = {
+            "spreadsheetId": SPREADSHEET_ID,
+            "displayName": "Operations",
+        }
+
+        await worker._review_source_context(job, source)
+
+        context_reviewer.assert_awaited_once()
+        self.assertEqual(job["aiReviewSources"], 1)
+        self.assertEqual(job["aiReviewedTabs"], 0)
+        evidence = context_reviewer.await_args.args[0]
+        self.assertEqual(evidence["tabs"], [])
+        self.assertEqual(evidence["accessObservations"][0]["accessStatus"], "inaccessible")
+        self.assertEqual(
+            index.get_source_context(SPREADSHEET_ID)["aiNote"]["purpose"],
+            "İşlem kaynağı",
+        )
 
 
 class DriveInventoryWorkerTests(unittest.IsolatedAsyncioTestCase):

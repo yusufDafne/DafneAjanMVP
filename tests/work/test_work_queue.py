@@ -34,6 +34,26 @@ class WorkQueueTests(unittest.TestCase):
         self.assertEqual(self.queue.claim_next("worker").id, urgent.id)
         self.assertEqual(self.queue.claim_next("worker").id, first.id)
 
+    def test_latest_returns_most_recent_job_and_persisted_result(self):
+        older = self.queue.enqueue("sheet_template_index", {})
+        latest = self.queue.enqueue("sheet_template_index", {"aiIntensity": "high"})
+        self.queue.complete(
+            self.queue.claim_next("worker").id,
+            "worker",
+            {"older": True},
+        )
+        self.queue.complete(
+            self.queue.claim_next("worker").id,
+            "worker",
+            {"status": "completed"},
+        )
+
+        result = self.queue.latest("sheet_template_index")
+
+        self.assertEqual(result["id"], latest.id)
+        self.assertEqual(result["result"], {"status": "completed"})
+        self.assertGreaterEqual(result["createdAt"], older.created_at)
+
     def test_approval_cancel_and_running_cancel_request(self):
         awaiting = self.queue.enqueue("review", {}, requires_approval=True)
         self.assertIsNone(self.queue.claim_next("worker"))

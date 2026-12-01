@@ -25,6 +25,7 @@ MAX_PENDING_EMAILS_PER_AFFILIATION = 3
 GMAIL_MESSAGE_BATCH_SIZE = 3
 INBOX_POLL_MIN_DELAY_SECONDS = 30
 INBOX_POLL_MAX_DELAY_SECONDS = 23 * 60
+INBOUND_BODY_RETENTION_SECONDS = 90 * 24 * 60 * 60
 BUSINESS_START = datetime_time(8, 30)
 BUSINESS_END = datetime_time(19, 0)
 LOGGER = logging.getLogger(__name__)
@@ -50,6 +51,7 @@ class ScheduledMailStore:
                     """
                     CREATE TABLE IF NOT EXISTS inbound_mail (
                         message_id TEXT PRIMARY KEY,
+                        thread_id TEXT NOT NULL,
                         from_name TEXT NOT NULL,
                         from_email TEXT NOT NULL,
                         subject TEXT NOT NULL,
@@ -63,6 +65,24 @@ class ScheduledMailStore:
                     )
                     """
                 )
+                inbound_mail_columns = {
+                    row[1]
+                    for row in connection.execute(
+                        "PRAGMA table_info(inbound_mail)"
+                    ).fetchall()
+                }
+                if "body_saved_at" not in inbound_mail_columns:
+                    connection.execute(
+                        "ALTER TABLE inbound_mail ADD COLUMN body_saved_at REAL"
+                    )
+                if "thread_id" not in inbound_mail_columns:
+                    connection.execute(
+                        "ALTER TABLE inbound_mail ADD COLUMN thread_id TEXT"
+                    )
+                    connection.execute(
+                        "UPDATE inbound_mail SET thread_id = message_id "
+                        "WHERE thread_id IS NULL"
+                    )
                 connection.execute(
                     """
                     CREATE TABLE IF NOT EXISTS observed_mail_contacts (
@@ -187,12 +207,18 @@ class ScheduledMailStore:
     def record_inbox_messages(self, messages: list[dict]) -> dict[str, int]:
         if not isinstance(messages, list):
             raise ValueError("Gmail inbox result must be a list")
+        self.expire_inbound_bodies()
         inserted = {"internal": 0, "external": 0}
         now = time.time()
         for message in messages[:INBOX_BATCH_SIZE]:
             if not isinstance(message, dict):
                 raise ValueError("Gmail inbox message must be an object")
             message_id = _bounded_string(message.get("messageId"), "messageId", 200)
+            thread_id = _bounded_string(
+                message.get("threadId") or message_id,
+                "threadId",
+                200,
+            )
             raw_from = _bounded_string(message.get("from"), "from", 320)
             subject = _bounded_string(message.get("subject") or "(Konu yok)", "subject", 255)
             received_at = _bounded_string(message.get("date"), "date", 80)
@@ -246,12 +272,13 @@ class ScheduledMailStore:
                     cursor = connection.execute(
                         """
                         INSERT OR IGNORE INTO inbound_mail (
-                            message_id, from_name, from_email, subject,
+                            message_id, thread_id, from_name, from_email, subject,
                             received_at, body, status, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             message_id,
+                            thread_id,
                             sender_name,
                             sender_email,
                             subject,
@@ -274,6 +301,52 @@ class ScheduledMailStore:
                         inserted["internal" if is_internal else "external"] += 1
         return inserted
 
+    def save_inbound_body(
+        self,
+        message_id: str,
+        body: str,
+        now: float | None = None,
+    ) -> None:
+        if not isinstance(body, str) or not body.strip() or len(body) > 6000:
+            raise ValueError("Inbound email body must be non-empty text up to 6000 characters")
+        saved_at = time.time() if now is None else float(now)
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            row = connection.execute(
+                "SELECT from_email FROM inbound_mail WHERE message_id = ?",
+                (message_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("Inbound message is missing")
+            validated_sender = _validate_internal_address(row[0])
+            if validated_sender.lower() != row[0].lower():
+                raise ValueError("Inbound body sender is not a verified internal address")
+            with connection:
+                cursor = connection.execute(
+                    """
+                    UPDATE inbound_mail
+                    SET body = ?, body_saved_at = ?, updated_at = ?
+                    WHERE message_id = ? AND lower(from_email) = ?
+                    """,
+                    (body, saved_at, saved_at, message_id, validated_sender.lower()),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError("Inbound message changed while saving its body")
+
+    def expire_inbound_bodies(self, now: float | None = None) -> int:
+        current_time = time.time() if now is None else float(now)
+        cutoff = current_time - INBOUND_BODY_RETENTION_SECONDS
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                cursor = connection.execute(
+                    """
+                    UPDATE inbound_mail
+                    SET body = '', body_saved_at = NULL, updated_at = ?
+                    WHERE body_saved_at IS NOT NULL AND body_saved_at < ?
+                    """,
+                    (current_time, cutoff),
+                )
+        return cursor.rowcount
+
     def pending_inbound(
         self,
         limit: int = MAX_PENDING_EMAILS_PER_AFFILIATION,
@@ -283,7 +356,8 @@ class ScheduledMailStore:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
                 """
-                SELECT message_id, from_name, from_email, subject, received_at, body
+                SELECT message_id, thread_id, from_name, from_email, subject,
+                    received_at, body
                 FROM inbound_mail
                 WHERE status = 'RECEIVED'
                 ORDER BY received_at, message_id
@@ -336,7 +410,7 @@ class ScheduledMailStore:
                 connection.execute(
                     """
                     UPDATE inbound_mail
-                    SET body = '', status = 'DRAFTED', updated_at = ?
+                    SET status = 'DRAFTED', updated_at = ?
                     WHERE message_id = ?
                     """,
                     (now, message_id),
@@ -352,7 +426,8 @@ class ScheduledMailStore:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
                 """
-                SELECT message_id, from_name, from_email, subject, received_at, body
+                SELECT message_id, thread_id, from_name, from_email, subject,
+                    received_at, body
                 FROM inbound_mail
                 WHERE status = 'EXTERNAL_REVIEW'
                 ORDER BY received_at, message_id
@@ -426,7 +501,7 @@ class ScheduledMailStore:
                 cursor = connection.execute(
                     """
                     UPDATE inbound_mail
-                    SET body = '', status = ?, updated_at = ?
+                    SET status = ?, updated_at = ?
                     WHERE message_id = ? AND status IN ('RECEIVED', 'EXTERNAL_REVIEW')
                     """,
                     (status, time.time(), message_id),
@@ -1134,14 +1209,29 @@ class MorningMailWorker:
             internal_messages = self.store.pending_inbound()
             external_messages = self.store.pending_external_inbound()
             messages = internal_messages + external_messages
-            message_contents = {}
-            for offset in range(0, len(messages), GMAIL_MESSAGE_BATCH_SIZE):
+            message_contents = {
+                message["message_id"]: {
+                    "from": message["from_email"],
+                    "subject": message["subject"],
+                    "body": message["body"],
+                }
+                for message in messages
+                if message.get("body")
+            }
+            messages_without_body = [
+                message for message in messages if not message.get("body")
+            ]
+            for offset in range(
+                0,
+                len(messages_without_body),
+                GMAIL_MESSAGE_BATCH_SIZE,
+            ):
                 fetched = await self.gas.call(
                     "gmail_get_messages",
                     {
                         "messageIds": [
                             message["message_id"]
-                            for message in messages[
+                            for message in messages_without_body[
                                 offset:offset + GMAIL_MESSAGE_BATCH_SIZE
                             ]
                         ],
@@ -1208,6 +1298,11 @@ class MorningMailWorker:
                     handled += 1
                     current_message_id = None
                     continue
+                if is_internal and not message.get("body"):
+                    self.store.save_inbound_body(
+                        message["message_id"],
+                        body[:6000],
+                    )
                 message_for_reply = {
                     **message,
                     "from_name": sender_name.strip()[:120] or message["from_name"],
@@ -1240,7 +1335,7 @@ class MorningMailWorker:
                         self.store.finish_processing(
                             message["message_id"],
                             "REPLIED",
-                            "internal_reply_sent",
+                            result.get("outcome") or "internal_reply_sent",
                         )
                         sent_internal += 1
                         LOGGER.info(

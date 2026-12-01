@@ -146,6 +146,10 @@ function getSheetTabMetadata_(sheet) {
     return {
       name: item.getName(),
       sheetId: String(item.getSheetId()),
+      isHidden: item.isSheetHidden(),
+      protectionCount:
+        item.getProtections(SpreadsheetApp.ProtectionType.SHEET).length +
+        item.getProtections(SpreadsheetApp.ProtectionType.RANGE).length,
       rows: item.getMaxRows(),
       columns: item.getMaxColumns(),
       dataRows: dataRows,
@@ -174,8 +178,167 @@ function sheetReadRange(params) {
     params.spreadsheetId,
     params.approvedSpreadsheetIds
   );
-  const range = sheet.getSheetByName(params.sheetName).getRange(params.rangeA1);
+  const tabName = String(params.sheetName || '').trim();
+  const tab = sheet.getSheetByName(tabName);
+  if (!tab) throw new Error('İzinli Spreadsheet içinde sekme bulunamadı');
+  const range = tab.getRange(params.rangeA1);
   return range.getValues();
+}
+
+function sheetGetDateSummary(params) {
+  const spreadsheet = assertApprovedSpreadsheet(
+    params.spreadsheetId,
+    params.approvedSpreadsheetIds
+  );
+  const sheetName = String(params.sheetName || '').trim();
+  const sheet = spreadsheet.getSheetByName(sheetName);
+  if (!sheet) throw new Error('İzinli Spreadsheet içinde sekme bulunamadı');
+
+  const mode = String(params.mode || '');
+  if (mode !== 'column_values' && mode !== 'date_headers') {
+    throw new Error('Tarih özeti modu column_values veya date_headers olmalıdır');
+  }
+  const headerRow = Number(params.headerRow || 1);
+  const dataStartRow = Number(params.dataStartRow || headerRow + 1);
+  const lastRow = sheet.getLastRow();
+  const lastColumn = sheet.getLastColumn();
+  if (
+    !Number.isInteger(headerRow) ||
+    headerRow < 1 ||
+    !Number.isInteger(dataStartRow) ||
+    dataStartRow <= headerRow
+  ) {
+    throw new Error('Başlık veya veri başlangıç satırı geçersiz');
+  }
+
+  const timeZone = Session.getScriptTimeZone();
+  const today = Utilities.formatDate(new Date(), timeZone, 'yyyy-MM-dd');
+  if (mode === 'column_values') {
+    const columnIndex = Number(params.columnIndex);
+    if (
+      !Number.isInteger(columnIndex) ||
+      columnIndex < 1 ||
+      columnIndex > lastColumn
+    ) {
+      throw new Error('Tarih kolonu geçersiz veya sekme dışında');
+    }
+    const rowCount = Math.max(0, lastRow - dataStartRow + 1);
+    if (rowCount > 100000) {
+      throw new Error('Tarih kolonu 100000 satır sınırını aşıyor');
+    }
+    const values = rowCount
+      ? sheet.getRange(dataStartRow, columnIndex, rowCount, 1).getValues()
+      : [];
+    let latestDate = '';
+    let latestDateRowCount = 0;
+    let validDateCount = 0;
+    let invalidDateCount = 0;
+    values.forEach(function(row) {
+      const value = row[0];
+      if (value === '' || value === null || typeof value === 'undefined') return;
+      const date = procurementDateToIso(value, timeZone);
+      if (!date) {
+        invalidDateCount++;
+        return;
+      }
+      validDateCount++;
+      if (date > latestDate) {
+        latestDate = date;
+        latestDateRowCount = 1;
+      } else if (date === latestDate) {
+        latestDateRowCount++;
+      }
+    });
+    return {
+      sheetName: sheetName,
+      mode: mode,
+      asOfDate: today,
+      dataStartRow: dataStartRow,
+      rowsScanned: rowCount,
+      columnIndex: columnIndex,
+      validDateCount: validDateCount,
+      invalidDateCount: invalidDateCount,
+      latestDate: latestDate || null,
+      latestDateRowCount: latestDateRowCount
+    };
+  }
+
+  const dateHeaderStartColumn = Number(params.dateHeaderStartColumn || 1);
+  if (
+    !Number.isInteger(dateHeaderStartColumn) ||
+    dateHeaderStartColumn < 1 ||
+    dateHeaderStartColumn > lastColumn
+  ) {
+    throw new Error('Tarih başlığı başlangıç kolonu geçersiz');
+  }
+  const headers = sheet
+    .getRange(headerRow, dateHeaderStartColumn, 1, lastColumn - dateHeaderStartColumn + 1)
+    .getValues()[0];
+  const dateColumns = [];
+  headers.forEach(function(value, offset) {
+    const date = procurementDateToIso(value, timeZone);
+    if (date) {
+      dateColumns.push({
+        columnIndex: dateHeaderStartColumn + offset,
+        date: date
+      });
+    }
+  });
+  const rowCount = Math.max(0, lastRow - dataStartRow + 1);
+  const columnCount = lastColumn - dateHeaderStartColumn + 1;
+  if (rowCount * columnCount > 1000000) {
+    throw new Error('Tarih başlığı taraması 1000000 hücre sınırını aşıyor');
+  }
+  const values = rowCount && dateColumns.length
+    ? sheet.getRange(
+        dataStartRow,
+        dateHeaderStartColumn,
+        rowCount,
+        columnCount
+      ).getValues()
+    : [];
+  let latestDateHeader = '';
+  let latestDate = '';
+  let latestDateColumn = null;
+  let latestDateCellCount = 0;
+  let futureDateHeaderCount = 0;
+  dateColumns.forEach(function(dateColumn) {
+    if (dateColumn.date > latestDateHeader) latestDateHeader = dateColumn.date;
+    if (dateColumn.date > today) futureDateHeaderCount++;
+    let nonEmptyCount = 0;
+    const offset = dateColumn.columnIndex - dateHeaderStartColumn;
+    values.forEach(function(row) {
+      const value = row[offset];
+      if (
+        value !== '' &&
+        value !== null &&
+        typeof value !== 'undefined'
+      ) {
+        nonEmptyCount++;
+      }
+    });
+    if (nonEmptyCount && dateColumn.date > latestDate) {
+      latestDate = dateColumn.date;
+      latestDateColumn = dateColumn.columnIndex;
+      latestDateCellCount = nonEmptyCount;
+    } else if (nonEmptyCount && dateColumn.date === latestDate) {
+      latestDateCellCount += nonEmptyCount;
+    }
+  });
+  return {
+    sheetName: sheetName,
+    mode: mode,
+    asOfDate: today,
+    headerRow: headerRow,
+    dataStartRow: dataStartRow,
+    rowsScanned: rowCount,
+    dateColumnCount: dateColumns.length,
+    futureDateHeaderCount: futureDateHeaderCount,
+    latestDateHeader: latestDateHeader || null,
+    latestPopulatedDate: latestDate || null,
+    latestPopulatedColumnIndex: latestDateColumn,
+    nonEmptyCellsOnLatestPopulatedDate: latestDateCellCount
+  };
 }
 
 function procurementGetLatest(params) {

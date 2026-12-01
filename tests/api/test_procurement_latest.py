@@ -237,6 +237,118 @@ class ProcurementLatestAgentTests(unittest.TestCase):
         )
         self.assertIn("ST-M0098", result["answer"])
 
+    def test_latest_attendance_date_uses_aggregate_date_summary_tool(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+        function_call = SimpleNamespace(
+            name="sheet_get_date_summary",
+            args={
+                "spreadsheetId": spreadsheet_id,
+                "sheetName": "IdariKadro",
+                "mode": "date_headers",
+                "headerRow": 1,
+                "dataStartRow": 2,
+                "dateHeaderStartColumn": 13,
+            },
+        )
+        tool_response = SimpleNamespace(
+            candidates=[
+                SimpleNamespace(
+                    content=SimpleNamespace(
+                        parts=[SimpleNamespace(function_call=function_call)]
+                    )
+                )
+            ]
+        )
+        text_response = SimpleNamespace(
+            candidates=[
+                SimpleNamespace(
+                    content=SimpleNamespace(
+                        parts=[
+                            SimpleNamespace(
+                                text="Son dolu puantaj tarih kolonu 20 Kasım 2026.",
+                                function_call=None,
+                            )
+                        ]
+                    )
+                )
+            ]
+        )
+        google_package = ModuleType("google")
+        google_package.__path__ = []
+        genai_module = ModuleType("google.genai")
+        genai_module.Client = Mock(return_value=object())
+        genai_module.types = FakeGenaiTypes
+        google_package.genai = genai_module
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            agent = AgentEngine()
+            agent.api_key = "test-key"
+            agent.audit = Mock()
+            agent.admin_registry = AdminRegistryStore(
+                Path(temp_dir) / "admin_registry.sqlite3"
+            )
+            agent.admin_registry.register_sheet(
+                spreadsheet_id,
+                "PROJE1PUANTAJ TEST",
+                "Puantaj test verileri",
+                business_unit="Puantaj",
+                tabs=[{
+                    "name": "IdariKadro",
+                    "rows": 741,
+                    "columns": 473,
+                }],
+            )
+            agent.conversation_store = ConversationStore(
+                Path(temp_dir) / "conversation.sqlite3"
+            )
+            agent._available_model_names = AsyncMock(return_value=set())
+            agent._generate_content = Mock(
+                side_effect=[tool_response, text_response]
+            )
+
+            with (
+                patch.dict(
+                    sys.modules,
+                    {"google": google_package, "google.genai": genai_module},
+                ),
+                patch(
+                    "nora.modules.conversations.agent_engine.gas.call",
+                    new_callable=AsyncMock,
+                    return_value={
+                        "mode": "date_headers",
+                        "latestDateHeader": "2026-12-05",
+                        "latestPopulatedDate": "2026-11-20",
+                        "nonEmptyCellsOnLatestPopulatedDate": 1,
+                    },
+                ) as gas_call,
+            ):
+                result = asyncio.run(
+                    agent.chat(
+                        "Puantaj verisinin son tarihini bul",
+                        "attendance-date-session",
+                        admin_user=True,
+                    )
+                )
+
+        gas_call.assert_awaited_once_with(
+            "sheet_get_date_summary",
+            {
+                **function_call.args,
+                "approvedSpreadsheetIds": [spreadsheet_id],
+            },
+        )
+        declarations = (
+            agent._generate_content.call_args_list[0]
+            .args[2]
+            .tools[0]
+            .function_declarations
+        )
+        self.assertIn(
+            "sheet_get_date_summary",
+            [declaration.name for declaration in declarations],
+        )
+        self.assertIn("20 Kasım 2026", result["answer"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,11 +2,13 @@ import asyncio
 import json
 import logging
 import secrets
+from datetime import datetime
 
 from nora.adapters.google_apps_script.mcp_bridge import gas
 from nora.modules.conversations.agent_engine import AgentEngine
 from nora.modules.monitoring.autonomous_discovery import (
     AutonomousSheetDiscoveryWorker,
+    local_discovery_recommendation,
 )
 from nora.modules.monitoring.drive_inventory import (
     DriveInventoryStore,
@@ -21,6 +23,9 @@ from nora.modules.work.reminder_scheduler import (
 )
 from nora.platform.queue.work_queue import WorkQueue
 from nora.platform.queue.worker import WorkWorker
+
+LOGGER = logging.getLogger(__name__)
+STRATEGY_RECOMMENDATION_BUDGET = 3000
 
 
 async def _run() -> None:
@@ -73,6 +78,9 @@ async def _run() -> None:
         context_reviewer=agent.review_sheet_discovery_context,
         notify_ai_quota=agent.notify_upper_mind,
         reviewer_enabled=bool(agent.api_key),
+        context_index=agent.sheet_context_index,
+        strategy_recommender=agent.recommend_sheet_discovery,
+        local_quota_snapshot=agent.model_router.local_capacity_snapshot,
         record_context_mismatch=record_context_mismatch,
     )
     drive_inventory_worker = DriveInventoryWorker(gas)
@@ -96,8 +104,120 @@ async def _run() -> None:
         ai_review = payload.get("aiReview", True)
         if not isinstance(ai_review, bool):
             raise ValueError("aiReview must be a boolean")
+        ai_intensity = payload.get("aiIntensity", "medium")
+        if ai_intensity not in {"low", "medium", "high"}:
+            raise ValueError("aiIntensity must be low, medium, or high")
         sheet_result = await sheet_discovery_worker.run_template_index_job(
             ai_review=ai_review,
+            ai_intensity=ai_intensity,
+        )
+        strategy_metrics = {
+            **agent.sheet_context_index.discovery_metrics(),
+            **sheet_result.get("discoveryMetrics", {}).get("run", {}),
+        }
+        strategy_metrics["localQuota"] = (
+            agent.model_router.local_capacity_snapshot()
+        )
+        strategy_decision_source = "local_fallback"
+        strategy_error_type = None
+        strategy_estimate = STRATEGY_RECOMMENDATION_BUDGET
+        can_recommend_with_ai = (
+            ai_review
+            and bool(agent.api_key)
+            and strategy_metrics.get("registeredSources", 0) > 0
+            and sheet_result.get("geminiRequests", 0)
+            < sheet_result.get("maxAiCalls", 0)
+            and sheet_result.get("estimatedTokens", 0) + strategy_estimate
+            <= sheet_result.get("maxEstimatedTokens", 0)
+        )
+        if can_recommend_with_ai:
+            try:
+                recommendation = await agent.recommend_sheet_discovery(
+                    strategy_metrics,
+                    purpose="next_manual",
+                    max_estimated_tokens=(
+                        sheet_result["maxEstimatedTokens"]
+                        - sheet_result["estimatedTokens"]
+                    ),
+                )
+                strategy_decision_source = "ai"
+                sheet_result["geminiRequests"] += 1
+                sheet_result["estimatedTokens"] += recommendation[
+                    "estimatedTokens"
+                ]
+                sheet_result["routerEstimatedTokens"] += recommendation[
+                    "estimatedTokens"
+                ]
+                sheet_result["actualTokens"] += recommendation["actualTokens"]
+                run_metrics = sheet_result.setdefault(
+                    "discoveryMetrics",
+                    {},
+                ).setdefault("run", {})
+                run_metrics["geminiRequests"] = sheet_result["geminiRequests"]
+                run_metrics["estimatedTokens"] = sheet_result["estimatedTokens"]
+                run_metrics["routerEstimatedTokens"] = (
+                    sheet_result["routerEstimatedTokens"]
+                )
+                run_metrics["actualTokens"] = sheet_result["actualTokens"]
+            except Exception as error:
+                strategy_error_type = type(error).__name__
+                LOGGER.warning(
+                    "Admin discovery strategy uses local fallback (%s)",
+                    strategy_error_type,
+                )
+                recommendation = local_discovery_recommendation(
+                    strategy_metrics,
+                    "next_manual",
+                )
+        else:
+            recommendation = local_discovery_recommendation(
+                strategy_metrics,
+                "next_manual",
+            )
+            if not ai_review:
+                recommendation["fallbackReason"] = (
+                    "Bu keşifte AI incelemesi kapalı."
+                )
+            elif not agent.api_key:
+                recommendation["fallbackReason"] = (
+                    "Gemini API anahtarı yapılandırılmamış."
+                )
+            elif strategy_metrics.get("registeredSources", 0) <= 0:
+                recommendation["fallbackReason"] = (
+                    "Öneri üretmek için kayıtlı kaynak yok."
+                )
+            else:
+                recommendation["fallbackReason"] = (
+                    "Seçilen keşif yoğunluğunun çağrı/token bütçesi dolu."
+                )
+        if strategy_error_type:
+            recommendation["fallbackErrorType"] = strategy_error_type
+        recommendation["decisionSource"] = strategy_decision_source
+        strategy_record = agent.sheet_context_index.save_discovery_strategy(
+            "manual",
+            datetime.now().astimezone().date().isoformat(),
+            recommendation,
+            strategy_metrics,
+            strategy_decision_source,
+        )
+        sheet_result["strategyRecommendation"] = strategy_record["strategy"]
+        sheet_result["strategyDecisionSource"] = strategy_decision_source
+        sheet_result.setdefault("discoveryMetrics", {})[
+            "nextRecommendation"
+        ] = strategy_record["strategy"]
+        sheet_result["discoveryMetrics"]["memory"] = (
+            agent.sheet_context_index.discovery_metrics()
+        )
+        LOGGER.info(
+            "Admin discovery job %s intensity=%s; next=%s (%s); "
+            "Gemini calls=%d estimated tokens=%d actual tokens=%d",
+            sheet_result.get("jobId", "unknown"),
+            ai_intensity,
+            recommendation["recommendedLevel"],
+            strategy_decision_source,
+            sheet_result.get("geminiRequests", 0),
+            sheet_result.get("estimatedTokens", 0),
+            sheet_result.get("actualTokens", 0),
         )
         has_errors = (
             drive_result.get("status") not in {"COMPLETED", "COMPLETED_WITH_GAPS"}

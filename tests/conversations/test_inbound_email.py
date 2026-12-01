@@ -1,0 +1,191 @@
+import asyncio
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
+
+from nora.modules.conversations.agent_engine import AgentEngine
+from nora.modules.planning.email_capability_plans import EmailCapabilityPlanStore
+
+
+class InboundEmailProcessingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_internal_email_is_processed_as_non_admin_chat_and_formatted_for_mail(self):
+        agent = AgentEngine.__new__(AgentEngine)
+        agent.chat = AsyncMock(return_value={
+            "answer": "İstenen kayıtları kontrol ettim.",
+            "trace": [],
+        })
+
+        result = await agent.process_inbound_email({
+            "message_id": "message-123",
+            "thread_id": "thread-123",
+            "from_name": "Yusuf",
+            "from_email": "yusufakcakaya@dafneconstruction.com",
+            "subject": "Rapor",
+            "body": "Raporu kontrol et.",
+            "affiliation": "internal",
+        })
+
+        kwargs = agent.chat.await_args.kwargs
+        request = agent.chat.await_args.args[0]
+        self.assertIn("Raporu kontrol et.", request)
+        self.assertTrue(kwargs["public_user"])
+        self.assertFalse(kwargs["admin_user"])
+        self.assertFalse(kwargs["self_patch_enabled"])
+        self.assertTrue(kwargs["email_mode"])
+        self.assertEqual(kwargs["email_message_id"], "message-123")
+        self.assertEqual(result["subject"], "Re: Rapor")
+        self.assertIn("Merhaba Yusuf,", result["body"])
+        self.assertIn("İstenen kayıtları kontrol ettim.", result["body"])
+        self.assertTrue(result["body"].endswith("Saygılarımla,\nNora"))
+        self.assertEqual(result["outcome"], "internal_chat_request_processed")
+
+    async def test_capability_gap_note_is_added_only_after_plan_save(self):
+        agent = AgentEngine.__new__(AgentEngine)
+        agent.chat = AsyncMock(return_value={
+            "answer": "Bu analizi mevcut araçlarımla tamamlayamıyorum.",
+            "trace": [{"step": "email_capability_plan_saved"}],
+        })
+
+        result = await agent.process_inbound_email({
+            "message_id": "message-456",
+            "from_name": "Yusuf",
+            "subject": "Analiz",
+            "body": "Özel bir analiz yap.",
+            "affiliation": "internal",
+        })
+
+        self.assertIn("Yeteneklerimi geliştirmeye devam ediyorum", result["body"])
+        self.assertIn("plan henüz uygulanmış değil", result["body"])
+        self.assertNotIn(
+            "Bu analizi mevcut araçlarımla tamamlayamıyorum.",
+            result["body"],
+        )
+        self.assertEqual(
+            result["outcome"],
+            "internal_capability_gap_plan_created",
+        )
+
+    async def test_failed_capability_plan_does_not_send_a_success_shaped_reply(self):
+        agent = AgentEngine.__new__(AgentEngine)
+        agent.chat = AsyncMock(return_value={
+            "answer": "Plan kaydedildi.",
+            "trace": [{"step": "email_capability_plan_failed"}],
+        })
+
+        with self.assertRaisesRegex(RuntimeError, "plan could not be saved"):
+            await agent.process_inbound_email({
+                "message_id": "message-789",
+                "from_name": "Yusuf",
+                "subject": "İstek",
+                "body": "İsteği yerine getir.",
+                "affiliation": "internal",
+            })
+
+    async def test_external_email_keeps_existing_draft_generator(self):
+        agent = AgentEngine.__new__(AgentEngine)
+        agent.draft_inbound_email_reply = AsyncMock(return_value={"decision": "escalate"})
+
+        result = await agent.process_inbound_email({
+            "message_id": "message-external",
+            "affiliation": "external",
+        })
+
+        agent.draft_inbound_email_reply.assert_awaited_once()
+        self.assertEqual(result["decision"], "escalate")
+
+    async def test_email_chat_saves_gap_plan_without_auditing_or_persisting_raw_body(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            agent = AgentEngine.__new__(AgentEngine)
+            agent.api_key = "test-key"
+            agent._chat_lock = asyncio.Lock()
+            agent._chat_email_mode = False
+            agent.active_model_name = None
+            agent.model_router = Mock()
+            agent.model_router.generate_content.side_effect = [
+                (
+                    SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(
+                        parts=[SimpleNamespace(function_call=SimpleNamespace(
+                            name="record_email_capability_gap",
+                            args={
+                                "title": "Eksik rapor yeteneği",
+                                "rationale": "Rapor üretilemedi, api_key=private-value.",
+                                "boundedScope": "Yalnızca izinli kaynaklarda analizi destekle.",
+                                "acceptanceCriteria": ["Sonuç kaynakla doğrulanmalı."],
+                            },
+                        ))],
+                    ))]),
+                    "test-model",
+                ),
+                (
+                    SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(
+                        parts=[SimpleNamespace(text="Bu isteği tamamlayamadım.")],
+                    ))]),
+                    "test-model",
+                ),
+            ]
+            agent._available_model_names = AsyncMock(return_value=None)
+            agent.load_system_instruction = Mock(return_value="base instructions")
+            agent.audit = Mock()
+            agent.notify_upper_mind = AsyncMock()
+            agent.pending_contact_choices = {}
+            agent.conversation_store = Mock()
+            agent.email_capability_plans = EmailCapabilityPlanStore(
+                Path(temporary) / "agentic_plans"
+            )
+            agent._maintenance_store = None
+            agent._work_queue = None
+
+            def identity_factory(**kwargs):
+                return SimpleNamespace(**kwargs)
+
+            fake_types = SimpleNamespace(
+                FunctionDeclaration=identity_factory,
+                FunctionResponse=identity_factory,
+                Tool=identity_factory,
+                Content=identity_factory,
+                Part=identity_factory,
+                GenerateContentConfig=identity_factory,
+            )
+            google_package = ModuleType("google")
+            google_package.__path__ = []
+            genai_module = ModuleType("google.genai")
+            genai_module.Client = Mock(return_value=object())
+            genai_module.types = fake_types
+            google_package.genai = genai_module
+
+            with patch.dict(
+                sys.modules,
+                {"google": google_package, "google.genai": genai_module},
+            ):
+                result = await agent.chat(
+                    "Gizli e-posta gövdesi",
+                    session_id="email-thread",
+                    public_user=True,
+                    email_mode=True,
+                    email_message_id="message-123",
+                )
+
+            plan_path = next((Path(temporary) / "agentic_plans").glob("*.md"))
+            plan_content = plan_path.read_text(encoding="utf-8")
+            chat_request = next(
+                call for call in agent.audit.call_args_list
+                if call.args[0] == "chat_request"
+            )
+            self.assertIn("email_capability_plan_saved", str(result["trace"]))
+            self.assertIn("Sonuç kaynakla doğrulanmalı", plan_content)
+            self.assertNotIn("private-value", plan_content)
+            self.assertEqual(chat_request.args[1], {"source": "inbound_email"})
+            self.assertNotIn(
+                "Gizli e-posta gövdesi",
+                str(agent.audit.call_args_list),
+            )
+            agent.conversation_store.add_turn.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

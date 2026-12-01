@@ -56,6 +56,9 @@ def build_services() -> AppServices:
             maintenance_store.status()["active"]
         ),
         reviewer_enabled=bool(agent.api_key),
+        context_index=agent.sheet_context_index,
+        strategy_recommender=agent.recommend_sheet_discovery,
+        local_quota_snapshot=agent.model_router.local_capacity_snapshot,
     )
     agent.configure_admin_controls(
         maintenance_store,
@@ -82,7 +85,7 @@ def build_services() -> AppServices:
         morning_mail_worker=MorningMailWorker(
             gas,
             scheduled_mail_store,
-            agent.draft_inbound_email_reply,
+            agent.process_inbound_email,
             development_ideas,
             maintenance_store,
         ),

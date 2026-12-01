@@ -118,14 +118,21 @@ async def status(services: AppServices = Depends(get_services)):
 )
 async def start_sheet_template_index(
     ai_review: bool = True,
+    ai_intensity: str = "medium",
     services: AppServices = Depends(get_services),
 ):
+    if ai_intensity not in {"low", "medium", "high"}:
+        raise HTTPException(
+            status_code=422,
+            detail="ai_intensity must be low, medium, or high",
+        )
     item = services.work_queue.enqueue(
         "sheet_template_index",
         {
             "requestedBy": "admin-api",
             "driveInventoryRunId": secrets.token_hex(16),
             "aiReview": ai_review,
+            "aiIntensity": ai_intensity,
         },
         priority=2,
         max_attempts=3,
@@ -139,6 +146,7 @@ async def start_sheet_template_index(
 
 @router.get("/sheet-discovery", dependencies=[Depends(require_admin)])
 async def sheet_discovery_status(services: AppServices = Depends(get_services)):
+    context_index = services.sheet_discovery_worker.context_index
     return {
         **services.sheet_discovery_worker.status(),
         "findings": services.sheet_discovery_worker.store.list_findings(limit=50),
@@ -146,6 +154,11 @@ async def sheet_discovery_status(services: AppServices = Depends(get_services)):
             services.sheet_discovery_worker.context_index.list_findings(limit=50)
         ),
         "driveInventory": DriveInventoryStore().latest_summary(),
+        "discoveryMetrics": context_index.discovery_metrics(),
+        "latestJob": services.work_queue.latest("sheet_template_index"),
+        "nextManualStrategy": context_index.get_discovery_strategy("manual"),
+        "latestNightlyStrategy": context_index.get_discovery_strategy("nightly"),
+        "localQuota": services.agent.model_router.local_capacity_snapshot(),
     }
 
 

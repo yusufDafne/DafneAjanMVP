@@ -34,7 +34,10 @@ test("inbox poll returns only unread message metadata in a bounded window", () =
         assert.equal(query, "is:unread -in:trash");
         assert.equal(start, 0);
         assert.equal(max, 2);
-        return [{getMessages: () => [unread, read]}];
+        return [{
+          getId: () => "thread-1",
+          getMessages: () => [unread, read],
+        }];
       },
     },
   });
@@ -43,6 +46,7 @@ test("inbox poll returns only unread message metadata in a bounded window", () =
 
   assert.equal(result.length, 1);
   assert.equal(result[0].messageId, "message-1");
+  assert.equal(result[0].threadId, "thread-1");
   assert.equal("body" in result[0], false);
 });
 

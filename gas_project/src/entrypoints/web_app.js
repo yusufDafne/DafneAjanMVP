@@ -36,6 +36,7 @@ function doPost(e) {
       'monitor.sheet_scopes.list': monitorGetSheetScopes,
       'monitor.sheet_scope.get': monitorSheetScope,
       'sheets.read_range': sheetReadRange,
+      'sheets.date_summary': sheetGetDateSummary,
       'sheets.procurement.latest': procurementGetLatest,
       'sheets.procurement.quality_summary': procurementQualitySummary,
       'sheets.export_csv': sheetExportCsv,

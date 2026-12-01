@@ -27,6 +27,7 @@ function gmailSearchInbox(params) {
       if (!message.isUnread()) continue;
       messages.push({
         messageId: message.getId(),
+        threadId: threads[i].getId(),
         subject: String(message.getSubject() || '').slice(0, 255),
         from: String(message.getFrom() || '').slice(0, 320),
         date: message.getDate().toISOString()

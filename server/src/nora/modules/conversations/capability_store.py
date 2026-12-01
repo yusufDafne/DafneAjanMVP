@@ -36,6 +36,30 @@ DEFAULT_CAPABILITIES = (
             "notification workflow explicitly requests it."
         ),
     ),
+    (
+        "attendance-date-header-analysis",
+        "Attendance date-header and latest-date analysis",
+        "puantaj",
+        (
+            "For attendance questions, distinguish a row-oriented PUANTAJ activity "
+            "tab from the employee attendance matrix. The administrator clarified "
+            "that in their workbook IdariKadro is the attendance source and its "
+            "daily dates are column headers, while the PUANTAJ tab is a separate "
+            "table. Confirm the registered workbook and its tab metadata; do not "
+            "transfer this mapping to a different source without evidence. For a "
+            "latest-date question never infer the maximum from sample rows or row "
+            "order. Use sheet_get_date_summary over the full relevant column or "
+            "date-header range. For IdariKadro-like matrices use mode=date_headers, "
+            "headerRow=1, dataStartRow=2 and dateHeaderStartColumn=13 when metadata "
+            "confirms the first 12 columns are identity/static fields. Report the "
+            "latest date header separately from the latest date column containing "
+            "data; flag future headers and single-cell latest columns as caveats. "
+            "The tool returns aggregate counts only; never request employee row "
+            "values for a maximum-date query. If the only matching registered source "
+            "is explicitly marked test/template, state that scope and do not call it "
+            "production data."
+        ),
+    ),
 )
 
 

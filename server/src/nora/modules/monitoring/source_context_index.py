@@ -208,6 +208,14 @@ def build_tab_context(tab_name: str, profile: dict) -> str:
         f"tamamen boş satır: {blank_rows} (%{blank_rate * 100:.1f}); "
         f"kolon profili: {len(details)}."
     )
+    visibility = profile.get("visibility", "unknown")
+    if visibility == "hidden":
+        context += " Sekme gizli, ancak profil verisine erişilebildi."
+    elif visibility == "visible":
+        context += " Sekme görünür."
+    protection_count = profile.get("protectionCount")
+    if isinstance(protection_count, int):
+        context += f" Koruma kapsamı sayısı: {protection_count}."
     if profile.get("columnsTruncated"):
         context += " İlk 100 kolon profillendi; kalan kolonlar kapsam dışında."
     if not profile.get("headersComplete", False):
@@ -220,6 +228,9 @@ def build_tab_context(tab_name: str, profile: dict) -> str:
 def _structural_signature(tab_name: str, profile: dict) -> dict:
     return {
         "tabName": tab_name,
+        "visibility": profile.get("visibility", "unknown"),
+        "protectionCount": profile.get("protectionCount"),
+        "accessStatus": profile.get("accessStatus", "unknown"),
         "columnsTruncated": bool(profile.get("columnsTruncated")),
         "headersComplete": bool(profile.get("headersComplete")),
         "columns": [
@@ -575,8 +586,30 @@ class SheetContextIndex:
             "blankRate": blank_rate,
             "columnsTruncated": bool(profile.get("columnsTruncated")),
             "headersComplete": bool(profile.get("headersComplete")),
+            "visibility": (
+                "hidden"
+                if tab.get("isHidden") is True
+                else "visible"
+                if tab.get("isHidden") is False
+                else "unknown"
+            ),
+            "protectionCount": tab.get("protectionCount"),
+            "accessStatus": str(tab.get("accessStatus") or "accessible"),
             "columns": columns,
         }
+        protection_count = clean_profile["protectionCount"]
+        if protection_count is not None and (
+            isinstance(protection_count, bool)
+            or not isinstance(protection_count, int)
+            or protection_count < 0
+        ):
+            raise ValueError("Sekme koruma kapsamı sayısı geçersiz")
+        if clean_profile["accessStatus"] not in {
+            "accessible",
+            "inaccessible",
+            "unknown",
+        }:
+            raise ValueError("Sekme erişim durumu geçersiz")
         profile_json = _json_text(clean_profile)
         if len(profile_json) > MAX_PROFILE_JSON_CHARS:
             raise ValueError("Sekme profili SQLite alan sınırını aşıyor")
@@ -751,6 +784,25 @@ class SheetContextIndex:
                     "Sekme kimliği",
                 ),
                 "profileStatus": str(tab.get("profileStatus") or "missing"),
+                "visibility": (
+                    "hidden"
+                    if tab.get("isHidden") is True
+                    else "visible"
+                    if tab.get("isHidden") is False
+                    else "unknown"
+                ),
+                "protectionCount": tab.get("protectionCount"),
+                "accessStatus": str(tab.get("accessStatus") or "unknown"),
+                "accessErrorType": _bounded_text(
+                    str(tab.get("accessErrorType") or ""),
+                    80,
+                    "Sekme erişim hata türü",
+                ),
+                "accessCauseHint": _bounded_text(
+                    str(tab.get("accessCauseHint") or ""),
+                    120,
+                    "Sekme erişim ipucu",
+                ),
             }
             for tab in tabs
         ]
@@ -845,6 +897,116 @@ class SheetContextIndex:
             "updatedAt": now,
         }
 
+    def save_tab_access_observation(
+        self,
+        spreadsheet_id: str,
+        tab: dict,
+        access_status: str,
+        *,
+        error_type: str | None = None,
+        cause_hint: str | None = None,
+    ) -> None:
+        clean_spreadsheet_id = _bounded_text(
+            spreadsheet_id,
+            128,
+            "Spreadsheet ID",
+        )
+        sheet_id = _bounded_text(
+            str(tab.get("sheetId") or tab.get("name") or ""),
+            256,
+            "Sekme kimliği",
+        )
+        sheet_name = _bounded_text(tab.get("name"), 200, "Sekme adı")
+        if not clean_spreadsheet_id or not sheet_id or not sheet_name:
+            raise ValueError("Sekme erişim kaydı için kimlik ve ad gereklidir")
+        if access_status not in {"accessible", "inaccessible", "unknown"}:
+            raise ValueError("Sekme erişim durumu geçersiz")
+        is_hidden = tab.get("isHidden")
+        visibility = (
+            "hidden"
+            if is_hidden is True
+            else "visible"
+            if is_hidden is False
+            else "unknown"
+        )
+        protection_count = tab.get("protectionCount")
+        if protection_count is not None and (
+            isinstance(protection_count, bool)
+            or not isinstance(protection_count, int)
+            or protection_count < 0
+        ):
+            raise ValueError("Sekme koruma kapsamı sayısı geçersiz")
+        clean_error_type = _bounded_text(
+            str(error_type or ""),
+            80,
+            "Sekme erişim hata türü",
+        )
+        clean_cause_hint = _bounded_text(
+            str(cause_hint or ""),
+            120,
+            "Sekme erişim ipucu",
+        )
+        now = time.time()
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                previous = connection.execute(
+                    """
+                    SELECT visibility, protection_count, access_status,
+                        error_type, cause_hint
+                    FROM sheet_tab_access_observations
+                    WHERE spreadsheet_id = ? AND sheet_id = ?
+                    """,
+                    (clean_spreadsheet_id, sheet_id),
+                ).fetchone()
+                if access_status == "unknown" and previous is not None:
+                    access_status = previous[2]
+                    clean_error_type = previous[3] or clean_error_type
+                    clean_cause_hint = previous[4] or clean_cause_hint
+                connection.execute(
+                    """
+                    INSERT INTO sheet_tab_access_observations (
+                        spreadsheet_id, sheet_id, sheet_name, visibility,
+                        protection_count, access_status, error_type, cause_hint,
+                        observed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(spreadsheet_id, sheet_id) DO UPDATE SET
+                        sheet_name = excluded.sheet_name,
+                        visibility = excluded.visibility,
+                        protection_count = excluded.protection_count,
+                        access_status = excluded.access_status,
+                        error_type = excluded.error_type,
+                        cause_hint = excluded.cause_hint,
+                        observed_at = excluded.observed_at
+                    """,
+                    (
+                        clean_spreadsheet_id,
+                        sheet_id,
+                        sheet_name,
+                        visibility,
+                        protection_count,
+                        access_status,
+                        clean_error_type or None,
+                        clean_cause_hint or None,
+                        now,
+                    ),
+                )
+                if previous is not None and (
+                    previous[0] != visibility
+                    or previous[1] != protection_count
+                    or previous[2] != access_status
+                    or previous[3] != (clean_error_type or None)
+                    or previous[4] != (clean_cause_hint or None)
+                ):
+                    connection.execute(
+                        """
+                        UPDATE sheet_ai_context_notes
+                        SET status = 'STALE', updated_at = ?
+                        WHERE spreadsheet_id = ? AND scope = 'tab'
+                            AND sheet_id = ? AND status = 'CURRENT'
+                        """,
+                        (now, clean_spreadsheet_id, sheet_id),
+                    )
+
     def get_source_context(self, spreadsheet_id: str) -> dict | None:
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             connection.row_factory = sqlite3.Row
@@ -895,6 +1057,16 @@ class SheetContextIndex:
                     AND next_review_at > ?
                 """,
                 (spreadsheet_id, time.time()),
+            ).fetchall()
+            access_rows = connection.execute(
+                """
+                SELECT sheet_id, sheet_name, visibility, protection_count,
+                    access_status, error_type, cause_hint, observed_at
+                FROM sheet_tab_access_observations
+                WHERE spreadsheet_id = ?
+                ORDER BY sheet_name COLLATE NOCASE
+                """,
+                (spreadsheet_id,),
             ).fetchall()
         result = source_context
         result["contextText"] = source["context_text"]
@@ -960,6 +1132,42 @@ class SheetContextIndex:
             }
             for row in tabs
         ]
+        access_observations = [
+            {
+                "sheetId": row["sheet_id"],
+                "name": row["sheet_name"],
+                "visibility": row["visibility"],
+                "protectionCount": row["protection_count"],
+                "accessStatus": row["access_status"],
+                "errorType": row["error_type"],
+                "causeHint": row["cause_hint"],
+                "observedAt": row["observed_at"],
+            }
+            for row in access_rows
+            if row["sheet_id"] in current_sheet_ids
+        ]
+        observed_sheet_ids = {
+            item["sheetId"] for item in access_observations
+        }
+        access_observations.extend(
+            {
+                "sheetId": tab["sheetId"],
+                "name": tab["name"],
+                "visibility": tab.get("visibility", "unknown"),
+                "protectionCount": tab.get("protectionCount"),
+                "accessStatus": tab.get("accessStatus", "unknown"),
+                "errorType": tab.get("accessErrorType") or None,
+                "causeHint": tab.get("accessCauseHint") or None,
+                "observedAt": None,
+            }
+            for tab in source_context.get("tabs", [])
+            if (
+                isinstance(tab, dict)
+                and tab.get("sheetId")
+                and tab["sheetId"] not in observed_sheet_ids
+            )
+        )
+        result["accessObservations"] = access_observations
         return result
 
     def ai_review_evidence(self, spreadsheet_id: str) -> dict | None:
@@ -989,6 +1197,16 @@ class SheetContextIndex:
                 """,
                 (clean_spreadsheet_id,),
             ).fetchall()
+            access_rows = connection.execute(
+                """
+                SELECT sheet_id, sheet_name, visibility, protection_count,
+                    access_status, error_type, cause_hint
+                FROM sheet_tab_access_observations
+                WHERE spreadsheet_id = ?
+                ORDER BY sheet_name COLLATE NOCASE
+                """,
+                (clean_spreadsheet_id,),
+            ).fetchall()
             source_context = json.loads(source["context_json"])
             current_sheet_ids = {
                 tab["sheetId"]
@@ -999,15 +1217,15 @@ class SheetContextIndex:
                 row for row in tabs
                 if row["sheet_id"] in current_sheet_ids
             ]
-            note = connection.execute(
+            notes = connection.execute(
                 """
-                SELECT profile_fingerprint, next_review_at
+                SELECT scope, sheet_id, profile_fingerprint, confidence,
+                    priority, next_review_at, updated_at
                 FROM sheet_ai_context_notes
-                WHERE spreadsheet_id = ? AND scope = 'source'
-                    AND sheet_id = '' AND status = 'CURRENT'
+                WHERE spreadsheet_id = ? AND status = 'CURRENT'
                 """,
                 (clean_spreadsheet_id,),
-            ).fetchone()
+            ).fetchall()
         profile_fingerprints = [
             (row["sheet_id"], row["profile_fingerprint"])
             for row in tabs
@@ -1016,7 +1234,10 @@ class SheetContextIndex:
             json.loads(source["context_json"]),
             profile_fingerprints,
         )
-        evidence = source_context
+        evidence = dict(source_context)
+        evidence["knownTabCount"] = len(
+            source_context.get("tabs", [])
+        )
         evidence["tabs"] = []
         for row in tabs:
             profile = json.loads(row["profile_json"])
@@ -1028,6 +1249,9 @@ class SheetContextIndex:
                 "blankRate": profile["blankRate"],
                 "columnsTruncated": profile["columnsTruncated"],
                 "headersComplete": profile["headersComplete"],
+                "visibility": profile.get("visibility", "unknown"),
+                "protectionCount": profile.get("protectionCount"),
+                "accessStatus": profile.get("accessStatus", "unknown"),
                 "columns": [
                     {
                         "index": column["index"],
@@ -1040,6 +1264,95 @@ class SheetContextIndex:
                     for column in profile["columns"]
                 ],
             })
+        current_sheet_ids = {
+            tab["sheetId"]
+            for tab in source_context.get("tabs", [])
+            if isinstance(tab, dict)
+        }
+        evidence["accessObservations"] = [
+            {
+                "sheetId": row["sheet_id"],
+                "name": row["sheet_name"],
+                "visibility": row["visibility"],
+                "protectionCount": row["protection_count"],
+                "accessStatus": row["access_status"],
+                "errorType": row["error_type"],
+                "causeHint": row["cause_hint"],
+            }
+            for row in access_rows
+            if row["sheet_id"] in current_sheet_ids
+        ]
+        evidence["accessObservations"].extend(
+            {
+                "sheetId": tab["sheetId"],
+                "name": tab["name"],
+                "visibility": tab.get("visibility", "unknown"),
+                "protectionCount": tab.get("protectionCount"),
+                "accessStatus": tab.get("accessStatus", "unknown"),
+                "errorType": tab.get("accessErrorType") or None,
+                "causeHint": tab.get("accessCauseHint") or None,
+            }
+            for tab in source_context.get("tabs", [])
+            if (
+                isinstance(tab, dict)
+                and tab.get("sheetId")
+                and not any(
+                    item["sheetId"] == tab["sheetId"]
+                    for item in evidence["accessObservations"]
+                )
+            )
+        )
+        current_tab_profiles = {
+            row["sheet_id"]: row["profile_fingerprint"]
+            for row in tabs
+        }
+        current_notes = {
+            (row["scope"], row["sheet_id"]): row
+            for row in notes
+            if (
+                (
+                    row["scope"] == "source"
+                    and row["profile_fingerprint"] == source_fingerprint
+                )
+                or (
+                    row["scope"] == "tab"
+                    and row["profile_fingerprint"]
+                    == current_tab_profiles.get(row["sheet_id"])
+                )
+            )
+        }
+        now = time.time()
+        weak_notes = [
+            row
+            for row in current_notes.values()
+            if row["confidence"] < 0.8
+            or row["priority"] in {"review", "high"}
+        ]
+        due_notes = [
+            row for row in current_notes.values()
+            if row["next_review_at"] <= now
+        ]
+        tab_notes = [
+            row for row in current_notes.values()
+            if row["scope"] == "tab"
+        ]
+        due_tabs = [
+            sheet_id
+            for sheet_id, profile_fingerprint in current_tab_profiles.items()
+            if (
+                ("tab", sheet_id) not in current_notes
+                or current_notes[("tab", sheet_id)]["next_review_at"] <= now
+            )
+        ]
+        source_note_current = (
+            ("source", "") in current_notes
+            and current_notes[("source", "")]["next_review_at"] > now
+        )
+        profile_count = len(current_tab_profiles)
+        missing_notes = (
+            int(not source_note_current)
+            + max(0, profile_count - len(tab_notes))
+        )
         encoded = _json_text(evidence)
         if len(encoded) > MAX_SOURCE_CONTEXT_JSON_CHARS:
             raise ValueError("AI keşif kanıtı SQLite sınırını aşıyor")
@@ -1047,11 +1360,273 @@ class SheetContextIndex:
             "spreadsheetId": clean_spreadsheet_id,
             "sourceFingerprint": source_fingerprint,
             "evidence": evidence,
-            "due": (
-                note is None
-                or note["profile_fingerprint"] != source_fingerprint
-                or note["next_review_at"] <= time.time()
+            "due": bool(missing_notes or due_notes or due_tabs),
+            "noteQuality": {
+                "currentNotes": len(current_notes),
+                "missingNotes": missing_notes,
+                "dueNotes": len(due_notes),
+                "weakNotes": len(weak_notes),
+                "averageConfidence": (
+                    round(
+                        sum(row["confidence"] for row in current_notes.values())
+                        / len(current_notes),
+                        3,
+                    )
+                    if current_notes
+                    else None
+                ),
+            },
+        }
+
+    def discovery_metrics(self) -> dict:
+        now = time.time()
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            sources = connection.execute(
+                "SELECT spreadsheet_id FROM spreadsheet_sources"
+            ).fetchall()
+            source_contexts = connection.execute(
+                """
+                SELECT spreadsheet_id, context_json
+                FROM source_contexts
+                """
+            ).fetchall()
+            profiles = connection.execute(
+                """
+                SELECT spreadsheet_id, sheet_id, sampled_rows,
+                    headers_complete, updated_at
+                FROM sheet_tab_profiles
+                """
+            ).fetchall()
+            access_rows = connection.execute(
+                """
+                SELECT spreadsheet_id, sheet_id, visibility,
+                    protection_count, access_status
+                FROM sheet_tab_access_observations
+                """
+            ).fetchall()
+            notes = connection.execute(
+                """
+                SELECT spreadsheet_id, scope, status, confidence, priority,
+                    next_review_at
+                FROM sheet_ai_context_notes
+                """
+            ).fetchall()
+
+        source_ids = {row["spreadsheet_id"] for row in sources}
+        known_tabs_by_source = {}
+        for row in source_contexts:
+            if row["spreadsheet_id"] not in source_ids:
+                continue
+            context = json.loads(row["context_json"])
+            known_tabs_by_source[row["spreadsheet_id"]] = {
+                str(tab.get("sheetId") or "")
+                for tab in context.get("tabs", [])
+                if isinstance(tab, dict) and tab.get("sheetId")
+            }
+        source_context_count = len(known_tabs_by_source)
+        known_tab_ids = {
+            (spreadsheet_id, sheet_id)
+            for spreadsheet_id, sheet_ids in known_tabs_by_source.items()
+            for sheet_id in sheet_ids
+        }
+        current_profiles = [
+            row
+            for row in profiles
+            if (
+                row["spreadsheet_id"],
+                row["sheet_id"],
+            ) in known_tab_ids
+        ]
+        current_access = [
+            row
+            for row in access_rows
+            if (
+                row["spreadsheet_id"],
+                row["sheet_id"],
+            ) in known_tab_ids
+        ]
+        current_notes = [
+            row
+            for row in notes
+            if (
+                row["spreadsheet_id"] in source_ids
+                and row["status"] == "CURRENT"
+                and row["next_review_at"] > now
+            )
+        ]
+        due_notes = [
+            row
+            for row in notes
+            if (
+                row["spreadsheet_id"] in source_ids
+                and (
+                    row["status"] != "CURRENT"
+                    or row["next_review_at"] <= now
+                )
+            )
+        ]
+        known_tab_count = len(known_tab_ids)
+        profiled_count = len(current_profiles)
+        complete_headers = sum(
+            bool(row["headers_complete"]) for row in current_profiles
+        )
+        accessible_count = sum(
+            row["access_status"] == "accessible" for row in current_access
+        )
+        inaccessible_count = sum(
+            row["access_status"] == "inaccessible" for row in current_access
+        )
+        hidden_count = sum(row["visibility"] == "hidden" for row in current_access)
+        protected_count = sum(
+            isinstance(row["protection_count"], int)
+            and row["protection_count"] > 0
+            for row in current_access
+        )
+        expected_notes = len(source_ids) + profiled_count
+        current_note_count = len(current_notes)
+        return {
+            "registeredSources": len(source_ids),
+            "sourcesWithProfiles": source_context_count,
+            "knownTabs": known_tab_count,
+            "profiledTabs": profiled_count,
+            "accessibleTabs": accessible_count,
+            "inaccessibleTabs": inaccessible_count,
+            "unknownAccessTabs": max(
+                0,
+                known_tab_count - accessible_count - inaccessible_count,
             ),
+            "hiddenTabs": hidden_count,
+            "protectedTabs": protected_count,
+            "headersCompleteTabs": complete_headers,
+            "incompleteHeaderTabs": max(0, profiled_count - complete_headers),
+            "profileCoveragePercent": round(
+                profiled_count / known_tab_count * 100
+            ) if known_tab_count else 0,
+            "headerCompletenessPercent": round(
+                complete_headers / profiled_count * 100
+            ) if profiled_count else 0,
+            "accessCoveragePercent": round(
+                (accessible_count + inaccessible_count) / known_tab_count * 100
+            ) if known_tab_count else 0,
+            "currentAiNotes": current_note_count,
+            "expectedAiNotes": expected_notes,
+            "dueAiNotes": len(due_notes),
+            "aiNoteCoveragePercent": round(
+                current_note_count / expected_notes * 100
+            ) if expected_notes else 0,
+            "averageAiConfidence": (
+                round(
+                    sum(row["confidence"] for row in current_notes)
+                    / current_note_count,
+                    3,
+                )
+                if current_note_count
+                else None
+            ),
+            "profiledRows": sum(row["sampled_rows"] for row in current_profiles),
+            "lastProfiledAt": max(
+                (row["updated_at"] for row in current_profiles),
+                default=None,
+            ),
+            "contentStored": False,
+        }
+
+    def save_discovery_strategy(
+        self,
+        purpose: str,
+        run_date: str,
+        strategy: dict,
+        metrics: dict,
+        decision_source: str,
+    ) -> dict:
+        if purpose not in {"manual", "nightly"}:
+            raise ValueError("Keşif stratejisi amacı geçersiz")
+        clean_run_date = _bounded_text(run_date, 40, "Keşif tarihi")
+        if not clean_run_date:
+            raise ValueError("Keşif tarihi boş olamaz")
+        if not isinstance(strategy, dict) or not isinstance(metrics, dict):
+            raise ValueError("Keşif stratejisi ve metrikler nesne olmalıdır")
+        if decision_source not in {"ai", "local_fallback"}:
+            raise ValueError("Keşif stratejisi karar kaynağı geçersiz")
+        strategy_json = _json_text(strategy)
+        metrics_json = _json_text(metrics)
+        if len(strategy_json) > 20_000 or len(metrics_json) > 50_000:
+            raise ValueError("Keşif stratejisi kaydı boyut sınırını aşıyor")
+        now = time.time()
+        strategy_key = (
+            f"nightly:{clean_run_date}"
+            if purpose == "nightly"
+            else f"manual:{now:.9f}"
+        )
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                connection.execute(
+                    """
+                    INSERT INTO discovery_strategies (
+                        strategy_key, purpose, run_date, strategy_json,
+                        metrics_json, decision_source, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(strategy_key) DO NOTHING
+                    """,
+                    (
+                        strategy_key,
+                        purpose,
+                        clean_run_date,
+                        strategy_json,
+                        metrics_json,
+                        decision_source,
+                        now,
+                    ),
+                )
+        saved = self.get_discovery_strategy(
+            purpose,
+            clean_run_date if purpose == "nightly" else None,
+        )
+        if saved is None:
+            raise RuntimeError("Keşif stratejisi kaydedilemedi")
+        return saved
+
+    def get_discovery_strategy(
+        self,
+        purpose: str,
+        run_date: str | None = None,
+    ) -> dict | None:
+        if purpose not in {"manual", "nightly"}:
+            raise ValueError("Keşif stratejisi amacı geçersiz")
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            if purpose == "nightly" and run_date is not None:
+                row = connection.execute(
+                    """
+                    SELECT purpose, run_date, strategy_json, metrics_json,
+                        decision_source, created_at
+                    FROM discovery_strategies
+                    WHERE strategy_key = ?
+                    """,
+                    (f"nightly:{run_date}",),
+                ).fetchone()
+            else:
+                row = connection.execute(
+                    """
+                    SELECT purpose, run_date, strategy_json, metrics_json,
+                        decision_source, created_at
+                    FROM discovery_strategies
+                    WHERE purpose = ?
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    """,
+                    (purpose,),
+                ).fetchone()
+        if row is None:
+            return None
+        return {
+            "purpose": row["purpose"],
+            "runDate": row["run_date"],
+            "strategy": json.loads(row["strategy_json"]),
+            "metrics": json.loads(row["metrics_json"]),
+            "decisionSource": row["decision_source"],
+            "createdAt": row["created_at"],
         }
 
     def save_ai_context_notes(

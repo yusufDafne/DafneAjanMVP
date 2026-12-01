@@ -28,6 +28,8 @@ function createHarness() {
       return [{
         getName: () => "Data",
         getSheetId: () => 42,
+        isSheetHidden: () => true,
+        getProtections: type => type === "RANGE" ? [{}] : [],
         getMaxRows: () => 20,
         getMaxColumns: () => 4,
         getLastRow: () => 12,
@@ -66,7 +68,12 @@ function createHarness() {
     },
   };
   const context = {
+    Date,
     SpreadsheetApp: {
+      ProtectionType: {
+        SHEET: "SHEET",
+        RANGE: "RANGE",
+      },
       openById(id) {
         opened.push(id);
         return spreadsheet;
@@ -91,6 +98,39 @@ function createHarness() {
   return {context, opened, searchQueries};
 }
 
+function createDateSummaryHarness(rows) {
+  const sheet = {
+    getLastRow: () => rows.length,
+    getLastColumn: () => Math.max(...rows.map(row => row.length)),
+    getRange(row, column, rowCount, columnCount) {
+      return {
+        getValues() {
+          return rows
+            .slice(row - 1, row - 1 + rowCount)
+            .map(values => values.slice(column - 1, column - 1 + columnCount));
+        },
+      };
+    },
+  };
+  const spreadsheet = {
+    getSheetByName: name => name === "Data" ? sheet : null,
+  };
+  const context = {
+    Date,
+    SpreadsheetApp: {
+      openById: () => spreadsheet,
+    },
+    Session: {
+      getScriptTimeZone: () => "UTC",
+    },
+    Utilities: {
+      formatDate: date => date.toISOString().slice(0, 10),
+    },
+  };
+  loadGasSources(context);
+  return context;
+}
+
 test("registered Sheet access requires an exact single-ID approval from the local service", () => {
   const {context, opened} = createHarness();
   const spreadsheetId = "abcdefghijklmnopqrstuvwx1234567890";
@@ -103,6 +143,8 @@ test("registered Sheet access requires an exact single-ID approval from the loca
     [{
       name: "Data",
       sheetId: "42",
+      isHidden: true,
+      protectionCount: 1,
       rows: 20,
       columns: 4,
       dataRows: 12,
@@ -130,6 +172,108 @@ test("registered Sheet access requires an exact single-ID approval from the loca
     () => context.sheetGetMetadata({
       spreadsheetId,
       approvedSpreadsheetIds: [spreadsheetId, "another-approved-id"],
+    }),
+    /tam ID allowlist onayında bulunmuyor/,
+  );
+});
+
+test("date summary scans every date value and returns only aggregate results", () => {
+  const {sheetGetDateSummary} = createDateSummaryHarness([
+    ["Date", "Name"],
+    ["2026-11-24", "PRIVATE EMPLOYEE"],
+    ["2025-08-28", "PRIVATE EMPLOYEE"],
+    ["2026-01-03", "PRIVATE EMPLOYEE"],
+  ]);
+
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(sheetGetDateSummary({
+      spreadsheetId: "shared-sheet-id",
+      approvedSpreadsheetIds: ["shared-sheet-id"],
+      sheetName: "Data",
+      mode: "column_values",
+      columnIndex: 1,
+      headerRow: 1,
+      dataStartRow: 2,
+    }))),
+    {
+      sheetName: "Data",
+      mode: "column_values",
+      asOfDate: "2026-12-01",
+      dataStartRow: 2,
+      rowsScanned: 3,
+      columnIndex: 1,
+      validDateCount: 3,
+      invalidDateCount: 0,
+      latestDate: "2026-11-24",
+      latestDateRowCount: 1,
+    },
+  );
+});
+
+test("date-header summary distinguishes a blank future header from latest populated date", () => {
+  const {sheetGetDateSummary} = createDateSummaryHarness([
+    [
+      "Employee",
+      "Department",
+      new Date("2026-11-19T00:00:00.000Z"),
+      new Date("2026-11-20T00:00:00.000Z"),
+      new Date("2026-12-05T00:00:00.000Z"),
+    ],
+    ["PRIVATE EMPLOYEE", "Field", "X", "X", ""],
+    ["PRIVATE EMPLOYEE", "Office", "", "", ""],
+  ]);
+
+  const result = JSON.parse(JSON.stringify(sheetGetDateSummary({
+    spreadsheetId: "shared-sheet-id",
+    approvedSpreadsheetIds: ["shared-sheet-id"],
+    sheetName: "Data",
+    mode: "date_headers",
+    headerRow: 1,
+    dataStartRow: 2,
+    dateHeaderStartColumn: 3,
+  })));
+
+  assert.equal(result.dateColumnCount, 3);
+  assert.equal(result.latestDateHeader, "2026-12-05");
+  assert.equal(result.futureDateHeaderCount, 1);
+  assert.equal(result.latestPopulatedDate, "2026-11-20");
+  assert.equal(result.latestPopulatedColumnIndex, 4);
+  assert.equal(result.nonEmptyCellsOnLatestPopulatedDate, 1);
+  assert.equal(JSON.stringify(result).includes("PRIVATE EMPLOYEE"), false);
+});
+
+test("date summary validates mode, bounds, and exact allowlist approval", () => {
+  const {sheetGetDateSummary} = createDateSummaryHarness([
+    ["Date"],
+    ["2026-11-24"],
+  ]);
+
+  assert.throws(
+    () => sheetGetDateSummary({
+      spreadsheetId: "shared-sheet-id",
+      approvedSpreadsheetIds: ["shared-sheet-id"],
+      sheetName: "Data",
+      mode: "guess",
+      columnIndex: 1,
+    }),
+    /Tarih özeti modu/,
+  );
+  assert.throws(
+    () => sheetGetDateSummary({
+      spreadsheetId: "shared-sheet-id",
+      approvedSpreadsheetIds: ["shared-sheet-id"],
+      sheetName: "Data",
+      mode: "column_values",
+      columnIndex: 2,
+    }),
+    /Tarih kolonu geçersiz/,
+  );
+  assert.throws(
+    () => sheetGetDateSummary({
+      spreadsheetId: "shared-sheet-id",
+      sheetName: "Data",
+      mode: "column_values",
+      columnIndex: 1,
     }),
     /tam ID allowlist onayında bulunmuyor/,
   );
@@ -184,6 +328,8 @@ test("admin can inspect one approved shared Sheet ID and GAS detects its name wi
       tabs: [{
         name: "Data",
         sheetId: "42",
+        isHidden: true,
+        protectionCount: 1,
         rows: 20,
         columns: 4,
         dataRows: 12,

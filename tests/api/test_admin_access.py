@@ -2,6 +2,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
@@ -166,6 +167,8 @@ class AdminAccessTests(unittest.TestCase):
         self.assertIn("id=\"scanMailNow\"", page.text)
         self.assertIn('id="adminPlanForm"', page.text)
         self.assertIn('id="adminSheetForm"', page.text)
+        self.assertIn('id="sheetDiscoveryAiIntensity"', page.text)
+        self.assertIn('id="sheetDiscoveryOverview"', page.text)
         client_usage = {
             "recent": [{"ip": "192.168.1.54"}, {"ip": "192.168.1.55"}],
             "mostActive": [{"ip": "192.168.1.54"}, {"ip": "192.168.1.55"}],
@@ -189,6 +192,30 @@ class AdminAccessTests(unittest.TestCase):
             [item["ip"] for item in response.json()["usage"]["chatByIp"]["recent"]],
             ["192.168.1.55"],
         )
+
+    def test_admin_can_select_discovery_intensity_and_invalid_values_are_rejected(self):
+        client = self.client_for("192.168.1.54")
+        with patch.object(
+            self.services.work_queue,
+            "enqueue",
+            return_value=SimpleNamespace(id="job-1", status="queued"),
+        ) as enqueue:
+            response = client.post(
+                "/api/v1/sheet-discovery/run"
+                "?ai_review=true&ai_intensity=high"
+            )
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(enqueue.call_args.args[1]["aiIntensity"], "high")
+
+        invalid = client.post(
+            "/api/v1/sheet-discovery/run?ai_intensity=unbounded"
+        )
+        self.assertEqual(invalid.status_code, 422)
+        status = client.get("/api/v1/sheet-discovery")
+        self.assertEqual(status.status_code, 200)
+        self.assertIn("discoveryMetrics", status.json())
+        self.assertIn("nextManualStrategy", status.json())
+        self.assertIn("localQuota", status.json())
 
     def test_admin_can_read_inbound_mail_request_history(self):
         client = self.client_for("192.168.1.54")

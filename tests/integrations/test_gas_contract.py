@@ -115,6 +115,59 @@ class GasContractTests(unittest.TestCase):
                         )
                     )
 
+    def test_date_summary_uses_allowlisted_namespaced_action(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+        client = FakeAsyncClient(
+            FakeResponse({
+                "version": 1,
+                "requestId": "date-request",
+                "status": "ok",
+                "data": {"latestDate": "2026-11-24"},
+            })
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            registry = AdminRegistryStore(f"{temporary}\\admin.sqlite3")
+            registry.register_sheet(spreadsheet_id, "Puantaj", "Test")
+            with (
+                patch(
+                    "nora.adapters.google_apps_script.mcp_bridge.GAS_WEBAPP_URL",
+                    "https://gas.example/exec",
+                ),
+                patch(
+                    "nora.adapters.google_apps_script.mcp_bridge.uuid.uuid4",
+                    return_value=SimpleNamespace(hex="date-request"),
+                ),
+                patch(
+                    "nora.adapters.google_apps_script.mcp_bridge.httpx.AsyncClient",
+                    return_value=client,
+                ),
+                patch(
+                    "nora.adapters.google_apps_script.mcp_bridge.AdminRegistryStore",
+                    return_value=registry,
+                ),
+            ):
+                result = asyncio.run(
+                    GasClient().call(
+                        "sheet_get_date_summary",
+                        {
+                            "spreadsheetId": spreadsheet_id,
+                            "sheetName": "PUANTAJ",
+                            "mode": "column_values",
+                            "columnIndex": 1,
+                        },
+                    )
+                )
+
+        self.assertEqual(result["latestDate"], "2026-11-24")
+        self.assertEqual(
+            client.request["json"]["action"],
+            "sheets.date_summary",
+        )
+        self.assertEqual(
+            client.request["json"]["params"]["approvedSpreadsheetIds"],
+            [spreadsheet_id],
+        )
+
     def test_rejects_mismatched_response_and_structured_gas_error(self):
         client = FakeAsyncClient(
             FakeResponse({

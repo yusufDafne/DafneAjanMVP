@@ -12,13 +12,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 from nora.modules.administration.admin_registry import AdminRegistryStore
 from nora.modules.monitoring.autonomous_discovery import (
     AutonomousSheetDiscoveryWorker,
+    local_discovery_recommendation,
     _snapshot_from_csv,
+    _validate_tab_metadata,
 )
 from nora.modules.monitoring.sheet_discovery import (
     DEFAULT_SCAN_INTERVAL_SECONDS,
     MIN_SCAN_INTERVAL_SECONDS,
     SheetDiscoveryStore,
 )
+from nora.modules.monitoring.source_context_index import SheetContextIndex
 
 
 SPREADSHEET_ID = "abcdefghijklmnopqrstuvwx1234567890"
@@ -44,6 +47,61 @@ def create_snapshot(row_hash: str, content_hash: str, row_count: int = 1) -> dic
 
 
 class SheetSnapshotTests(unittest.TestCase):
+    def test_local_discovery_recommendation_uses_coverage_and_note_freshness(self):
+        strong_coverage = local_discovery_recommendation({
+            "knownTabs": 10,
+            "profileCoveragePercent": 100,
+            "aiNoteCoveragePercent": 100,
+            "expectedAiNotes": 20,
+            "dueAiNotes": 0,
+            "averageAiConfidence": 0.9,
+        }, "next_manual")
+        weak_coverage = local_discovery_recommendation({
+            "knownTabs": 10,
+            "profileCoveragePercent": 30,
+            "aiNoteCoveragePercent": 25,
+            "expectedAiNotes": 20,
+            "dueAiNotes": 10,
+        }, "nightly")
+
+        self.assertEqual(strong_coverage["recommendedLevel"], "low")
+        self.assertEqual(weak_coverage["recommendedLevel"], "high")
+
+    def test_incomplete_headers_are_context_work_not_admin_correction(self):
+        recommendation = local_discovery_recommendation({
+            "knownTabs": 4,
+            "profileCoveragePercent": 100,
+            "aiNoteCoveragePercent": 100,
+            "expectedAiNotes": 4,
+            "dueAiNotes": 0,
+            "incompleteHeaderTabs": 2,
+        }, "next_manual")
+
+        self.assertEqual(recommendation["recommendedLevel"], "low")
+        self.assertTrue(
+            any("belirsizliğiyle not et" in area
+                for area in recommendation["focusAreas"])
+        )
+        self.assertFalse(
+            any("yöneticiyle kontrol et" in area
+                for area in recommendation["focusAreas"])
+        )
+
+    def test_tab_metadata_validates_and_preserves_visibility_and_protection(self):
+        tabs = _validate_tab_metadata([{
+            "name": "Hidden",
+            "sheetId": "17",
+            "isHidden": True,
+            "protectionCount": 2,
+            "rows": 100,
+            "columns": 10,
+            "dataRows": 4,
+            "dataColumns": 2,
+        }])
+
+        self.assertTrue(tabs[0]["isHidden"])
+        self.assertEqual(tabs[0]["protectionCount"], 2)
+
     def test_generic_csv_profile_hashes_rows_without_retaining_values(self):
         snapshot = _snapshot_from_csv(
             {
@@ -255,6 +313,7 @@ class AutonomousDiscoveryWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.reviewer,
             reviewer_enabled=False,
             plans_dir=Path(self.temp_dir.name) / "AgentPlans",
+            context_index=SheetContextIndex(self.db_path),
         )
 
     def tearDown(self):
@@ -450,6 +509,89 @@ class AutonomousDiscoveryWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["revokedAccessAlerts"], 1)
         self.gas.call.assert_not_awaited()
         self.worker.notify_revocation.assert_awaited_once()
+
+    async def test_nightly_reuses_one_saved_ai_intensity_per_run_date(self):
+        recommendation = {
+            "status": "completed",
+            "recommendedLevel": "high",
+            "reason": "Not kapsamı düşük.",
+            "nextReviewDays": 7,
+            "focusAreas": ["Eksik AI notları"],
+        }
+        recommender = AsyncMock(return_value=recommendation)
+        self.worker.strategy_recommender = recommender
+        self.worker.reviewer_enabled = True
+        self.worker.local_quota_snapshot = lambda: {
+            "source": "local_router_estimate",
+            "models": [],
+        }
+        with patch.object(
+            self.store,
+            "claim_next_source",
+            return_value=None,
+        ):
+            first = await self.worker.run_once(run_date="2026-12-01")
+            second = await self.worker.run_once(run_date="2026-12-01")
+
+        self.assertEqual(first["aiIntensity"], "high")
+        self.assertEqual(second["aiIntensity"], "high")
+        self.assertEqual(recommender.await_count, 1)
+        self.assertEqual(
+            self.worker.context_index.get_discovery_strategy(
+                "nightly",
+                "2026-12-01",
+            )["decisionSource"],
+            "ai",
+        )
+
+    async def test_nightly_records_inaccessible_tab_and_reviews_source_context(self):
+        tab = {
+            "name": "Restricted",
+            "sheetId": "77",
+            "rows": 100,
+            "columns": 10,
+            "dataRows": 3,
+            "dataColumns": 1,
+            "isHidden": True,
+            "protectionCount": 1,
+            "modifiedAt": MODIFIED_AT,
+        }
+        self.gas.call.side_effect = [
+            [tab],
+            RuntimeError("You do not have permission to access this tab"),
+        ]
+        source_note = {
+            "name": "Generic workbook",
+            "purpose": "Kayıtlı kaynak",
+            "note": "Sekme metadata bilgisi var, profil erişimi yok.",
+            "keyFields": [],
+            "caveats": ["Erişim hatasının nedeni kesin değil."],
+            "priority": "review",
+            "confidence": 0.6,
+            "reviewAfterDays": 14,
+            "contextCharBudget": 500,
+        }
+        self.worker.context_reviewer = AsyncMock(return_value={
+            "sourceNote": source_note,
+            "tabs": [],
+            "model": "test-model",
+            "estimatedTokens": 250,
+            "actualTokens": 200,
+        })
+        self.worker.reviewer_enabled = True
+        source = self.store.claim_next_source()
+
+        result = await self.worker._scan_source(source, "2026-12-01")
+
+        context = self.worker.context_index.get_source_context(SPREADSHEET_ID)
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(result["aiReviewedSources"], 1)
+        self.assertEqual(
+            context["accessObservations"][0]["accessStatus"],
+            "inaccessible",
+        )
+        self.assertEqual(context["accessObservations"][0]["visibility"], "hidden")
+        self.worker.context_reviewer.assert_awaited_once()
 
     async def test_admin_template_index_refreshes_all_tab_metadata_without_llm(self):
         tabs = [{
