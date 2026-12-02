@@ -28,6 +28,7 @@ GMAIL_MESSAGE_BATCH_SIZE = 3
 INBOX_POLL_MIN_DELAY_SECONDS = 30
 INBOX_POLL_MAX_DELAY_SECONDS = 23 * 60
 INBOUND_BODY_RETENTION_SECONDS = 90 * 24 * 60 * 60
+MAIL_PROCESSING_RETRY_SECONDS = 5 * 60
 BUSINESS_START = datetime_time(8, 30)
 BUSINESS_END = datetime_time(19, 0)
 LOGGER = logging.getLogger(__name__)
@@ -353,20 +354,31 @@ class ScheduledMailStore:
     def pending_inbound(
         self,
         limit: int = MAX_PENDING_EMAILS_PER_AFFILIATION,
+        *,
+        now: float | None = None,
     ) -> list[dict]:
         bounded_limit = max(1, min(int(limit), MAX_PENDING_EMAILS_PER_AFFILIATION))
+        current = time.time() if now is None else float(now)
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
                 """
-                SELECT message_id, thread_id, from_name, from_email, subject,
-                    received_at, body
-                FROM inbound_mail
-                WHERE status = 'RECEIVED'
-                ORDER BY received_at, message_id
+                SELECT mail.message_id, mail.thread_id, mail.from_name,
+                    mail.from_email, mail.subject, mail.received_at, mail.body
+                FROM inbound_mail AS mail
+                JOIN inbound_mail_processing AS processing USING (message_id)
+                WHERE mail.status = 'RECEIVED'
+                    AND processing.work_status IN (
+                        'QUEUED', 'DEFERRED', 'FAILED'
+                    )
+                    AND (
+                        processing.next_process_at IS NULL
+                        OR processing.next_process_at <= ?
+                    )
+                ORDER BY mail.received_at, mail.message_id
                 LIMIT ?
                 """,
-                (bounded_limit,),
+                (current, bounded_limit),
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -423,20 +435,31 @@ class ScheduledMailStore:
     def pending_external_inbound(
         self,
         limit: int = MAX_PENDING_EMAILS_PER_AFFILIATION,
+        *,
+        now: float | None = None,
     ) -> list[dict]:
         bounded_limit = max(1, min(int(limit), MAX_PENDING_EMAILS_PER_AFFILIATION))
+        current = time.time() if now is None else float(now)
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
                 """
-                SELECT message_id, thread_id, from_name, from_email, subject,
-                    received_at, body
-                FROM inbound_mail
-                WHERE status = 'EXTERNAL_REVIEW'
-                ORDER BY received_at, message_id
+                SELECT mail.message_id, mail.thread_id, mail.from_name,
+                    mail.from_email, mail.subject, mail.received_at, mail.body
+                FROM inbound_mail AS mail
+                JOIN inbound_mail_processing AS processing USING (message_id)
+                WHERE mail.status = 'EXTERNAL_REVIEW'
+                    AND processing.work_status IN (
+                        'QUEUED', 'DEFERRED', 'FAILED'
+                    )
+                    AND (
+                        processing.next_process_at IS NULL
+                        OR processing.next_process_at <= ?
+                    )
+                ORDER BY mail.received_at, mail.message_id
                 LIMIT ?
                 """,
-                (bounded_limit,),
+                (current, bounded_limit),
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -547,7 +570,7 @@ class ScheduledMailStore:
                             END,
                             updated_at = ?
                         WHERE message_id = ?
-                            AND work_status IN ('QUEUED', 'DEFERRED')
+                            AND work_status IN ('QUEUED', 'DEFERRED', 'FAILED')
                         """,
                         (
                             reason,
@@ -621,29 +644,41 @@ class ScheduledMailStore:
                 if cursor.rowcount != 1:
                     raise ValueError("Mail acknowledgement is not being sent")
 
-    def mark_processing_started(self, message_id: str) -> None:
-        now = time.time()
+    def mark_processing_started(
+        self,
+        message_id: str,
+        *,
+        now: float | None = None,
+    ) -> None:
+        current = time.time() if now is None else float(now)
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             with connection:
                 cursor = connection.execute(
                     """
                     UPDATE inbound_mail_processing
                     SET work_status = 'PROCESSING', deferred_reason = NULL,
-                        next_process_at = NULL, started_at = COALESCE(started_at, ?),
+                        next_process_at = NULL, started_at = ?,
                         completed_at = NULL, outcome = NULL, updated_at = ?
                     WHERE message_id = ?
                     """,
-                    (now, now, message_id),
+                    (current, current, message_id),
                 )
                 if cursor.rowcount != 1:
                     raise ValueError("Inbound mail processing record is missing")
-        self._record_email_operation("started", message_id, occurred_at=now)
+        self._record_email_operation(
+            "started",
+            message_id,
+            occurred_at=current,
+        )
 
     def finish_processing(
         self,
         message_id: str,
         status: str,
         outcome: str,
+        *,
+        error_type: str | None = None,
+        now: float | None = None,
     ) -> None:
         if status not in {
             "REPLIED",
@@ -653,27 +688,44 @@ class ScheduledMailStore:
             "FAILED",
         }:
             raise ValueError("Invalid inbound mail processing status")
-        now = time.time()
+        current = time.time() if now is None else float(now)
         started_at = None
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
             with connection:
                 row = connection.execute(
                     """
-                    SELECT started_at FROM inbound_mail_processing
+                    SELECT started_at, work_status
+                    FROM inbound_mail_processing
                     WHERE message_id = ?
                     """,
                     (message_id,),
                 ).fetchone()
-                started_at = row[0] if row else None
+                started_at = (
+                    row["started_at"]
+                    if row and row["work_status"] == "PROCESSING"
+                    else None
+                )
                 cursor = connection.execute(
                     """
                     UPDATE inbound_mail_processing
                     SET work_status = ?, completed_at = ?, outcome = ?,
-                        deferred_reason = NULL, next_process_at = NULL,
+                        deferred_reason = NULL, next_process_at = ?,
                         updated_at = ?
                     WHERE message_id = ?
                     """,
-                    (status, now, outcome, now, message_id),
+                    (
+                        status,
+                        current,
+                        outcome,
+                        (
+                            current + MAIL_PROCESSING_RETRY_SECONDS
+                            if status == "FAILED"
+                            else None
+                        ),
+                        current,
+                        message_id,
+                    ),
                 )
                 if cursor.rowcount != 1:
                     raise ValueError("Inbound mail processing record is missing")
@@ -688,13 +740,59 @@ class ScheduledMailStore:
             operation_status,
             message_id,
             duration_ms=(
-                max(0, int((now - started_at) * 1000))
+                max(0, int((current - started_at) * 1000))
                 if started_at is not None
                 else None
             ),
             error_code=outcome if operation_status in {"failed", "stopped"} else None,
-            occurred_at=now,
+            error_type=error_type,
+            occurred_at=current,
         )
+
+    def record_operation(
+        self,
+        operation: str,
+        status: str,
+        *,
+        duration_ms: int | None = None,
+        error_type: str | None = None,
+        error_code: str | None = None,
+        correlation_id: str | None = None,
+        occurred_at: float | None = None,
+    ) -> None:
+        try:
+            self.operation_log.record(
+                "mail",
+                operation,
+                status,
+                duration_ms=duration_ms,
+                error_type=error_type,
+                error_code=error_code,
+                correlation_id=correlation_id or uuid.uuid4().hex,
+                occurred_at=occurred_at,
+            )
+        except Exception as log_error:
+            LOGGER.error(
+                "Could not persist mail operation event "
+                "(operation=%s, error_type=%s)",
+                operation,
+                type(log_error).__name__,
+            )
+            return
+        if status == "failed":
+            LOGGER.warning(
+                "Mail activity failed (operation=%s, error_type=%s, error_code=%s)",
+                operation,
+                error_type or "unknown",
+                error_code or "unknown",
+            )
+        else:
+            LOGGER.info(
+                "Mail activity (operation=%s, status=%s, duration_ms=%s)",
+                operation,
+                status,
+                duration_ms,
+            )
 
     def _record_email_operation(
         self,
@@ -702,28 +800,22 @@ class ScheduledMailStore:
         message_id: str,
         *,
         duration_ms: int | None = None,
+        error_type: str | None = None,
         error_code: str | None = None,
         occurred_at: float,
     ) -> None:
         correlation_id = hashlib.sha256(
             message_id.encode("utf-8")
         ).hexdigest()[:32]
-        try:
-            self.operation_log.record(
-                "mail",
-                "inbound_email.process",
-                status,
-                duration_ms=duration_ms,
-                error_code=error_code,
-                correlation_id=correlation_id,
-                occurred_at=occurred_at,
-            )
-        except Exception as log_error:
-            LOGGER.error(
-                "Could not persist inbound email operation event "
-                "(error_type=%s)",
-                type(log_error).__name__,
-            )
+        self.record_operation(
+            "inbound_email.process",
+            status,
+            duration_ms=duration_ms,
+            error_type=error_type,
+            error_code=error_code,
+            correlation_id=correlation_id,
+            occurred_at=occurred_at,
+        )
 
     def stale_processing_summary(
         self,
@@ -757,16 +849,38 @@ class ScheduledMailStore:
             "staleAfterSeconds": threshold,
         }
 
-    def has_pending_processing(self) -> bool:
+    def has_pending_processing(self, now: float | None = None) -> bool:
+        current = time.time() if now is None else float(now)
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             row = connection.execute(
                 """
                 SELECT 1 FROM inbound_mail_processing
-                WHERE work_status IN ('QUEUED', 'DEFERRED')
+                JOIN inbound_mail USING (message_id)
+                WHERE inbound_mail_processing.work_status
+                    IN ('QUEUED', 'DEFERRED', 'FAILED')
+                    AND inbound_mail.status IN ('RECEIVED', 'EXTERNAL_REVIEW')
+                    AND (
+                        inbound_mail_processing.next_process_at IS NULL
+                        OR inbound_mail_processing.next_process_at <= ?
+                    )
                 LIMIT 1
-                """
+                """,
+                (current,),
             ).fetchone()
         return row is not None
+
+    def next_processing_at(self) -> float | None:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            row = connection.execute(
+                """
+                SELECT MIN(COALESCE(processing.next_process_at, 0))
+                FROM inbound_mail_processing AS processing
+                JOIN inbound_mail AS mail USING (message_id)
+                WHERE processing.work_status IN ('QUEUED', 'DEFERRED', 'FAILED')
+                    AND mail.status IN ('RECEIVED', 'EXTERNAL_REVIEW')
+                """
+            ).fetchone()
+        return float(row[0]) if row and row[0] is not None else None
 
     def list_inbound_requests(self, limit: int = 50) -> list[dict]:
         bounded_limit = max(1, min(int(limit), 100))
@@ -784,7 +898,8 @@ class ScheduledMailStore:
                     inbound_mail_processing.acknowledged_at,
                     inbound_mail_processing.started_at,
                     inbound_mail_processing.completed_at,
-                    inbound_mail_processing.outcome
+                    inbound_mail_processing.outcome,
+                    inbound_mail_processing.next_process_at
                 FROM inbound_mail
                 LEFT JOIN inbound_mail_processing USING (message_id)
                 ORDER BY inbound_mail.received_at DESC, inbound_mail.message_id DESC
@@ -929,6 +1044,16 @@ class ScheduledMailStore:
                     """
                 ).fetchall()
             )
+            retrying_count, next_retry_at = connection.execute(
+                """
+                SELECT COUNT(*), MIN(processing.next_process_at)
+                FROM inbound_mail_processing AS processing
+                JOIN inbound_mail AS mail USING (message_id)
+                WHERE processing.work_status = 'FAILED'
+                    AND processing.next_process_at IS NOT NULL
+                    AND mail.status IN ('RECEIVED', 'EXTERNAL_REVIEW')
+                """
+            ).fetchone()
         return {
             "pendingDraftCount": int(draft_count),
             "externalReviewCount": int(counts.get("EXTERNAL_REVIEW", 0)),
@@ -938,6 +1063,8 @@ class ScheduledMailStore:
                 + processing_counts.get("DEFERRED", 0)
             ),
             "processingCounts": processing_counts,
+            "retryingRequestCount": int(retrying_count or 0),
+            "nextRetryAt": next_retry_at,
             "lastDraftPhase": (
                 {
                     "date": last_phase[0],
@@ -1026,6 +1153,13 @@ class MorningMailWorker:
         async with self._mail_work_lock:
             self._active_phase = "manual_scan" if manual else "scan"
             self.store.update_scan_state("RUNNING")
+            started = time.monotonic()
+            correlation_id = uuid.uuid4().hex
+            self.store.record_operation(
+                "inbox.scan",
+                "started",
+                correlation_id=correlation_id,
+            )
             try:
                 messages = await self.gas.call(
                     "gmail_search_inbox",
@@ -1036,11 +1170,40 @@ class MorningMailWorker:
                     "COMPLETED",
                     _next_scan_timestamp(),
                 )
+                duration_ms = max(
+                    0,
+                    int((time.monotonic() - started) * 1000),
+                )
+                self.store.record_operation(
+                    "inbox.scan",
+                    "succeeded",
+                    duration_ms=duration_ms,
+                    correlation_id=correlation_id,
+                )
+                LOGGER.info(
+                    "Mail inbox scan completed (new_internal=%d, new_external=%d)",
+                    result["internal"],
+                    result["external"],
+                )
                 return {"status": "scanned", **result}
-            except BaseException:
+            except BaseException as error:
                 self.store.update_scan_state(
                     "FAILED",
                     _next_scan_timestamp(),
+                )
+                self.store.record_operation(
+                    "inbox.scan",
+                    (
+                        "stopped"
+                        if isinstance(error, asyncio.CancelledError)
+                        else "failed"
+                    ),
+                    duration_ms=max(
+                        0,
+                        int((time.monotonic() - started) * 1000),
+                    ),
+                    error_type=type(error).__name__,
+                    correlation_id=correlation_id,
                 )
                 raise
             finally:
@@ -1048,12 +1211,26 @@ class MorningMailWorker:
                 self._schedule_changed.set()
 
     async def request_manual_scan(self) -> dict:
+        started = time.monotonic()
+        correlation_id = uuid.uuid4().hex
         if self._manual_scan_pending:
+            self.store.record_operation(
+                "inbox.manual_scan",
+                "stopped",
+                error_code="already_queued",
+                correlation_id=correlation_id,
+            )
             return {
                 "status": "queued",
                 "requestStatus": "already_queued",
             }
         if self._active_phase == "scan":
+            self.store.record_operation(
+                "inbox.manual_scan",
+                "stopped",
+                error_code="already_running",
+                correlation_id=correlation_id,
+            )
             return {
                 "status": "already_running",
                 "requestStatus": "already_running",
@@ -1063,9 +1240,35 @@ class MorningMailWorker:
             "queued" if self._mail_work_lock.locked() else "started"
         )
         self._manual_scan_pending = True
+        self.store.record_operation(
+            "inbox.manual_scan",
+            "started",
+            correlation_id=correlation_id,
+        )
         try:
             result = await self.scan_and_process(manual=True)
+            self.store.record_operation(
+                "inbox.manual_scan",
+                "succeeded",
+                duration_ms=max(
+                    0,
+                    int((time.monotonic() - started) * 1000),
+                ),
+                correlation_id=correlation_id,
+            )
             return {**result, "requestStatus": request_status}
+        except Exception as error:
+            self.store.record_operation(
+                "inbox.manual_scan",
+                "failed",
+                duration_ms=max(
+                    0,
+                    int((time.monotonic() - started) * 1000),
+                ),
+                error_type=type(error).__name__,
+                correlation_id=correlation_id,
+            )
+            raise
         finally:
             self._manual_scan_pending = False
 
@@ -1165,6 +1368,15 @@ class MorningMailWorker:
                     f"mesai başlangıcında (en erken {opening}) talebinizi "
                     "işlemeye başlayıp size dönüş yapacağım."
                 )
+            correlation_id = hashlib.sha256(
+                message_id.encode("utf-8")
+            ).hexdigest()[:32]
+            started = time.monotonic()
+            self.store.record_operation(
+                "inbound_email.deferred_acknowledgement",
+                "started",
+                correlation_id=correlation_id,
+            )
             try:
                 email = validate_internal_email(
                     message["from_email"],
@@ -1181,17 +1393,84 @@ class MorningMailWorker:
                         "approved": True,
                     },
                 )
-            except (RuntimeError, ValueError, httpx.HTTPError):
+            except (RuntimeError, ValueError, httpx.HTTPError) as error:
                 self.store.finish_deferred_acknowledgement(
                     message["message_id"],
                     sent=False,
                 )
-                LOGGER.error("Deferred inbound email acknowledgement failed")
+                self.store.record_operation(
+                    "inbound_email.deferred_acknowledgement",
+                    "failed",
+                    duration_ms=max(
+                        0,
+                        int((time.monotonic() - started) * 1000),
+                    ),
+                    error_type=type(error).__name__,
+                    correlation_id=correlation_id,
+                )
             else:
                 self.store.finish_deferred_acknowledgement(
                     message["message_id"],
                     sent=True,
                 )
+                self.store.record_operation(
+                    "inbound_email.deferred_acknowledgement",
+                    "succeeded",
+                    duration_ms=max(
+                        0,
+                        int((time.monotonic() - started) * 1000),
+                    ),
+                    correlation_id=correlation_id,
+                )
+
+    async def _send_internal_reply(
+        self,
+        message_id: str,
+        email: dict,
+    ) -> dict:
+        correlation_id = hashlib.sha256(
+            message_id.encode("utf-8")
+        ).hexdigest()[:32]
+        started = time.monotonic()
+        operation = "inbound_email.send_reply"
+        self.store.record_operation(
+            operation,
+            "started",
+            correlation_id=correlation_id,
+        )
+        try:
+            result = await self.gas.call(
+                "gmail_send_email",
+                {
+                    "to": email["to_email"],
+                    "subject": email["subject"],
+                    "body": email["body"],
+                    "replyToMessageId": email["message_id"],
+                    "approved": True,
+                },
+            )
+        except Exception as error:
+            self.store.record_operation(
+                operation,
+                "failed",
+                duration_ms=max(
+                    0,
+                    int((time.monotonic() - started) * 1000),
+                ),
+                error_type=type(error).__name__,
+                correlation_id=correlation_id,
+            )
+            raise
+        self.store.record_operation(
+            operation,
+            "succeeded",
+            duration_ms=max(
+                0,
+                int((time.monotonic() - started) * 1000),
+            ),
+            correlation_id=correlation_id,
+        )
+        return result
 
     def notify_schedule_changed(self) -> None:
         self._schedule_changed.set()
@@ -1262,6 +1541,11 @@ class MorningMailWorker:
                             else None
                         ),
                     )
+                    self.store.record_operation(
+                        "inbound_email.defer",
+                        "stopped",
+                        error_code=processing_window["reason"],
+                    )
                     await self._send_deferred_acknowledgements(deferred_ids)
                     return {
                         "status": "deferred",
@@ -1272,8 +1556,7 @@ class MorningMailWorker:
                             else None
                         ),
                         "deferredCount": (
-                            len(self.store.pending_inbound())
-                            + len(self.store.pending_external_inbound())
+                            self.store.status()["deferredRequestCount"]
                         ),
                     }
                 return await self._draft_replies(
@@ -1297,9 +1580,16 @@ class MorningMailWorker:
         if scheduled and not self.store.claim_draft_phase(run_date):
             return {"status": "already_planned", "runDate": run_date}
         current_message_id = None
+        messages = []
+        message_fetch_complete = False
         try:
-            internal_messages = self.store.pending_inbound()
-            external_messages = self.store.pending_external_inbound()
+            current_timestamp = (
+                current_time.timestamp() if current_time is not None else time.time()
+            )
+            internal_messages = self.store.pending_inbound(now=current_timestamp)
+            external_messages = self.store.pending_external_inbound(
+                now=current_timestamp,
+            )
             messages = internal_messages + external_messages
             message_contents = {
                 message["message_id"]: {
@@ -1318,24 +1608,56 @@ class MorningMailWorker:
                 len(messages_without_body),
                 GMAIL_MESSAGE_BATCH_SIZE,
             ):
-                fetched = await self.gas.call(
-                    "gmail_get_messages",
-                    {
-                        "messageIds": [
-                            message["message_id"]
-                            for message in messages_without_body[
-                                offset:offset + GMAIL_MESSAGE_BATCH_SIZE
-                            ]
-                        ],
-                    },
+                fetch_started = time.monotonic()
+                fetch_correlation_id = uuid.uuid4().hex
+                self.store.record_operation(
+                    "inbound_email.fetch",
+                    "started",
+                    correlation_id=fetch_correlation_id,
                 )
-                if not isinstance(fetched, list):
-                    raise ValueError("GAS returned invalid inbound email content")
+                try:
+                    fetched = await self.gas.call(
+                        "gmail_get_messages",
+                        {
+                            "messageIds": [
+                                message["message_id"]
+                                for message in messages_without_body[
+                                    offset:offset + GMAIL_MESSAGE_BATCH_SIZE
+                                ]
+                            ],
+                        },
+                    )
+                    if not isinstance(fetched, list):
+                        raise ValueError(
+                            "GAS returned invalid inbound email content"
+                        )
+                except Exception as error:
+                    self.store.record_operation(
+                        "inbound_email.fetch",
+                        "failed",
+                        duration_ms=max(
+                            0,
+                            int((time.monotonic() - fetch_started) * 1000),
+                        ),
+                        error_type=type(error).__name__,
+                        correlation_id=fetch_correlation_id,
+                    )
+                    raise
+                self.store.record_operation(
+                    "inbound_email.fetch",
+                    "succeeded",
+                    duration_ms=max(
+                        0,
+                        int((time.monotonic() - fetch_started) * 1000),
+                    ),
+                    correlation_id=fetch_correlation_id,
+                )
                 message_contents.update({
                     item.get("messageId"): item
                     for item in fetched
                     if isinstance(item, dict)
                 })
+            message_fetch_complete = True
             drafted = 0
             sent_internal = 0
             handled = 0
@@ -1402,7 +1724,38 @@ class MorningMailWorker:
                     "body": body[:6000],
                     "affiliation": "internal" if is_internal else "external",
                 }
-                result = await self.reply_generator(message_for_reply)
+                correlation_id = hashlib.sha256(
+                    message["message_id"].encode("utf-8")
+                ).hexdigest()[:32]
+                generation_started = time.monotonic()
+                self.store.record_operation(
+                    "inbound_email.reply_generation",
+                    "started",
+                    correlation_id=correlation_id,
+                )
+                try:
+                    result = await self.reply_generator(message_for_reply)
+                except Exception as error:
+                    self.store.record_operation(
+                        "inbound_email.reply_generation",
+                        "failed",
+                        duration_ms=max(
+                            0,
+                            int((time.monotonic() - generation_started) * 1000),
+                        ),
+                        error_type=type(error).__name__,
+                        correlation_id=correlation_id,
+                    )
+                    raise
+                self.store.record_operation(
+                    "inbound_email.reply_generation",
+                    "succeeded",
+                    duration_ms=max(
+                        0,
+                        int((time.monotonic() - generation_started) * 1000),
+                    ),
+                    correlation_id=correlation_id,
+                )
                 decision = result.get("decision")
                 if decision == "draft":
                     if is_internal:
@@ -1413,15 +1766,9 @@ class MorningMailWorker:
                             result.get("body"),
                         )
                         claimed = self.store.claim_draft_send(draft["approval_id"])
-                        send_result = await self.gas.call(
-                            "gmail_send_email",
-                            {
-                                "to": claimed["to_email"],
-                                "subject": claimed["subject"],
-                                "body": claimed["body"],
-                                "replyToMessageId": claimed["message_id"],
-                                "approved": True,
-                            },
+                        send_result = await self._send_internal_reply(
+                            message["message_id"],
+                            claimed,
                         )
                         self.store.mark_draft_sent(draft["approval_id"])
                         self.store.finish_processing(
@@ -1507,15 +1854,9 @@ class MorningMailWorker:
                             reply_body,
                         )
                         claimed = self.store.claim_draft_send(draft["approval_id"])
-                        await self.gas.call(
-                            "gmail_send_email",
-                            {
-                                "to": claimed["to_email"],
-                                "subject": claimed["subject"],
-                                "body": claimed["body"],
-                                "replyToMessageId": claimed["message_id"],
-                                "approved": True,
-                            },
+                        await self._send_internal_reply(
+                            message["message_id"],
+                            claimed,
                         )
                         self.store.mark_draft_sent(draft["approval_id"])
                         self.store.finish_processing(
@@ -1561,13 +1902,22 @@ class MorningMailWorker:
                 "sentInternalCount": sent_internal,
                 "handledCount": handled,
             }
-        except Exception:
+        except Exception as error:
             if current_message_id is not None:
                 self.store.finish_processing(
                     current_message_id,
                     "FAILED",
                     "processing_failed",
+                    error_type=type(error).__name__,
                 )
+            elif messages and not message_fetch_complete:
+                for message in messages:
+                    self.store.finish_processing(
+                        message["message_id"],
+                        "FAILED",
+                        "processing_failed",
+                        error_type=type(error).__name__,
+                    )
             if scheduled:
                 self.store.finish_draft_phase(run_date, "FAILED")
             raise
@@ -1589,6 +1939,12 @@ class MorningMailWorker:
 
     async def run(self) -> None:
         self.running = True
+        lifecycle_id = uuid.uuid4().hex
+        self.store.record_operation(
+            "worker.lifecycle",
+            "started",
+            correlation_id=lifecycle_id,
+        )
         try:
             scan_state = self.store.scan_state()
             if scan_state.get("next_scan_at") is None:
@@ -1600,9 +1956,11 @@ class MorningMailWorker:
                 if next_scan_at is None or next_scan_at <= time.time():
                     try:
                         await self.scan_and_process()
-                    except Exception:
-                        LOGGER.exception(
-                            "Scheduled email scan or reply processing failed"
+                    except Exception as error:
+                        LOGGER.error(
+                            "Scheduled email scan or reply processing failed "
+                            "(error_type=%s)",
+                            type(error).__name__,
                         )
                     self._schedule_changed.clear()
                     continue
@@ -1617,8 +1975,12 @@ class MorningMailWorker:
                             scheduled=False,
                             current_time=current,
                         )
-                    except Exception:
-                        LOGGER.exception("Deferred inbound email processing failed")
+                    except Exception as error:
+                        LOGGER.error(
+                            "Deferred inbound email processing failed "
+                            "(error_type=%s)",
+                            type(error).__name__,
+                        )
                     continue
 
                 date_key = current.date().isoformat()
@@ -1633,8 +1995,12 @@ class MorningMailWorker:
                             date_key,
                             current_time=current,
                         )
-                    except Exception:
-                        LOGGER.exception("Scheduled email reply planning failed")
+                    except Exception as error:
+                        LOGGER.error(
+                            "Scheduled email reply planning failed "
+                            "(error_type=%s)",
+                            type(error).__name__,
+                        )
                     continue
 
                 next_wake_at = next_scan_at
@@ -1644,6 +2010,10 @@ class MorningMailWorker:
                         next_wake_at,
                         next_processing_at.timestamp(),
                     )
+                if processing_window["allowed"]:
+                    retry_at = self.store.next_processing_at()
+                    if retry_at is not None:
+                        next_wake_at = min(next_wake_at, retry_at)
                 delay = max(0.1, next_wake_at - time.time())
                 try:
                     await asyncio.wait_for(
@@ -1655,6 +2025,11 @@ class MorningMailWorker:
                 self._schedule_changed.clear()
         finally:
             self.running = False
+            self.store.record_operation(
+                "worker.lifecycle",
+                "stopped",
+                correlation_id=lifecycle_id,
+            )
 
     async def stop(self) -> None:
         self._stop_event.set()

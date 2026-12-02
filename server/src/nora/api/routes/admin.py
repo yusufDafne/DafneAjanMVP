@@ -91,6 +91,10 @@ async def operation_history(
         "inboundMailProcessing": (
             services.scheduled_mail_store.stale_processing_summary()
         ),
+        "mailQueue": {
+            **services.scheduled_mail_store.status(),
+            "workerRunning": services.morning_mail_worker.running,
+        },
     }
 
 

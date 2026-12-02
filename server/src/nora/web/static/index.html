@@ -197,6 +197,28 @@
     .management-entry { padding:9px; border:1px solid var(--line); border-radius:8px; overflow-wrap:anywhere; }
     .management-entry p { margin:5px 0; color:var(--muted); }
     .management-entry button { margin-top:5px; }
+    .operation-feed {
+      display:grid;
+      gap:3px;
+      max-height:260px;
+      margin-top:8px;
+      overflow:auto;
+      padding:2px;
+    }
+    .operation-feed-row {
+      display:grid;
+      grid-template-columns:64px minmax(0,1fr);
+      gap:8px;
+      padding:6px 8px;
+      border-bottom:1px solid var(--line);
+      font-size:11px;
+      line-height:1.35;
+    }
+    .operation-feed-time { color:var(--muted); font-variant-numeric:tabular-nums; }
+    .operation-feed-details { overflow-wrap:anywhere; }
+    .operation-feed-row[data-status="failed"] .operation-feed-details {
+      color:#f1dfaa;
+    }
     .list-disclosure { display:block; }
     .list-disclosure > summary { width:100%; justify-content:space-between; }
     .list-disclosure > summary span { color:var(--muted); font-weight:400; }
@@ -509,6 +531,11 @@
         <p id="mailScanSchedule">Kontrol zamanları yükleniyor...</p>
         <p id="mailScanStatus" role="status">Posta worker durumu yükleniyor...</p>
         <button id="scanMailNow" type="button">Şimdi kontrol et</button>
+        <p id="mailQueueSummary" class="usage-note" aria-live="polite">Posta kuyruğu yükleniyor...</p>
+        <h4>Son 10 sistem işlemi</h4>
+        <div id="operationActivityFeed" class="operation-feed" aria-live="polite">
+          İşlem günlüğü yükleniyor...
+        </div>
         <p class="usage-note">Posta 24/7 kontrol edilir; talepler her gün 08:30–19:00 arasında ve bakım modu kapalıyken işlenir. Kurum dışı yanıtlar admin onayı için taslak kalır.</p>
         <h4>Talep işleme geçmişi</h4>
         <button id="refreshMailRequests" type="button">Geçmişi yenile</button>
@@ -832,6 +859,115 @@
         }
       } catch (error) {
         target.textContent = `Talep geçmişi alınamadı: ${error.message}`;
+      }
+    }
+
+    let operationActivityLoading = false;
+    async function refreshOperationActivity() {
+      const target = document.querySelector('#operationActivityFeed');
+      const queueSummary = document.querySelector('#mailQueueSummary');
+      if (!IS_ADMIN || !target || operationActivityLoading) return;
+      operationActivityLoading = true;
+      try {
+        const response = await fetch('/api/v1/admin/operations?hours=24&limit=10');
+        const payload = await response.text();
+        let data;
+        try {
+          data = JSON.parse(payload);
+        } catch {
+          throw new Error(
+            response.ok
+              ? 'İşlem günlüğü yanıtı geçerli JSON değil.'
+              : `İşlem günlüğü alınamadı (HTTP ${response.status}).`
+          );
+        }
+        if (!response.ok) {
+          const detail = data && typeof data === 'object' ? data.detail : null;
+          throw new Error(
+            typeof detail === 'string'
+              ? detail
+              : `İşlem günlüğü alınamadı (HTTP ${response.status}).`
+          );
+        }
+        if (!data || typeof data !== 'object' || !Array.isArray(data.events)) {
+          throw new Error('İşlem günlüğünde olay listesi bulunamadı.');
+        }
+
+        const queue = data.mailQueue || {};
+        const counts = queue.processingCounts || {};
+        const nextRetry = queue.nextRetryAt
+          ? ` · sonraki deneme ${new Date(queue.nextRetryAt * 1000).toLocaleTimeString()}`
+          : '';
+        const staleCount = data.inboundMailProcessing?.staleCount || 0;
+        if (queueSummary) {
+          queueSummary.textContent =
+            `Kuyruk: ${counts.QUEUED || 0} sırada · ` +
+            `${counts.PROCESSING || 0} işleniyor · ` +
+            `${queue.retryingRequestCount || 0} yeniden denenecek · ` +
+            `${counts.DEFERRED || 0} ertelendi · ` +
+            `${staleCount} takılmış · ` +
+            `worker ${queue.workerRunning ? 'çalışıyor' : 'beklemede'}${nextRetry}`;
+        }
+
+        const operationLabels = {
+          'mail.inbox.scan': 'Gelen kutusu taraması',
+          'mail.inbox.manual_scan': 'Elle posta kontrolü',
+          'mail.inbound_email.process': 'E-posta işleme',
+          'mail.inbound_email.fetch': 'E-posta ayrıntılarını alma',
+          'mail.inbound_email.reply_generation': 'Yanıt hazırlanması',
+          'mail.inbound_email.send_reply': 'Yanıt gönderimi',
+          'mail.inbound_email.defer': 'E-posta erteleme',
+          'mail.inbound_email.deferred_acknowledgement': 'Bekleme bildirimi',
+          'mail.worker.lifecycle': 'Posta worker',
+          'gas.gmail.inbox.search': 'Gelen kutusu sorgusu',
+          'gas.gmail.messages.get': 'E-posta ayrıntılarını alma',
+          'gas.gmail.email.send': 'Gmail gönderimi',
+          'gas.sheets.metadata': 'Sheet metadata okuma',
+          'gas.system.ping': 'GAS bağlantı kontrolü',
+          'gemini.generate_content': 'Yanıt üretimi',
+          'worker.heartbeat': 'Arka plan worker kontrolü'
+        };
+        const statusLabels = {
+          started: 'başladı',
+          succeeded: 'tamamlandı',
+          failed: 'başarısız',
+          stopped: 'durduruldu'
+        };
+        target.replaceChildren();
+        if (!data.events.length) {
+          target.textContent = 'Son 24 saatte kaydedilmiş işlem yok.';
+          return;
+        }
+        for (const event of data.events.slice(0, 10)) {
+          if (!event || typeof event !== 'object') continue;
+          const row = document.createElement('div');
+          row.className = 'operation-feed-row';
+          row.dataset.status = event.status || 'unknown';
+          const occurredAt = Number(event.occurredAt);
+          const timestamp = document.createElement('time');
+          timestamp.className = 'operation-feed-time';
+          timestamp.textContent = Number.isFinite(occurredAt)
+            ? new Date(occurredAt * 1000).toLocaleTimeString()
+            : '—';
+          const details = document.createElement('span');
+          details.className = 'operation-feed-details';
+          const key = `${event.component}.${event.operation}`;
+          const label = operationLabels[key] || `${event.component} · ${event.operation}`;
+          const status = statusLabels[event.status] || event.status || 'durum bilinmiyor';
+          const duration = Number.isFinite(event.durationMs)
+            ? ` · ${(event.durationMs / 1000).toFixed(1)} sn`
+            : '';
+          const error = event.errorType
+            ? ` · ${event.errorType}${event.errorCode ? ` (${event.errorCode})` : ''}`
+            : '';
+          details.textContent = `${label}: ${status}${duration}${error}`;
+          row.append(timestamp, details);
+          target.appendChild(row);
+        }
+      } catch (error) {
+        target.textContent = `İşlem günlüğü alınamadı: ${error.message}`;
+      } finally {
+        operationActivityLoading = false;
       }
     }
 
@@ -2261,6 +2397,13 @@
       refreshAdminManagement();
       refreshSheetDiscoveryJobStatus();
       refreshSheetDiscoveryOverview();
+      refreshOperationActivity();
+      window.setInterval(() => {
+        if (!document.hidden) refreshOperationActivity();
+      }, 5000);
+      window.setInterval(() => {
+        if (!document.hidden) refreshMailRequestHistory();
+      }, 15000);
     }
     refreshPublicMaintenanceStatus();
   </script>

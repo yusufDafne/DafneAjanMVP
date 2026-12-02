@@ -314,6 +314,15 @@ class AdminAccessTests(unittest.TestCase):
                     "staleAfterSeconds": 900,
                 },
             ),
+            patch.object(
+                self.services.scheduled_mail_store,
+                "status",
+                return_value={
+                    "processingCounts": {"QUEUED": 2, "FAILED": 1},
+                    "retryingRequestCount": 1,
+                    "nextRetryAt": 1780304700.0,
+                },
+            ),
         ):
             response = client.get("/api/v1/admin/operations?hours=12&status=failed")
 
@@ -322,6 +331,9 @@ class AdminAccessTests(unittest.TestCase):
         self.assertEqual(body["events"][0]["errorType"], "ReadTimeout")
         self.assertEqual(body["workerHeartbeat"]["status"], "healthy")
         self.assertEqual(body["inboundMailProcessing"]["staleCount"], 1)
+        self.assertEqual(body["mailQueue"]["processingCounts"]["QUEUED"], 2)
+        self.assertEqual(body["mailQueue"]["retryingRequestCount"], 1)
+        self.assertFalse(body["mailQueue"]["workerRunning"])
         self.assertEqual(body["retentionDays"], 90)
         self.assertNotIn("body", body["events"][0])
 

@@ -208,6 +208,10 @@ içeriğini veya ham servis hata mesajlarını içermez; 90 günlük saklama ve
 heartbeat'i ve takılmış e-posta sayısını `GET /api/v1/admin/operations`
 üzerinden inceleyebilir. Yeni kayıtlar geçmişe dönük veri oluşturmaz; özellik
 yalnızca devreye alındıktan sonraki işlemleri izler.
+Komuta Merkezi'nin gelen posta kartı kuyruğu ve son 10 sistem işlemini canlı
+yeniler; posta adımları ayrıca API sunucusunun CMD penceresine güvenli özetlerle
+yazılır. İşleme hatası alan iletiler sırayı bloke etmez ve beş dakika sonra
+yeniden denenir; gövde, konu ve alıcı adresleri operasyon günlüğüne eklenmez.
 
 ## 3) GAS
 

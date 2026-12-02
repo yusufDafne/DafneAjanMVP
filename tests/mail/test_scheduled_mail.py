@@ -2,6 +2,7 @@ import asyncio
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -264,8 +265,165 @@ class ScheduledMailStoreTests(unittest.TestCase):
         self.assertEqual(completed["last_status"], "COMPLETED")
         self.assertIsInstance(completed["last_scan_at"], float)
 
+    def test_failed_mail_retries_later_without_blocking_queued_mail(self):
+        now = time.time()
+        self.store.record_inbox_messages([
+            {
+                "messageId": "msg-1",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Rapor",
+                "date": "2026-06-01T07:00:00Z",
+            },
+            {
+                "messageId": "msg-2",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Durum",
+                "date": "2026-06-01T07:01:00Z",
+            },
+        ])
+        self.store.mark_processing_started("msg-1", now=now - 20)
+        self.store.finish_processing(
+            "msg-1",
+            "FAILED",
+            "processing_failed",
+            error_type="ReadTimeout",
+            now=now,
+        )
+
+        pending = self.store.pending_inbound(now=now)
+        failed_request = next(
+            item
+            for item in self.store.list_inbound_requests()
+            if item["message_id"] == "msg-1"
+        )
+        failed_event = next(
+            event
+            for event in self.store.operation_log.recent(
+                since_seconds=90 * 24 * 60 * 60,
+            )
+            if event["component"] == "mail"
+            and event["operation"] == "inbound_email.process"
+            and event["status"] == "failed"
+        )
+
+        self.assertEqual([item["message_id"] for item in pending], ["msg-2"])
+        self.store.mark_processing_started("msg-2", now=now)
+        self.store.finish_processing(
+            "msg-2",
+            "IGNORED",
+            "test_completed",
+            now=now + 1,
+        )
+        self.assertFalse(self.store.has_pending_processing(now=now + 1))
+        self.assertEqual(
+            failed_request["next_process_at"],
+            now + 5 * 60,
+        )
+        self.assertEqual(failed_event["errorType"], "ReadTimeout")
+        self.assertEqual(failed_event["durationMs"], 20_000)
+        self.assertEqual(
+            [item["message_id"] for item in self.store.pending_inbound(
+                now=now + 5 * 60,
+            )],
+            ["msg-1"],
+        )
+        self.assertTrue(self.store.has_pending_processing(now=now + 5 * 60))
+
 
 class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reply_generation_failure_is_logged_and_scheduled_for_retry(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = ScheduledMailStore(Path(temporary) / "mail.sqlite3")
+            store.record_inbox_messages([{
+                "messageId": "msg-reply-failure",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Rapor",
+                "date": "2026-06-01T07:00:00Z",
+            }])
+            store.save_inbound_body(
+                "msg-reply-failure",
+                "Gizli talep metni",
+            )
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock()
+            reply_generator = AsyncMock(
+                side_effect=RuntimeError("sensitive exception text"),
+            )
+            worker = MorningMailWorker(gas, store, reply_generator)
+
+            with self.assertRaisesRegex(RuntimeError, "sensitive exception text"):
+                await worker.draft_replies(
+                    scheduled=False,
+                    current_time=datetime(2026, 6, 1, 10, 0).astimezone(),
+                )
+
+            request = store.list_inbound_requests()[0]
+            events = store.operation_log.recent(
+                since_seconds=90 * 24 * 60 * 60,
+            )
+            reply_failure = next(
+                event
+                for event in events
+                if event["operation"] == "inbound_email.reply_generation"
+                and event["status"] == "failed"
+            )
+            process_failure = next(
+                event
+                for event in events
+                if event["operation"] == "inbound_email.process"
+                and event["status"] == "failed"
+            )
+
+            self.assertEqual(request["work_status"], "FAILED")
+            self.assertGreater(request["next_process_at"], time.time())
+            self.assertEqual(reply_failure["errorType"], "RuntimeError")
+            self.assertEqual(process_failure["errorType"], "RuntimeError")
+            self.assertNotIn("sensitive exception text", str(events))
+            self.assertNotIn("Gizli talep metni", str(events))
+            gas.call.assert_not_awaited()
+
+    async def test_message_fetch_failure_defers_entire_batch(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = ScheduledMailStore(Path(temporary) / "mail.sqlite3")
+            store.record_inbox_messages([
+                {
+                    "messageId": "msg-fetch-1",
+                    "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                    "subject": "Rapor",
+                    "date": "2026-06-01T07:00:00Z",
+                },
+                {
+                    "messageId": "msg-fetch-2",
+                    "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                    "subject": "Durum",
+                    "date": "2026-06-01T07:01:00Z",
+                },
+            ])
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(side_effect=RuntimeError("GAS unavailable"))
+            worker = MorningMailWorker(gas, store, AsyncMock())
+
+            with self.assertRaisesRegex(RuntimeError, "GAS unavailable"):
+                await worker.draft_replies(
+                    scheduled=False,
+                    current_time=datetime(2026, 6, 1, 10, 0).astimezone(),
+                )
+
+            self.assertFalse(store.has_pending_processing(now=time.time()))
+            self.assertEqual(
+                [item["work_status"] for item in store.list_inbound_requests()],
+                ["FAILED", "FAILED"],
+            )
+            fetch_failure = next(
+                event
+                for event in store.operation_log.recent(
+                    since_seconds=90 * 24 * 60 * 60,
+                )
+                if event["operation"] == "inbound_email.fetch"
+                and event["status"] == "failed"
+            )
+            self.assertEqual(fetch_failure["errorType"], "RuntimeError")
+
     async def test_after_hours_request_is_acknowledged_once_and_deferred(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -491,6 +649,25 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
                     ("msg-business-hours",),
                 ).fetchone()[0]
             self.assertEqual(body, "Durum bilgisini paylaşır mısın?")
+            mail_operations = [
+                (event["operation"], event["status"])
+                for event in store.operation_log.recent(
+                    since_seconds=90 * 24 * 60 * 60,
+                )
+                if event["component"] == "mail"
+            ]
+            self.assertIn(
+                ("inbound_email.reply_generation", "started"),
+                mail_operations,
+            )
+            self.assertIn(
+                ("inbound_email.reply_generation", "succeeded"),
+                mail_operations,
+            )
+            self.assertIn(
+                ("inbound_email.send_reply", "succeeded"),
+                mail_operations,
+            )
 
     async def test_internal_capability_plan_outcome_is_recorded_after_reply(self):
         with tempfile.TemporaryDirectory() as temporary:
