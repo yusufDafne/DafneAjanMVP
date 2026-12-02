@@ -42,6 +42,17 @@ async def chat(
                 "answer": maintenance["message"],
             },
         )
+    if not services.agent.model_router.has_enabled_models:
+        message = "AI kullanılamıyor: etkin bir Claude veya Gemini modeli yok."
+        services.client_usage_store.record(
+            client_ip,
+            len(request.message),
+            len(message),
+        )
+        return JSONResponse(
+            status_code=503,
+            content={"aiUnavailable": True, "answer": message},
+        )
     context_token = client_ip_context.set(client_ip)
     try:
         memory_key = None

@@ -95,6 +95,7 @@ class AgentIdentityEmailTests(unittest.TestCase):
         agent = AgentEngine()
         agent.api_key = "test-key"
         agent.audit = Mock()
+        agent.model_router.ensure_claude_available = Mock()
         agent.model_router.generate_content = Mock(
             return_value=(response, "test-model")
         )

@@ -8,6 +8,24 @@ class ChatRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=128)
 
 
+class AIProviderSettingsRequest(BaseModel):
+    enabled_claude_models: list[str] = Field(
+        alias="enabledClaudeModels",
+        max_length=20,
+    )
+    gemini_enabled: bool = Field(alias="geminiEnabled")
+    gemini_model_ids: list[str] = Field(
+        default_factory=list,
+        alias="geminiEnabledModelIds",
+        max_length=20,
+    )
+    gemini_model_id: str | None = Field(
+        default=None,
+        alias="geminiModelId",
+        max_length=200,
+    )
+
+
 class ClaspDeployRequest(BaseModel):
     approved: bool
 

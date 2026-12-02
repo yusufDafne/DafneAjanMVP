@@ -55,7 +55,7 @@ def build_services() -> AppServices:
         maintenance_active=lambda: bool(
             maintenance_store.status()["active"]
         ),
-        reviewer_enabled=bool(agent.api_key),
+        reviewer_enabled=lambda: agent.model_router.has_enabled_claude_models,
         context_index=agent.sheet_context_index,
         strategy_recommender=agent.recommend_sheet_discovery,
         local_usage_snapshot=agent.model_router.local_usage_snapshot,

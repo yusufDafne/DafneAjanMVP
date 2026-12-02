@@ -315,7 +315,10 @@ class ClaudeModelRouter:
         model_name: str,
         input_tokens: int | None,
         output_tokens: int | None,
+        provider: str = "anthropic",
     ) -> None:
+        if provider not in {"anthropic", "gemini"}:
+            raise ValueError(f"Unsupported AI usage provider: {provider!r}")
         valid_input = (
             input_tokens
             if isinstance(input_tokens, int)
@@ -342,13 +345,14 @@ class ClaudeModelRouter:
                     INSERT INTO model_calls (
                         model_name, requested_at, estimated_tokens, actual_tokens,
                         client_ip, provider, input_tokens, output_tokens
-                    ) VALUES (?, ?, 0, ?, ?, 'anthropic', ?, ?)
+                    ) VALUES (?, ?, 0, ?, ?, ?, ?, ?)
                     """,
                     (
                         model_name,
                         time.time(),
                         total,
                         client_ip_context.get(),
+                        provider,
                         valid_input,
                         valid_output,
                     ),
@@ -356,9 +360,9 @@ class ClaudeModelRouter:
                 connection.execute(
                     """
                     DELETE FROM model_calls
-                    WHERE provider = 'anthropic' AND requested_at < ?
+                    WHERE provider = ? AND requested_at < ?
                     """,
-                    (time.time() - 86400,),
+                    (provider, time.time() - 86400),
                 )
 
     def generate_content(
@@ -432,37 +436,55 @@ class ClaudeModelRouter:
         )
         return self._normalize_response(response), selected_model
 
-    def usage_summary(self, now: float | None = None) -> dict[str, Any]:
+    def usage_summary(
+        self,
+        now: float | None = None,
+        provider: str | None = "anthropic",
+    ) -> dict[str, Any]:
         current_time = time.time() if now is None else float(now)
+        where = "requested_at >= ?"
+        parameters: list[Any] = [current_time - 86400]
+        if provider is not None:
+            where += " AND provider = ?"
+            parameters.append(provider)
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             totals = connection.execute(
-                """
+                f"""
                 SELECT COUNT(*), COALESCE(SUM(input_tokens), 0),
                     COALESCE(SUM(output_tokens), 0),
                     COALESCE(SUM(actual_tokens), 0),
                     COALESCE(SUM(CASE WHEN actual_tokens IS NULL THEN 1 ELSE 0 END), 0)
-                FROM model_calls
-                WHERE provider = 'anthropic' AND requested_at >= ?
+                FROM model_calls WHERE {where}
                 """,
-                (current_time - 86400,),
+                parameters,
             ).fetchone()
             rows = connection.execute(
-                """
-                SELECT model_name, COUNT(*), COALESCE(SUM(input_tokens), 0),
+                f"""
+                SELECT provider, model_name, COUNT(*), COALESCE(SUM(input_tokens), 0),
                     COALESCE(SUM(output_tokens), 0), COALESCE(SUM(actual_tokens), 0)
-                FROM model_calls
-                WHERE provider = 'anthropic' AND requested_at >= ?
-                GROUP BY model_name ORDER BY SUM(actual_tokens) DESC, model_name
+                FROM model_calls WHERE {where}
+                GROUP BY provider, model_name
+                ORDER BY SUM(actual_tokens) DESC, provider, model_name
                 """,
-                (current_time - 86400,),
+                parameters,
+            ).fetchall()
+            provider_rows = connection.execute(
+                f"""
+                SELECT provider, COUNT(*), COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(output_tokens), 0), COALESCE(SUM(actual_tokens), 0)
+                FROM model_calls WHERE {where}
+                GROUP BY provider ORDER BY provider
+                """,
+                parameters,
             ).fetchall()
         by_model = [
             {
-                "model": row[0],
-                "modelCalls": int(row[1]),
-                "inputTokens": int(row[2]),
-                "outputTokens": int(row[3]),
-                "tokens": int(row[4]),
+                "provider": row[0],
+                "model": row[1],
+                "modelCalls": int(row[2]),
+                "inputTokens": int(row[3]),
+                "outputTokens": int(row[4]),
+                "tokens": int(row[5]),
             }
             for row in rows
         ]
@@ -475,8 +497,18 @@ class ClaudeModelRouter:
             "actualTokens": int(totals[3]),
             "unavailableCalls": int(totals[4]),
             "byModel": by_model,
+            "byProvider": [
+                {
+                    "provider": row[0],
+                    "modelCalls": int(row[1]),
+                    "inputTokens": int(row[2]),
+                    "outputTokens": int(row[3]),
+                    "tokens": int(row[4]),
+                }
+                for row in provider_rows
+            ],
             "note": (
-                "Anthropic Messages API usage input/output token counts; local "
+                "Provider-reported input/output token counts; local "
                 "usage totals do not report account balance or exact billing."
             ),
         }
@@ -485,37 +517,89 @@ class ClaudeModelRouter:
         self,
         limit: int = 10,
         now: float | None = None,
+        provider: str | None = "anthropic",
     ) -> list[dict[str, int | str]]:
         bounded_limit = max(1, min(int(limit), 50))
         current_time = time.time() if now is None else float(now)
+        where = "client_ip IS NOT NULL AND requested_at >= ?"
+        parameters: list[Any] = [current_time - 86400]
+        if provider is not None:
+            where += " AND provider = ?"
+            parameters.append(provider)
+        parameters.append(bounded_limit)
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             rows = connection.execute(
-                """
-                SELECT client_ip, COUNT(*), COALESCE(SUM(input_tokens), 0),
+                f"""
+                SELECT provider, client_ip, COUNT(*), COALESCE(SUM(input_tokens), 0),
                     COALESCE(SUM(output_tokens), 0), COALESCE(SUM(actual_tokens), 0),
                     COALESCE(SUM(CASE WHEN actual_tokens IS NULL THEN 1 ELSE 0 END), 0)
-                FROM model_calls
-                WHERE provider = 'anthropic' AND client_ip IS NOT NULL
-                    AND requested_at >= ?
-                GROUP BY client_ip ORDER BY SUM(actual_tokens) DESC LIMIT ?
+                FROM model_calls WHERE {where}
+                GROUP BY provider, client_ip
+                ORDER BY SUM(actual_tokens) DESC LIMIT ?
                 """,
-                (current_time - 86400, bounded_limit),
+                parameters,
             ).fetchall()
         return [
             {
-                "ip": row[0],
-                "modelCalls": int(row[1]),
-                "inputTokens": int(row[2]),
-                "outputTokens": int(row[3]),
-                "tokens": int(row[4]),
-                "unavailableCalls": int(row[5]),
+                "provider": row[0],
+                "ip": row[1],
+                "modelCalls": int(row[2]),
+                "inputTokens": int(row[3]),
+                "outputTokens": int(row[4]),
+                "tokens": int(row[5]),
+                "unavailableCalls": int(row[6]),
             }
             for row in rows
         ]
 
-    def local_usage_snapshot(self) -> dict[str, Any]:
+    def recent_calls(
+        self,
+        limit: int = 50,
+        now: float | None = None,
+        provider: str | None = "anthropic",
+    ) -> list[dict[str, Any]]:
+        bounded_limit = max(1, min(int(limit), 50))
+        current_time = time.time() if now is None else float(now)
+        where = "requested_at >= ?"
+        parameters: list[Any] = [current_time - 86400]
+        if provider is not None:
+            where += " AND provider = ?"
+            parameters.append(provider)
+        parameters.append(bounded_limit)
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                f"""
+                SELECT id, provider, model_name, requested_at, input_tokens, output_tokens,
+                    actual_tokens, client_ip
+                FROM model_calls WHERE {where}
+                ORDER BY requested_at DESC, id DESC
+                LIMIT ?
+                """,
+                parameters,
+            ).fetchall()
+        return [
+            {
+                "id": int(row["id"]),
+                "provider": row["provider"],
+                "model": row["model_name"],
+                "requestedAt": float(row["requested_at"]),
+                "inputTokens": row["input_tokens"],
+                "outputTokens": row["output_tokens"],
+                "tokens": row["actual_tokens"],
+                "clientIp": row["client_ip"],
+            }
+            for row in rows
+        ]
+
+    def local_usage_snapshot(
+        self,
+        provider: str | None = "anthropic",
+    ) -> dict[str, Any]:
         return {
-            "source": "anthropic_local_usage",
+            "source": (
+                "local_ai_usage" if provider is None else f"{provider}_local_usage"
+            ),
             "window": "rolling_last_24_hours",
-            "models": self.usage_summary()["byModel"],
+            "models": self.usage_summary(provider=provider)["byModel"],
         }

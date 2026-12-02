@@ -236,10 +236,13 @@ def _spreadsheet_resource_id(params: dict | None) -> str | None:
     return None
 
 async def list_claude_models_impl() -> list:
-    """List active Claude models available to Nora's Anthropic API key."""
+    """List active allowlisted Claude models available to Nora's API key."""
     api_key = settings.anthropic_api_key
     if not api_key:
         raise RuntimeError("ANTHROPIC_API_KEY is not configured")
+    allowed_model_ids = set(settings.anthropic_model_ids)
+    if not allowed_model_ids:
+        return []
 
     try:
         from anthropic import Anthropic
@@ -256,6 +259,7 @@ async def list_claude_models_impl() -> list:
                 "line": getattr(model, "line", None),
             }
             for model in client.models.list(limit=1000, lifecycle=["active"])
+            if model.id in allowed_model_ids
         ]
 
     return await asyncio.to_thread(list_models)

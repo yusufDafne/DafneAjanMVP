@@ -29,6 +29,9 @@ class Settings:
     gas_webapp_url: str
     gas_secret_key: str
     anthropic_api_key: str
+    anthropic_model_ids: tuple[str, ...]
+    gemini_api_key: str
+    gemini_model_ids: tuple[str, ...]
     anthropic_haiku_model: str
     anthropic_sonnet_model: str
     anthropic_max_tokens: int
@@ -51,6 +54,21 @@ def load_settings() -> Settings:
         gas_webapp_url=os.getenv("GAS_WEBAPP_URL", ""),
         gas_secret_key=os.getenv("GAS_SECRET_KEY", ""),
         anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", ""),
+        anthropic_model_ids=tuple(
+            dict.fromkeys(
+                model_id.strip()
+                for model_id in os.getenv("ANTHROPIC_ALLOWED_MODEL_IDS", "").split(",")
+                if model_id.strip()
+            )
+        ),
+        gemini_api_key=os.getenv("GEMINI_API_KEY", ""),
+        gemini_model_ids=tuple(
+            dict.fromkeys(
+                model_id.strip()
+                for model_id in os.getenv("GEMINI_ALLOWED_MODEL_IDS", "").split(",")
+                if model_id.strip()
+            )
+        ),
         anthropic_haiku_model=os.getenv("ANTHROPIC_HAIKU_MODEL", ""),
         anthropic_sonnet_model=os.getenv("ANTHROPIC_SONNET_MODEL", ""),
         anthropic_max_tokens=max(1, int(os.getenv("ANTHROPIC_MAX_TOKENS", "4096"))),

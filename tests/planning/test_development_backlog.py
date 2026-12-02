@@ -60,6 +60,7 @@ class NightlyImprovementWorkerTests(unittest.IsolatedAsyncioTestCase):
         agent = AgentEngine()
         agent.api_key = "test-key"
         agent.audit = Mock()
+        agent.model_router.ensure_claude_available = Mock()
         generate = Mock(
             return_value=(
                 SimpleNamespace(text=(

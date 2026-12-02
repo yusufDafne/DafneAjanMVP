@@ -1,6 +1,6 @@
 # Kurumsal Hibrit AI Ajan MVP
 
-Bu proje FastAPI, Anthropic Claude API, MCP ve Google Apps Script üzerinden Google Workspace erişimi sağlar. Nora basit, açık ve düşük riskli sohbetlerde Haiku; standart/karmaşık, belirsiz veya araç gerektiren işlerde Sonnet kullanır. Claude token kullanımı yerel yönetici panelinde model bazında izlenir. Kullanıcının açıkça istediği e-postalar yalnızca kişi defterinde doğrulanmış `@dafneconstruction.com` alıcılarına doğrudan gönderilir; token veya ek onay istenmez. Kritik sistem ve izinli tablolardaki veri kalitesi bildirimleri yalnızca kişi defterindeki Yusuf Akçakaya'ya otomatik gönderilebilir.
+Bu proje FastAPI, Anthropic Claude API, Google Gemini API, MCP ve Google Apps Script üzerinden Google Workspace erişimi sağlar. Herhangi bir sağlayıcıda seçili ve yapılandırılmış model varsa sohbet kullanılabilir. Claude etkin olduğunda basit ve düşük riskli isteklerde Gemini önceliği açıksa Gemini kullanılır; diğer isteklerde etkin Claude Haiku/Sonnet modelleri kullanılır. Claude modelleri kapalıysa seçili Gemini modelleri, Gemini önceliği kapalı olsa da tüm sohbet isteklerini karşılar. Gemini daha zayıf model olarak normalde basit isteklerle sınırlıdır. Claude model seçimi ve Gemini model seçimi yönetici panelinden yapılır; her iki sağlayıcı aynı anda etkin olabilir. AI token kullanımı ve sağlayıcı bazındaki çağrılar yerel yönetici panelinde izlenir. Kullanıcının açıkça istediği e-postalar yalnızca kişi defterinde doğrulanmış `@dafneconstruction.com` alıcılarına doğrudan gönderilir; token veya ek onay istenmez. Kritik sistem ve izinli tablolardaki veri kalitesi bildirimleri yalnızca kişi defterindeki Yusuf Akçakaya'ya otomatik gönderilebilir.
 
 ## 1) Python ortamı
 
@@ -17,9 +17,38 @@ Copy-Item .env.example .env
 
 `.env` dosyasındaki `ANTHROPIC_API_KEY` alanına Anthropic Console'dan oluşturduğunuz
 anahtarı ekleyin. `ANTHROPIC_HAIKU_MODEL` ve `ANTHROPIC_SONNET_MODEL` boş
-bırakılırsa Nora, API anahtarının erişebildiği etkin modeller arasından her aile
-için bir model seçer. Gerçek anahtarı sohbete, kaynak koda veya loglara
+bırakılırsa Nora, allowlist içindeki erişilebilir etkin modeller arasından her
+aile için bir model seçer. Gerçek anahtarı sohbete, kaynak koda veya loglara
 koymayın.
+
+`ANTHROPIC_ALLOWED_MODEL_IDS`, yönetici panelinde listelenmesine ve Nora'nın
+kullanmasına izin verilen Haiku/Sonnet model ID'lerini virgülle ayırarak
+belirtir. `.env.example` içindeki örnek listeyi ihtiyacınıza göre düzenleyin.
+Allowlist boşsa hiçbir Claude modeli listelenmez; Gemini etkin modelleri varsa
+sohbet Gemini üzerinden devam edebilir.
+
+Gemini'yi kullanmak isterseniz Google AI Studio'dan aldığınız anahtarı
+`.env` içindeki `GEMINI_API_KEY` alanına ekleyin. `GEMINI_ALLOWED_MODEL_IDS`,
+virgülle ayrılmış Gemini model ID allowlist'idir; örnek dosyada Gemini 4
+Hydrogen, Gemini 3.8 Flash, Gemini 3.6 Flash, Gemini 3.5 Flash Lite ve Gemini
+3.1 Flash Lite tanımlıdır. Yönetici panelinde kullanılacak Gemini modelleri
+ayrı ayrı checkbox ile seçilir; seçim uygulama
+veritabanındaki ayarlarda saklanır. Allowlist
+boşsa Gemini modeli listelenmez. Anahtar
+yönetici panelinden girilmiyor ve tarayıcıya gönderilmiyor; panel yalnızca
+anahtarın yapılandırılıp yapılandırılmadığını gösterir. **AI sağlayıcıları ve
+modeller** kartından Haiku ve Sonnet modellerini ayrı ayrı açıp kapatabilir,
+birden fazla Gemini modeli seçebilir ve Claude etkin olduğunda Gemini'nin basit
+isteklerde öncelikli olmasını belirleyebilirsiniz. Claude etkin olduğunda Gemini
+basit/düşük riskli isteklerde kullanılır; seçili modeller sırayla denenir ve
+API hatası veya model erişilemezliği halinde bir sonrakine geçilir. Seçili
+Gemini modellerinin tümü kullanılamazsa istek Claude'a yönlendirilir. Claude
+kapalıysa seçili Gemini modelleri, Gemini basit istek önceliği kapalı olsa da
+tüm karmaşıklıklarda kullanılır; modellerin tümü başarısız olursa sohbet yanıt
+üretemez. Gemini araç gerektiren bir yanıt üretirse araç çağrısı
+çalıştırılmadan Claude'a yükseltilir; bu nedenle Claude kapalıyken araç gerektiren
+işlemler çalıştırılamaz. Sohbet API'si yalnızca her iki sağlayıcıda da etkin model
+yoksa `503` döndürür.
 
 API anahtarını ve Haiku model çağrısını konsoldan doğrulamak için proje kökünde:
 
@@ -126,8 +155,9 @@ kullanılmalıdır.
 
 Sohbet oturumu, tarayıcının sakladığı `session_id` ile ayrılır. Ajan, yalnızca
 "bunu gönder", "önceki yanıt" veya "kaç para?" gibi önceki mesaja atıf yapan
-takip isteklerinde son iki konuşma turunu en fazla 5.000 karakterle Claude'a
-aktarır; bağımsız isteklerde geçmiş gönderilmez. Yerel geçmiş
+takip isteklerinde son iki konuşma turunu en fazla 5.000 karakterle etkin AI sağlayıcısına
+aktarır; bağımsız isteklerde geçmiş gönderilmez. Basit, araçsız istekler Gemini
+etkinse Gemini'ye; diğer istekler Claude'a yönlendirilir. Yerel geçmiş
 `workspace\nora.sqlite3` içinde tutulur, 30 günden eski kayıtlar
 temizlenir ve son 10 tur dışındaki kayıtlar oturum başına silinir. Bu dosya Git'e
 eklenmez.
@@ -235,10 +265,17 @@ içeriğini veya ham servis hata mesajlarını içermez; 90 günlük saklama ve
 heartbeat'i ve takılmış e-posta sayısını `GET /api/v1/admin/operations`
 üzerinden inceleyebilir. Yeni kayıtlar geçmişe dönük veri oluşturmaz; özellik
 yalnızca devreye alındıktan sonraki işlemleri izler.
-Komuta Merkezi'nin gelen posta kartı kuyruğu ve son 10 sistem işlemini canlı
-yeniler; posta adımları ayrıca API sunucusunun CMD penceresine güvenli özetlerle
-yazılır. İşleme hatası alan iletiler sırayı bloke etmez ve beş dakika sonra
-yeniden denenir; gövde, konu ve alıcı adresleri operasyon günlüğüne eklenmez.
+Komuta Merkezi, sistem özetinin hemen altında son 24 saat AI kullanımını ve
+token kullanımı kaydedilmiş son 50 AI API çağrısını gösterir. Çağrı listesi
+tam genişlikte her çağrı için saat/tarih, model ve girdi/çıktı/toplam token
+sayılarını gösterir; sayfa yenilenmeden beş saniyede bir güncellenir. Prompt ve
+yanıt içeriği listede saklanmaz. Sistem işlem günlüğü ayrı bir kartta son 100
+hareket olarak gösterilir ve beş saniyede bir yenilenir. Gelen posta kartındaki
+kuyruk özeti de aynı aralıkta güncellenir; gelen talepler listesinin kendi
+scroll alanı vardır. Posta adımları ayrıca API sunucusunun CMD penceresine
+güvenli özetlerle yazılır. İşleme hatası alan iletiler sırayı bloke etmez ve
+beş dakika sonra yeniden denenir; gövde, konu ve alıcı adresleri operasyon
+günlüğüne eklenmez.
 Yavaş `sheets.metadata` çağrıları için Python istemcisinin yanıt bekleme süresi
 180 saniyedir (bağlantı kurma sınırı 10 saniye); diğer GAS çağrılarında 60 saniye
 uygulanır. Bu süreler yalnızca istemci beklemesini değiştirir, GAS limitlerini değil.
@@ -301,12 +338,12 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 - Dosya adı araması etkin, ancak başka dosyaların içeriğini açma, ID/metadata görme veya genel içerik taraması kapalıdır. İçerik erişimi yalnızca dinamik SQLite izin kayıtlarıyla sınırlıdır.
 - Dış alıcıya mail gönderilemez.
 - Yeni yazma ve dinamik özellikler operatör onayı ile ilerler.
-- Komuta Merkezi `/api/v1/claude/models` uç noktası veya MCP'deki `list_claude_models` aracıyla API anahtarının erişebildiği etkin Claude modellerini listeler.
+- Komuta Merkezi `/api/v1/claude/models` uç noktası ve MCP'deki `list_claude_models` aracı yalnızca `ANTHROPIC_ALLOWED_MODEL_IDS` içindeki etkin modelleri listeler. Allowlist boşsa Claude model listesi boş döner.
 
 ## Claude model yönlendirme ve token kullanımı
 
 - Selamlaşmalar, basit aritmetik ve kısa tanım soruları Haiku'ya; diğer standart, karmaşık, belirsiz veya araç gerektiren işler Sonnet'e yönlendirilir. Haiku'nun araç çağrısı önermesi halinde araç çalıştırılmadan önce istek Sonnet ile yeniden değerlendirilir.
-- Nora, Anthropic Models API'den erişilebilir etkin modelleri ve API'nin sağladığı model ailesi bilgisini alır. Basit istekte Haiku yoksa normal sohbet Sonnet'e düşer; `.env` içinde Haiku ID'si sabitlenmiş ama erişilemiyorsa hata verir. İstenirse `.env` içindeki `ANTHROPIC_HAIKU_MODEL` ve `ANTHROPIC_SONNET_MODEL` alanlarıyla erişilebilir model ID'leri sabitlenebilir.
+- Nora, Anthropic Models API'den erişilebilir etkin modelleri alır ancak yalnızca `ANTHROPIC_ALLOWED_MODEL_IDS` içinde olan Haiku/Sonnet ID'lerini kullanır. Basit istekte izinli Haiku yoksa izinli Sonnet'e düşer; diğer isteklerde izinli Sonnet, yoksa izinli Haiku kullanılır. `.env` içindeki `ANTHROPIC_HAIKU_MODEL` ve `ANTHROPIC_SONNET_MODEL` alanları allowlist içindeki tercih edilen modeli belirleyebilir.
 - Claude Messages API'nin her yanıtındaki `usage.input_tokens` ve `usage.output_tokens` değerleri `workspace\nora.sqlite3` içinde model ve çağrı zamanı ile saklanır. Yönetici paneli sistem geneli ve IP bazında son 24 saatin input/output/toplam token sayılarını gösterir; prompt ve yanıt içerikleri token kayıtlarına eklenmez.
 - Yerel sayaç yalnızca bu Nora örneğinin API yanıtlarından alınan token kullanımını gösterir; Anthropic hesabının bakiyesi, diğer istemcilerin kullanımı veya kesin fatura tutarı değildir. Kota/bakiye ve ücretlendirme için Anthropic Console'u kullanın.
 

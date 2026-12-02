@@ -145,6 +145,21 @@ class ClaudeModelRouterTests(unittest.TestCase):
             self.assertEqual(usage["byModel"][0]["model"], HAIKU["id"])
             self.assertEqual(router.usage_by_client_ip()[0]["ip"], "192.0.2.12")
 
+    def test_recent_calls_lists_each_model_call_individually(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            router = self.make_router(Path(temporary) / "usage.sqlite3")
+            router.record_usage(HAIKU["id"], 12, 8)
+            router.record_usage(SONNET["id"], 30, 10)
+
+            calls = router.recent_calls(limit=50)
+
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0]["model"], SONNET["id"])
+            self.assertEqual(calls[0]["inputTokens"], 30)
+            self.assertEqual(calls[0]["outputTokens"], 10)
+            self.assertEqual(calls[0]["tokens"], 40)
+            self.assertEqual(calls[1]["model"], HAIKU["id"])
+
     def test_usage_migration_keeps_legacy_rows_out_of_claude_totals(self):
         with tempfile.TemporaryDirectory() as temporary:
             db_path = Path(temporary) / "usage.sqlite3"

@@ -14,6 +14,7 @@ from nora.adapters.google_apps_script.mcp_bridge import (
 )
 from nora.api.dependencies import get_services, require_admin
 from nora.api.schemas.requests import (
+    AIProviderSettingsRequest,
     AdminCapabilityRequest,
     AdminContactImportRequest,
     AdminIdeaRequest,
@@ -109,6 +110,8 @@ async def status(services: AppServices = Depends(get_services)):
         client_usage[ranking] = [
             item for item in client_usage[ranking] if item["ip"] != admin_ip
         ]
+    ai_usage = services.agent.model_router.usage_summary()
+    ai_recent_calls = services.agent.model_router.recent_calls(limit=50)
     try:
         ping = await gas.call("ping")
     except Exception as error:
@@ -120,8 +123,8 @@ async def status(services: AppServices = Depends(get_services)):
     return {
         "gas": ping,
         "claudeConfigured": bool(settings.anthropic_api_key),
+        "aiAvailable": services.agent.model_router.has_enabled_models,
         "model": services.agent.active_model_name or services.agent.model_name,
-        "enabledModels": ["Haiku", "Sonnet"],
         "reminders": {
             "scheduler": "local",
             "workerRunning": services.reminder_store.is_worker_running(),
@@ -159,7 +162,10 @@ async def status(services: AppServices = Depends(get_services)):
         },
         "maintenance": services.maintenance_store.status(),
         "usage": {
-            "claudeLast24Hours": services.agent.model_router.usage_summary(),
+            "aiLast24Hours": ai_usage,
+            "aiRecentCalls": ai_recent_calls,
+            "claudeLast24Hours": ai_usage,
+            "claudeRecentCalls": ai_recent_calls,
             "claudeByIpLast24Hours": (
                 services.agent.model_router.usage_by_client_ip()
             ),
@@ -167,6 +173,39 @@ async def status(services: AppServices = Depends(get_services)):
         },
         "upperMindNotification": upper_mind_notification,
     }
+
+
+@router.get("/admin/claude/recent-calls", dependencies=[Depends(require_admin)])
+async def recent_claude_calls(services: AppServices = Depends(get_services)):
+    return {"calls": services.agent.model_router.recent_calls(limit=50)}
+
+
+@router.get("/admin/ai/recent-calls", dependencies=[Depends(require_admin)])
+async def recent_ai_calls(services: AppServices = Depends(get_services)):
+    return {"calls": services.agent.model_router.recent_calls(limit=50)}
+
+
+@router.get("/admin/ai-providers", dependencies=[Depends(require_admin)])
+async def ai_provider_settings(services: AppServices = Depends(get_services)):
+    return services.agent.model_router.provider_configuration()
+
+
+@router.put("/admin/ai-providers", dependencies=[Depends(require_admin)])
+async def update_ai_provider_settings(
+    body: AIProviderSettingsRequest,
+    services: AppServices = Depends(get_services),
+):
+    try:
+        gemini_model_ids = body.gemini_model_ids or (
+            [body.gemini_model_id] if body.gemini_model_id else []
+        )
+        return services.agent.model_router.update_provider_configuration(
+            enabled_claude_models=body.enabled_claude_models,
+            gemini_enabled=body.gemini_enabled,
+            gemini_model_ids=gemini_model_ids,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @router.post(

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, PropertyMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 
@@ -113,16 +113,44 @@ class MaintenanceAPITests(unittest.TestCase):
 
     def test_admin_can_still_use_chat_and_manage_maintenance(self):
         client = self.client("192.168.1.54")
-        with patch.object(
-            self.services.agent,
-            "chat",
-            new=AsyncMock(return_value={"answer": "Yönetici erişimi."}),
-        ) as agent_chat, patch.object(self.services.client_usage_store, "record"):
+        with (
+            patch.object(
+                self.services.agent,
+                "chat",
+                new=AsyncMock(return_value={"answer": "Yönetici erişimi."}),
+            ) as agent_chat,
+            patch.object(self.services.client_usage_store, "record"),
+            patch.object(
+                type(self.services.agent.model_router),
+                "has_enabled_models",
+                new_callable=PropertyMock,
+                return_value=True,
+            ),
+        ):
             response = client.post("/api/v1/chat", json={"message": "Durum?"})
 
         self.assertEqual(response.status_code, 200)
         agent_chat.assert_awaited_once()
         self.assertEqual(client.get("/api/v1/maintenance").status_code, 200)
+
+    def test_chat_is_unavailable_when_no_ai_models_are_enabled(self):
+        client = self.client("192.168.1.54")
+        with (
+            patch.object(self.services.agent, "chat", new=AsyncMock()) as agent_chat,
+            patch.object(self.services.client_usage_store, "record") as record_usage,
+            patch.object(
+                type(self.services.agent.model_router),
+                "has_enabled_models",
+                new_callable=PropertyMock,
+                return_value=False,
+            ),
+        ):
+            response = client.post("/api/v1/chat", json={"message": "Merhaba"})
+
+        self.assertEqual(response.status_code, 503)
+        self.assertTrue(response.json()["aiUnavailable"])
+        agent_chat.assert_not_awaited()
+        record_usage.assert_called_once()
 
     def test_public_status_reports_maintenance_message(self):
         response = self.client("192.168.1.55").get("/api/v1/maintenance/status")

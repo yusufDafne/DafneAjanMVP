@@ -4,7 +4,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, PropertyMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 
@@ -44,6 +44,9 @@ class AdminAccessTests(unittest.TestCase):
             "/api/v1/admin/sheets",
             "/api/v1/admin/contacts",
             "/api/v1/admin/operations",
+            "/api/v1/admin/claude/recent-calls",
+            "/api/v1/admin/ai/recent-calls",
+            "/api/v1/admin/ai-providers",
         ):
             with self.subTest(endpoint=endpoint):
                 self.assertEqual(client.get(endpoint).status_code, 403)
@@ -188,13 +191,23 @@ class AdminAccessTests(unittest.TestCase):
         )
         self.assertLess(
             page.text.index("Sistem Özeti"),
-            page.text.index(">Bakım modu<"),
+            page.text.index("Son 24 saat AI kullanımı"),
         )
+        self.assertLess(
+            page.text.index("Son 24 saat AI kullanımı"),
+            page.text.index("Son 50 AI API isteği"),
+        )
+        self.assertIn('id="operationActivityFeed"', page.text)
+        self.assertIn("Sistem içi hareketler (son 100)", page.text)
         self.assertIn("id=\"mailDraftCard\"", page.text)
         self.assertIn('id="adminPlanForm"', page.text)
         self.assertIn('id="adminSheetForm"', page.text)
         self.assertIn('id="sheetDiscoveryAiIntensity"', page.text)
         self.assertIn('id="sheetDiscoveryOverview"', page.text)
+        self.assertIn('id="aiProviderCard"', page.text)
+        self.assertIn('id="claudeModelChoices"', page.text)
+        self.assertIn('id="geminiEnabled"', page.text)
+        self.assertIn('id="geminiModelChoices"', page.text)
         client_usage = {
             "recent": [{"ip": "192.168.1.54"}, {"ip": "192.168.1.55"}],
             "mostActive": [{"ip": "192.168.1.54"}, {"ip": "192.168.1.55"}],
@@ -202,6 +215,19 @@ class AdminAccessTests(unittest.TestCase):
         }
         with (
             patch.object(admin_routes.gas, "call", new=AsyncMock(return_value={"ok": True})),
+            patch.object(
+                self.services.agent.model_router,
+                "recent_calls",
+                return_value=[{
+                    "id": 1,
+                    "model": "claude-haiku-5-5",
+                    "requestedAt": 1780304400.0,
+                    "inputTokens": 12,
+                    "outputTokens": 8,
+                    "tokens": 20,
+                    "clientIp": "192.0.1.10",
+                }],
+            ) as recent_calls,
             patch.object(
                 self.services.client_usage_store,
                 "summary",
@@ -212,11 +238,85 @@ class AdminAccessTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["gas"]["ok"])
         self.assertIn("usage", response.json())
+        self.assertIn("aiLast24Hours", response.json()["usage"])
+        self.assertIn("aiRecentCalls", response.json()["usage"])
         self.assertIn("claudeLast24Hours", response.json()["usage"])
+        self.assertEqual(
+            response.json()["usage"]["claudeRecentCalls"][0]["model"],
+            "claude-haiku-5-5",
+        )
+        recent_calls.assert_called_once_with(limit=50)
         self.assertIn("chatByIp", response.json()["usage"])
         self.assertEqual(
             [item["ip"] for item in response.json()["usage"]["chatByIp"]["recent"]],
             ["192.168.1.55"],
+        )
+
+    def test_admin_can_read_last_50_claude_calls(self):
+        client = self.client_for("192.168.1.54")
+        calls = [{
+            "id": 1,
+            "model": "claude-haiku-5-5",
+            "requestedAt": 1780304400.0,
+            "inputTokens": 12,
+            "outputTokens": 8,
+            "tokens": 20,
+        }]
+        with patch.object(
+            self.services.agent.model_router,
+            "recent_calls",
+            return_value=calls,
+        ) as recent_calls:
+            response = client.get("/api/v1/admin/claude/recent-calls")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"calls": calls})
+        recent_calls.assert_called_once_with(limit=50)
+
+    def test_admin_can_read_and_update_ai_provider_settings(self):
+        client = self.client_for("192.168.1.54")
+        config = {
+            "aiAvailable": True,
+            "claude": {"configured": True, "enabled": True, "models": []},
+            "gemini": {
+                "configured": False,
+                "enabled": False,
+                "modelIds": [],
+                "modelId": None,
+                "models": [],
+            },
+        }
+        with (
+            patch.object(
+                self.services.agent.model_router,
+                "provider_configuration",
+                return_value=config,
+            ) as get_settings,
+            patch.object(
+                self.services.agent.model_router,
+                "update_provider_configuration",
+                return_value=config,
+            ) as update_settings,
+        ):
+            response = client.get("/api/v1/admin/ai-providers")
+            updated = client.put(
+                "/api/v1/admin/ai-providers",
+                json={
+                    "enabledClaudeModels": ["claude-haiku-5-5"],
+                    "geminiEnabled": False,
+                    "geminiEnabledModelIds": ["gemini-3.1-flash-lite"],
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), config)
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.json(), config)
+        get_settings.assert_called_once_with()
+        update_settings.assert_called_once_with(
+            enabled_claude_models=["claude-haiku-5-5"],
+            gemini_enabled=False,
+            gemini_model_ids=["gemini-3.1-flash-lite"],
         )
 
     def test_admin_can_select_discovery_intensity_and_invalid_values_are_rejected(self):
@@ -399,6 +499,12 @@ class AdminAccessTests(unittest.TestCase):
                 ),
             ),
             patch.object(self.services.client_usage_store, "record"),
+            patch.object(
+                type(self.services.agent.model_router),
+                "has_enabled_models",
+                new_callable=PropertyMock,
+                return_value=True,
+            ),
         ):
             response = client.post("/api/v1/chat", json={"message": "Merhaba"})
         self.assertEqual(response.status_code, 200)
@@ -619,6 +725,12 @@ class AdminAccessTests(unittest.TestCase):
                     ),
                 ),
                 patch.object(self.services.client_usage_store, "record"),
+                patch.object(
+                    type(self.services.agent.model_router),
+                    "has_enabled_models",
+                    new_callable=PropertyMock,
+                    return_value=True,
+                ),
             ):
                 response = client.post("/api/v1/chat", json={"message": "Selam"})
             self.assertEqual(response.status_code, 200)

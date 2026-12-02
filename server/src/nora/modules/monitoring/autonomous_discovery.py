@@ -222,7 +222,7 @@ class AutonomousSheetDiscoveryWorker:
         notify_ai_quota: Callable[..., Awaitable[dict]] | None = None,
         *,
         maintenance_active: Callable[[], bool] | None = None,
-        reviewer_enabled: bool = True,
+        reviewer_enabled: bool | Callable[[], bool] = True,
         plans_dir: Path | None = None,
         context_index: SheetContextIndex | None = None,
         record_context_mismatch: Callable[[dict], None] | None = None,
@@ -251,6 +251,11 @@ class AutonomousSheetDiscoveryWorker:
         self._template_index_job: dict | None = None
         self.running = False
         self.last_cycle: dict | None = None
+
+    def _reviewer_is_enabled(self) -> bool:
+        if callable(self.reviewer_enabled):
+            return self.reviewer_enabled()
+        return self.reviewer_enabled
 
     async def run_once(
         self,
@@ -294,7 +299,7 @@ class AutonomousSheetDiscoveryWorker:
                 )
                 if (
                     has_sources
-                    and self.reviewer_enabled
+                    and self._reviewer_is_enabled()
                     and self.strategy_recommender is not None
                 )
                 else False
@@ -916,7 +921,7 @@ class AutonomousSheetDiscoveryWorker:
             job["aiReviewSkippedSources"] += 1
             job["aiReviewStatus"] = "disabled"
             return
-        if not self.reviewer_enabled or self.context_reviewer is None:
+        if not self._reviewer_is_enabled() or self.context_reviewer is None:
             job["aiReviewSkippedSources"] += 1
             job["aiReviewStatus"] = "skipped_api_unavailable"
             LOGGER.info(
@@ -1726,7 +1731,7 @@ class AutonomousSheetDiscoveryWorker:
         self,
         run_date: str,
     ) -> tuple[int, int, str | None]:
-        if not self.reviewer_enabled:
+        if not self._reviewer_is_enabled():
             return 0, 0, None
         reviewed = 0
         failures = 0

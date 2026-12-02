@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 
@@ -73,6 +73,12 @@ class ProcurementLatestAgentTests(unittest.TestCase):
                         "access": "shared_with_requested_contact",
                     },
                 ) as gas_call,
+                patch.object(
+                    type(agent.model_router),
+                    "has_enabled_models",
+                    new_callable=PropertyMock,
+                    return_value=True,
+                ),
             ):
                 result = asyncio.run(
                     agent.chat("Raporu oluştur ve Yusuf ile paylaş", "browser-session")
@@ -169,6 +175,12 @@ class ProcurementLatestAgentTests(unittest.TestCase):
                         },
                     },
                 ) as gas_call,
+                patch.object(
+                    type(agent.model_router),
+                    "has_enabled_models",
+                    new_callable=PropertyMock,
+                    return_value=True,
+                ),
             ):
                 result = asyncio.run(
                     agent.chat("En son alım ne, kaç para?", "browser-session")
@@ -270,6 +282,12 @@ class ProcurementLatestAgentTests(unittest.TestCase):
                         "nonEmptyCellsOnLatestPopulatedDate": 1,
                     },
                 ) as gas_call,
+                patch.object(
+                    type(agent.model_router),
+                    "has_enabled_models",
+                    new_callable=PropertyMock,
+                    return_value=True,
+                ),
             ):
                 result = asyncio.run(
                     agent.chat(

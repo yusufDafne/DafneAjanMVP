@@ -14,9 +14,9 @@ from typing import Any
 
 import httpx
 from anthropic import Anthropic
+from nora.adapters.provider_model_router import AIModelRouter
 from nora.adapters.claude.messages import types
 from nora.adapters.claude.model_router import (
-    ClaudeModelRouter,
     classify_request,
     estimate_request_tokens,
 )
@@ -170,8 +170,8 @@ def sanitize_public_answer(answer: str) -> str:
 
 class AgentEngine:
     def __init__(self):
-        self.model_name = "Claude Haiku/Sonnet automatic routing"
-        self.model_router = ClaudeModelRouter()
+        self.model_name = "Claude Haiku/Sonnet with optional Gemini routing"
+        self.model_router = AIModelRouter()
         self.development_ideas = DevelopmentIdeaStore()
         self.capability_store = AgentCapabilityStore()
         self.admin_registry = AdminRegistryStore()
@@ -221,10 +221,26 @@ class AgentEngine:
             for candidate in response.candidates
             for part in candidate.content.parts
         )
+        selected_provider = self.model_router.model_provider(selected_model)
         if (
-            complexity == "simple"
-            and has_tool_call
-            and self.model_router.model_family(client, selected_model) == "haiku"
+            has_tool_call
+            and selected_provider == "gemini"
+            and not self.model_router.has_enabled_claude_models
+        ):
+            raise RuntimeError(
+                "Gemini proposed a tool call, but no Claude model is enabled "
+                "to review it"
+            )
+        if (
+            has_tool_call
+            and (
+                selected_provider == "gemini"
+                or (
+                    complexity == "simple"
+                    and self.model_router.model_family(client, selected_model)
+                    == "haiku"
+                )
+            )
         ):
             response, selected_model = self.model_router.generate_content(
                 client=client,
@@ -893,8 +909,7 @@ class AgentEngine:
             )
 
     async def review_development_ideas(self, ideas: list[dict]) -> dict:
-        if not self.api_key:
-            raise RuntimeError("ANTHROPIC_API_KEY is not configured")
+        self.model_router.ensure_claude_available()
         if not ideas:
             raise ValueError("At least one development idea is required")
 
@@ -986,8 +1001,7 @@ class AgentEngine:
         source: dict,
         summary: dict,
     ) -> dict:
-        if not self.api_key:
-            raise RuntimeError("ANTHROPIC_API_KEY is not configured")
+        self.model_router.ensure_claude_available()
         if not isinstance(source, dict) or not isinstance(summary, dict):
             raise ValueError("Discovery review inputs must be objects")
 
@@ -1085,8 +1099,7 @@ class AgentEngine:
         self,
         evidence: dict,
     ) -> dict:
-        if not self.api_key:
-            raise RuntimeError("ANTHROPIC_API_KEY is not configured")
+        self.model_router.ensure_claude_available()
         if not isinstance(evidence, dict):
             raise ValueError("Discovery context evidence must be an object")
         tabs = evidence.get("tabs")
@@ -1296,8 +1309,7 @@ class AgentEngine:
         purpose: str,
         max_estimated_tokens: int | None = None,
     ) -> dict:
-        if not self.api_key:
-            raise RuntimeError("ANTHROPIC_API_KEY is not configured")
+        self.model_router.ensure_claude_available()
         if not isinstance(metrics, dict) or purpose not in {
             "next_manual",
             "nightly",
@@ -1458,8 +1470,7 @@ class AgentEngine:
         }
 
     async def draft_inbound_email_reply(self, message: dict) -> dict:
-        if not self.api_key:
-            raise RuntimeError("ANTHROPIC_API_KEY is not configured")
+        self.model_router.ensure_claude_available()
         if not isinstance(message, dict):
             raise ValueError("Inbound email must be an object")
 
@@ -2141,15 +2152,15 @@ class AgentEngine:
                 )
             self.pending_contact_choices.pop(session_id, None)
 
-        current_service = "Claude"
-        if not self.api_key:
-            await self.notify_upper_mind("capability_exhausted", "Claude")
+        current_service = "AI"
+        if not self.model_router.has_enabled_models:
+            await self.notify_upper_mind("capability_exhausted", "AI")
             if email_mode:
                 raise RuntimeError("Email request processing is unavailable")
-            answer = "ANTHROPIC_API_KEY ayarlanmadı. .env dosyasını yapılandırın."
+            answer = "AI kullanılamıyor: etkin bir Claude veya Gemini modeli yok."
         else:
             try:
-                client = Anthropic(api_key=self.api_key)
+                client = Anthropic(api_key=self.api_key) if self.api_key else None
                 function_declarations = [
                         types.FunctionDeclaration(
                             name="find_registered_sources",
@@ -3460,7 +3471,7 @@ class AgentEngine:
                     if getattr(part, "text", None)
                 ).strip()
                 if not answer:
-                    raise RuntimeError("Claude yanıtında gösterilebilir metin yok")
+                    raise RuntimeError("AI yanıtında gösterilebilir metin yok")
             except Exception as error:
                 if email_mode:
                     self.last_trace.append({
@@ -3474,7 +3485,7 @@ class AgentEngine:
                     await self.notify_upper_mind(category, current_service)
                 if email_mode:
                     raise
-                answer = f"Claude API çağrısı başarısız oldu: {error}"
+                answer = f"AI isteği başarısız oldu: {error}"
 
         return self.response(answer, session_id, pending_emails, message)
 
