@@ -39,6 +39,7 @@ class AdminAccessTests(unittest.TestCase):
             "/api/v1/escalations",
             "/api/v1/gmail/drafts",
             "/api/v1/gmail/requests",
+            "/api/v1/gmail/requests/message-1",
             "/api/v1/admin/plans",
             "/api/v1/admin/sheets",
             "/api/v1/admin/contacts",
@@ -66,7 +67,19 @@ class AdminAccessTests(unittest.TestCase):
         self.assertEqual(
             client.post(
                 "/api/v1/gmail/drafts/example/send",
-                json={"approval_id": "example", "approved": True},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/v1/gmail/requests/message-1/reply",
+                json={"subject": "Re: Test", "body": "Yanıt"},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/v1/gmail/requests/message-1/dismiss",
             ).status_code,
             403,
         )
@@ -167,6 +180,17 @@ class AdminAccessTests(unittest.TestCase):
         self.assertIn("id=\"scheduledMailDrafts\"", page.text)
         self.assertIn("id=\"mailRequestHistory\"", page.text)
         self.assertIn("id=\"scanMailNow\"", page.text)
+        self.assertIn("id=\"system\"", page.text)
+        self.assertIn("İncele", page.text)
+        self.assertLess(
+            page.text.index("Gelen posta kontrolü ve inceleme"),
+            page.text.index("Sistem Özeti"),
+        )
+        self.assertLess(
+            page.text.index("Sistem Özeti"),
+            page.text.index(">Bakım modu<"),
+        )
+        self.assertIn("id=\"mailDraftCard\"", page.text)
         self.assertIn('id="adminPlanForm"', page.text)
         self.assertIn('id="adminSheetForm"', page.text)
         self.assertIn('id="sheetDiscoveryAiIntensity"', page.text)

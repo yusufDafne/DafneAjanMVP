@@ -542,7 +542,6 @@ async def deliver_reminder_via_gas(task: dict) -> dict:
             "to": task["recipient"],
             "subject": task["subject"],
             "body": task["body"],
-            "approved": True,
         },
     )
 

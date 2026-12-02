@@ -154,7 +154,7 @@ async def status(services: AppServices = Depends(get_services)):
             "pollIntervalMinutes": "0-23 random (30-second minimum)",
             "processingWindow": "Her gün 08:30–19:00 (sunucu yerel saati)",
             "draftPlanningTime": "08:30 daily safety pass",
-            "sendingPolicy": "operator_approval_required",
+            "sendingPolicy": "verified_internal_recipient_direct_send",
             **services.scheduled_mail_store.status(),
             **services.morning_mail_worker.status(),
         },

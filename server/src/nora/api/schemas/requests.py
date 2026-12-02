@@ -12,9 +12,9 @@ class ClaspDeployRequest(BaseModel):
     approved: bool
 
 
-class GmailSendRequest(BaseModel):
-    approval_id: str
-    approved: bool
+class GmailReviewReplyRequest(BaseModel):
+    subject: str = Field(min_length=1, max_length=255)
+    body: str = Field(min_length=1, max_length=6000)
 
 
 class ManualMaintenanceRequest(BaseModel):

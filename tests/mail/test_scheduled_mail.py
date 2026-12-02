@@ -11,7 +11,11 @@ from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 
-from nora.modules.mail.scheduled_mail import MorningMailWorker, ScheduledMailStore
+from nora.modules.mail.scheduled_mail import (
+    MorningMailWorker,
+    ScheduledMailStore,
+    _bounded_thread_history,
+)
 from nora.modules.administration.maintenance_mode import MaintenanceStore
 from nora.modules.planning.development_backlog import DevelopmentIdeaStore
 
@@ -202,6 +206,7 @@ class ScheduledMailStoreTests(unittest.TestCase):
     def test_draft_requires_exact_internal_sender_and_send_can_only_be_claimed_once(self):
         self.store.record_inbox_messages([{
             "messageId": "msg-1",
+            "threadId": "thread-draft",
             "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
             "subject": "Durum",
             "date": "2026-06-01T07:00:00Z",
@@ -224,6 +229,7 @@ class ScheduledMailStoreTests(unittest.TestCase):
         )
         claimed = self.store.claim_draft_send(draft["approval_id"])
         self.assertEqual(claimed["status"], "SENDING")
+        self.assertEqual(claimed["thread_id"], "thread-draft")
         with self.assertRaisesRegex(ValueError, "missing, sending"):
             self.store.claim_draft_send(draft["approval_id"])
         self.store.mark_draft_sent(draft["approval_id"])
@@ -232,6 +238,92 @@ class ScheduledMailStoreTests(unittest.TestCase):
             "SENT",
         )
         self.assertEqual(self.store.pending_inbound(), [])
+
+    def test_admin_review_reply_moves_to_sent_and_replied(self):
+        self.store.record_inbox_messages([{
+            "messageId": "msg-review",
+            "threadId": "thread-review",
+            "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+            "subject": "Rapor",
+            "date": "2026-06-01T07:00:00Z",
+            "body": "İncelenmesi gereken ileti.",
+        }])
+        self.store.save_inbound_body(
+            "msg-review",
+            "İncelenmesi gereken ileti.",
+        )
+        self.store.mark_processing_started("msg-review")
+        self.store.set_inbound_status("msg-review", "NEEDS_REVIEW")
+        self.store.finish_processing(
+            "msg-review",
+            "NEEDS_REVIEW",
+            "unsafe_thread_recipients_require_review",
+        )
+
+        review = self.store.get_review_request("msg-review")
+        self.assertEqual(review["body"], "İncelenmesi gereken ileti.")
+        with self.assertRaisesRegex(ValueError, "gövdesi boş"):
+            self.store.create_review_reply_draft(
+                "msg-review",
+                "Re: Rapor",
+                "",
+            )
+
+        draft = self.store.create_review_reply_draft(
+            "msg-review",
+            "Re: Rapor",
+            "İletiyi inceledim.",
+        )
+
+        self.assertEqual(draft["to_email"], "yusufakcakaya@dafneconstruction.com")
+        self.assertEqual(draft["thread_id"], "thread-review")
+        self.assertEqual(draft["status"], "AWAITING_APPROVAL")
+        self.store.claim_draft_send(draft["approval_id"])
+        self.store.mark_review_reply_sent(draft["approval_id"])
+        self.assertEqual(
+            self.store.get_draft(draft["approval_id"])["status"],
+            "SENT",
+        )
+        self.assertIsNone(self.store.get_review_request("msg-review"))
+        request = self.store.list_inbound_requests()[0]
+        self.assertEqual(request["work_status"], "REPLIED")
+        self.assertEqual(request["outcome"], "admin_review_reply_sent")
+
+    def test_admin_review_can_dismiss_and_external_messages_are_not_exposed(self):
+        self.store.record_inbox_messages([{
+            "messageId": "msg-review-dismiss",
+            "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+            "subject": "Gereksiz",
+            "date": "2026-06-01T07:00:00Z",
+            "body": "Gözden geçirilecek ileti.",
+        }])
+        self.store.mark_processing_started("msg-review-dismiss")
+        self.store.set_inbound_status("msg-review-dismiss", "NEEDS_REVIEW")
+        self.store.finish_processing(
+            "msg-review-dismiss",
+            "NEEDS_REVIEW",
+            "escalated_for_review",
+        )
+        self.store.dismiss_review_request("msg-review-dismiss")
+        self.assertIsNone(self.store.get_review_request("msg-review-dismiss"))
+        dismissed = self.store.list_inbound_requests()[0]
+        self.assertEqual(dismissed["work_status"], "IGNORED")
+        self.assertEqual(dismissed["outcome"], "admin_review_dismissed")
+
+        self.store.record_inbox_messages([{
+            "messageId": "msg-external-review",
+            "from": "Outside <outside@example.com>",
+            "subject": "External",
+            "date": "2026-06-01T08:00:00Z",
+        }])
+        self.store.mark_processing_started("msg-external-review")
+        self.store.set_inbound_status("msg-external-review", "NEEDS_REVIEW")
+        self.store.finish_processing(
+            "msg-external-review",
+            "NEEDS_REVIEW",
+            "escalated_for_review",
+        )
+        self.assertIsNone(self.store.get_review_request("msg-external-review"))
 
     def test_external_reply_creates_admin_approval_draft(self):
         self.store.record_inbox_messages([{
@@ -460,7 +552,15 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
                 "Gizli talep metni",
             )
             gas = type("Gas", (), {})()
-            gas.call = AsyncMock()
+            gas.call = AsyncMock(return_value=[{
+                "messageId": "msg-reply-failure",
+                "threadId": "msg-reply-failure",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Rapor",
+                "body": "Gizli talep metni",
+                "threadHistory": [],
+                "historyStatus": "empty",
+            }])
             reply_generator = AsyncMock(
                 side_effect=RuntimeError("sensitive exception text"),
             )
@@ -495,7 +595,56 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(process_failure["errorType"], "RuntimeError")
             self.assertNotIn("sensitive exception text", str(events))
             self.assertNotIn("Gizli talep metni", str(events))
-            gas.call.assert_not_awaited()
+            gas.call.assert_awaited_once()
+
+    def test_thread_history_is_ordered_deduplicated_and_bounded(self):
+        history = [
+            {
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Status",
+                "date": f"2026-06-01T0{index}:00:00Z",
+                "to": "",
+                "cc": "",
+                "body": "x" * 2000,
+            }
+            for index in range(8)
+        ]
+        history.extend([
+            {
+                **history[-1],
+                "messageId": "current",
+                "body": "CURRENT_SENTINEL",
+                "date": "2026-06-01T09:00:00Z",
+            },
+            {
+                **history[0],
+                "messageId": "latest",
+                "date": "2026-06-01T10:00:00Z",
+                "body": "latest context",
+            },
+        ])
+
+        bounded = _bounded_thread_history(
+            history,
+            current_message_id="current",
+            current_body="current body",
+        )
+
+        self.assertLessEqual(len(bounded), 8)
+        self.assertEqual(
+            [item["date"] for item in bounded],
+            sorted(item["date"] for item in bounded),
+        )
+        self.assertNotIn("CURRENT_SENTINEL", str(bounded))
+        self.assertEqual(bounded[-1]["body"], "latest context")
+        self.assertLessEqual(
+            len("current body") + sum(
+                len(value)
+                for item in bounded
+                for value in item.values()
+            ),
+            12000,
+        )
 
     async def test_message_fetch_failure_defers_entire_batch(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1204,7 +1353,289 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["sentInternalCount"], 1)
             self.assertEqual(store.list_pending_drafts(), [])
             self.assertEqual(gas.call.await_args_list[-1].args[0], "gmail_send_email")
-            self.assertTrue(gas.call.await_args_list[-1].args[1]["approved"])
+            self.assertNotIn("approved", gas.call.await_args_list[-1].args[1])
+
+    async def test_thread_context_reaches_model_and_reply_all_stays_in_thread(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = ScheduledMailStore(Path(temporary) / "mail.sqlite3")
+            store.record_inbox_messages([{
+                "messageId": "msg-thread-current",
+                "threadId": "thread-77",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Mesai raporu",
+                "date": "2026-06-01T10:00:00Z",
+            }])
+            fetched_current = {
+                "messageId": "msg-thread-current",
+                "threadId": "thread-77",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Mesai raporu",
+                "date": "2026-06-01T10:00:00Z",
+                "to": "Nora <nora@dafneconstruction.com>",
+                "cc": "Ekip <team@dafneconstruction.com>",
+                "body": "Kasım ayında en çok mesai yapan kim?",
+                "selfAddresses": ["nora@dafneconstruction.com"],
+                "historyStatus": "available",
+                "threadRecipientStatus": "verified",
+                "threadHistory": [
+                    {
+                        "messageId": "msg-thread-current",
+                        "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                        "subject": "Mesai raporu",
+                        "date": "2026-06-01T10:00:00Z",
+                        "body": "Kasım ayında en çok mesai yapan kim?",
+                    },
+                    {
+                        "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                        "subject": "Puantaj",
+                        "date": "2026-06-01T08:00:00Z",
+                        "body": "Önceki bağlam.",
+                    },
+                    {
+                        "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                        "subject": "Puantaj",
+                        "date": "2026-06-01T09:00:00Z",
+                        "body": "Daha yeni bağlam.",
+                    },
+                ],
+            }
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(side_effect=[
+                [fetched_current],
+                {"sent": True},
+            ])
+            reply_generator = AsyncMock(return_value={
+                "decision": "draft",
+                "subject": "Re: Mesai raporu",
+                "body": "Raporu kontrol ettim.",
+            })
+            worker = MorningMailWorker(gas, store, reply_generator)
+
+            result = await worker.draft_replies(
+                scheduled=False,
+                current_time=datetime(2026, 6, 1, 13, 0).astimezone(),
+            )
+
+            generated_message = reply_generator.await_args.args[0]
+            sent_params = gas.call.await_args_list[1].args[1]
+            self.assertEqual(result["sentInternalCount"], 1)
+            self.assertEqual(
+                [item["body"] for item in generated_message["thread_history"]],
+                ["Önceki bağlam.", "Daha yeni bağlam."],
+            )
+            self.assertEqual(sent_params["threadId"], "thread-77")
+            self.assertTrue(sent_params["replyAll"])
+            self.assertNotIn("approved", sent_params)
+            self.assertEqual(
+                gas.call.await_args_list[0].args[1]["messages"],
+                [{"messageId": "msg-thread-current", "threadId": "thread-77"}],
+            )
+            events = store.operation_log.recent(
+                since_seconds=90 * 24 * 60 * 60,
+            )
+            self.assertIn(
+                ("inbound_email.thread_context.fetch", "succeeded"),
+                [(event["operation"], event["status"]) for event in events],
+            )
+            self.assertIn(
+                ("inbound_email.send_reply", "succeeded"),
+                [(event["operation"], event["status"]) for event in events],
+            )
+            self.assertNotIn("Önceki bağlam.", str(events))
+
+    async def test_external_group_recipient_routes_internal_reply_to_review(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = ScheduledMailStore(Path(temporary) / "mail.sqlite3")
+            store.record_inbox_messages([{
+                "messageId": "msg-unsafe-group",
+                "threadId": "thread-unsafe",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Rapor",
+                "date": "2026-06-01T10:00:00Z",
+            }])
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(return_value=[{
+                "messageId": "msg-unsafe-group",
+                "threadId": "thread-unsafe",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Rapor",
+                "date": "2026-06-01T10:00:00Z",
+                "to": "Nora <nora@dafneconstruction.com>",
+                "cc": "Outside <outside@example.com>",
+                "body": "Lütfen raporu paylaş.",
+                "selfAddresses": ["nora@dafneconstruction.com"],
+                "historyStatus": "available",
+                "threadRecipientStatus": "unsafe",
+                "threadHistory": [],
+            }])
+            reply_generator = AsyncMock()
+            worker = MorningMailWorker(gas, store, reply_generator)
+
+            result = await worker.draft_replies(
+                scheduled=False,
+                current_time=datetime(2026, 6, 1, 13, 0).astimezone(),
+            )
+
+            request = store.list_inbound_requests()[0]
+            self.assertEqual(result["sentInternalCount"], 0)
+            self.assertEqual(request["work_status"], "NEEDS_REVIEW")
+            self.assertEqual(
+                request["outcome"],
+                "external_current_recipient",
+            )
+            self.assertEqual(gas.call.await_count, 1)
+            reply_generator.assert_not_awaited()
+
+    async def test_internal_sender_to_nora_gmail_address_is_replied_to_directly(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = ScheduledMailStore(Path(temporary) / "mail.sqlite3")
+            store.record_inbox_messages([{
+                "messageId": "msg-nora-gmail",
+                "threadId": "thread-nora-gmail",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Mesai",
+                "date": "2026-06-01T10:00:00Z",
+            }])
+            fetched = {
+                "messageId": "msg-nora-gmail",
+                "threadId": "thread-nora-gmail",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Mesai",
+                "date": "2026-06-01T10:00:00Z",
+                "to": "Nora <sistemyedeklemepmc@gmail.com>",
+                "cc": "",
+                "body": "Kasım mesai raporunu paylaşır mısın?",
+                "selfAddresses": ["sistemyedeklemepmc@gmail.com"],
+                "historyStatus": "unavailable",
+                "threadRecipientStatus": "unavailable",
+                "threadHistory": [],
+            }
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(side_effect=[
+                [fetched],
+                {"sent": True},
+            ])
+            reply_generator = AsyncMock(return_value={
+                "decision": "draft",
+                "subject": "Re: Mesai",
+                "body": "Raporu kontrol edip paylaşacağım.",
+            })
+            worker = MorningMailWorker(gas, store, reply_generator)
+
+            result = await worker.draft_replies(
+                scheduled=False,
+                current_time=datetime(2026, 6, 1, 13, 0).astimezone(),
+            )
+
+            request = store.list_inbound_requests()[0]
+            sent_params = gas.call.await_args_list[1].args[1]
+            self.assertEqual(result["sentInternalCount"], 1)
+            self.assertEqual(request["work_status"], "REPLIED")
+            self.assertEqual(sent_params["to"], "yusufakcakaya@dafneconstruction.com")
+            self.assertEqual(sent_params["threadId"], "thread-nora-gmail")
+            self.assertFalse(sent_params["replyAll"])
+            reply_generator.assert_awaited_once()
+
+    async def test_unavailable_thread_history_falls_back_to_saved_current_message(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = ScheduledMailStore(Path(temporary) / "mail.sqlite3")
+            store.record_inbox_messages([{
+                "messageId": "msg-history-missing",
+                "threadId": "thread-history-missing",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Rapor",
+                "date": "2026-06-01T10:00:00Z",
+                "body": "Güncel istek.",
+            }])
+            store.save_inbound_body(
+                "msg-history-missing",
+                "Güncel istek.",
+            )
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(side_effect=[
+                [],
+                {"sent": True},
+            ])
+            reply_generator = AsyncMock(return_value={
+                "decision": "draft",
+                "subject": "Re: Rapor",
+                "body": "Yanıt.",
+            })
+            worker = MorningMailWorker(gas, store, reply_generator)
+
+            result = await worker.draft_replies(
+                scheduled=False,
+                current_time=datetime(2026, 6, 1, 13, 0).astimezone(),
+            )
+
+            self.assertEqual(result["sentInternalCount"], 1)
+            self.assertEqual(
+                reply_generator.await_args.args[0]["body"],
+                "Güncel istek.",
+            )
+            self.assertEqual(
+                gas.call.await_args_list[1].args[1]["threadId"],
+                "thread-history-missing",
+            )
+            self.assertIn(
+                ("inbound_email.thread_context.fetch", "failed"),
+                [
+                    (event["operation"], event["status"])
+                    for event in store.operation_log.recent(
+                        since_seconds=90 * 24 * 60 * 60,
+                    )
+                ],
+            )
+
+    async def test_thread_fetch_error_keeps_saved_current_message_usable(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = ScheduledMailStore(Path(temporary) / "mail.sqlite3")
+            store.record_inbox_messages([{
+                "messageId": "msg-thread-fetch-error",
+                "threadId": "thread-fetch-error",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Rapor",
+                "date": "2026-06-01T10:00:00Z",
+            }])
+            store.save_inbound_body(
+                "msg-thread-fetch-error",
+                "İşlenecek mevcut ileti.",
+            )
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(side_effect=[
+                RuntimeError("GAS unavailable"),
+                {"sent": True},
+            ])
+            reply_generator = AsyncMock(return_value={
+                "decision": "draft",
+                "subject": "Re: Rapor",
+                "body": "Yanıt.",
+            })
+            worker = MorningMailWorker(gas, store, reply_generator)
+
+            result = await worker.draft_replies(
+                scheduled=False,
+                current_time=datetime(2026, 6, 1, 13, 0).astimezone(),
+            )
+
+            self.assertEqual(result["sentInternalCount"], 1)
+            self.assertEqual(
+                reply_generator.await_args.args[0]["body"],
+                "İşlenecek mevcut ileti.",
+            )
+            self.assertEqual(
+                gas.call.await_args_list[1].args[1]["threadId"],
+                "thread-fetch-error",
+            )
+            self.assertIn(
+                ("inbound_email.thread_context.fetch", "failed"),
+                [
+                    (event["operation"], event["status"])
+                    for event in store.operation_log.recent(
+                        since_seconds=90 * 24 * 60 * 60,
+                    )
+                ],
+            )
 
     async def test_external_feature_request_creates_draft_and_idea(self):
         with tempfile.TemporaryDirectory() as temporary:

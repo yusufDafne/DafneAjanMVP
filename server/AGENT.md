@@ -47,10 +47,18 @@ with `python -m nora.worker`.
 - Gmail polling remains 24/7 at its existing randomized interval, but inbound
   mail processing is limited to 08:30–19:00 in the server's local timezone and
   pauses during maintenance. Only internal senders receive one deferral
-  acknowledgement. Internal bodies are stored in SQLite for 90 days and then
-  erased; never copy raw bodies to audit/logs or agentic plans. Process internal
-  requests through existing chat tools as a non-admin user; preserve source
-  allowlists and approval gates. External mail stays on the admin review path
+  acknowledgement. Automatic replies fetch only the queued Gmail `threadId`;
+  at most 8 preceding messages and 12,000 combined body/context characters are
+  provided to the model, with the current message included once. If history is
+  empty or unavailable, continue with the current message and record the
+  outcome. Internal bodies are stored in SQLite for 90 days and then erased;
+  never copy raw bodies or thread content to audit/logs or agentic plans.
+  Process internal requests through existing chat tools as a non-admin user;
+  preserve the registered-source allowlist and its read-only access for normal
+  users, including Yusuf. Reply in the original thread; reply-all is automatic
+  only when current headers and thread participants verify an entirely
+  permitted internal recipient set and exclude Nora's own addresses. Otherwise
+  leave the message for review. External mail stays on the admin review path
   and its body is not stored. Capability gaps create bounded, privacy-safe
   plans in `workspace/agentic_plans/`; a plan is not execution approval.
 - Background discovery runs from 19:00–07:00 local time or while admin

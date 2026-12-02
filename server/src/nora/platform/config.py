@@ -33,7 +33,6 @@ class Settings:
     gemini_enabled_models: str
     gemini_model_quotas_json: str
     clasp_deploy_token: str
-    gmail_send_approval_token: str
 
 
 def load_settings() -> Settings:
@@ -56,7 +55,6 @@ def load_settings() -> Settings:
         gemini_enabled_models=os.getenv("GEMINI_ENABLED_MODELS", ""),
         gemini_model_quotas_json=os.getenv("GEMINI_MODEL_QUOTAS_JSON", ""),
         clasp_deploy_token=os.getenv("CLASP_DEPLOY_TOKEN", ""),
-        gmail_send_approval_token=os.getenv("GMAIL_SEND_APPROVAL_TOKEN", ""),
     )
 
 

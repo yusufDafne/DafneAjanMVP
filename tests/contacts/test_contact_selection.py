@@ -11,7 +11,7 @@ from nora.modules.conversations.agent_engine import AgentEngine
 
 
 class ContactSelectionTests(unittest.TestCase):
-    def test_short_numeric_reply_resolves_pending_recipient(self):
+    def test_short_numeric_reply_sends_to_selected_contact(self):
         agent = AgentEngine()
         agent.audit = lambda *args: None
         agent.pending_contact_choices["browser-session"] = {
@@ -30,11 +30,25 @@ class ContactSelectionTests(unittest.TestCase):
             "expiresAt": time.time() + 60,
         }
 
-        result = asyncio.run(agent.chat("2", "browser-session"))
+        with patch(
+            "nora.modules.conversations.agent_engine.gas.call",
+            new_callable=AsyncMock,
+            return_value={"sent": True},
+        ) as send:
+            result = asyncio.run(agent.chat("2", "browser-session"))
 
+        self.assertEqual(result["pendingEmails"], [])
+        self.assertIn("e-posta gönderildi", result["answer"])
         self.assertEqual(
-            result["pendingEmails"][0]["to"],
-            "yusufakcakaya@dafneconstruction.com",
+            send.await_args.args,
+            (
+                "gmail_send_email",
+                {
+                    "to": "yusufakcakaya@dafneconstruction.com",
+                    "subject": "Satın alma bilgisi",
+                    "body": "Bilgi notu.",
+                },
+            ),
         )
         self.assertFalse(agent.pending_contact_choices)
 

@@ -28,11 +28,20 @@ class InboundEmailProcessingTests(unittest.IsolatedAsyncioTestCase):
             "subject": "Rapor",
             "body": "Raporu kontrol et.",
             "affiliation": "internal",
+            "thread_history": [{
+                "from": "Yusuf",
+                "subject": "Önceki rapor",
+                "date": "2026-06-01T10:00:00Z",
+                "body": "Önceki ileti bağlamı.",
+            }],
         })
 
         kwargs = agent.chat.await_args.kwargs
         request = agent.chat.await_args.args[0]
         self.assertIn("Raporu kontrol et.", request)
+        self.assertIn("Önceki ileti bağlamı.", request)
+        self.assertIn("mevcut Gmail yazışma dizisindeki", request)
+        self.assertIn("Komuta Merkezi'nde taslak olduğunu söyleme", request)
         self.assertTrue(kwargs["public_user"])
         self.assertFalse(kwargs["admin_user"])
         self.assertFalse(kwargs["self_patch_enabled"])

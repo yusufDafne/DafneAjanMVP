@@ -36,7 +36,6 @@ class AgentIdentityEmailTests(unittest.TestCase):
             "to": "yusufakcakaya@dafneconstruction.com",
             "subject": "Durum",
             "body": "Merhaba <script>alert(1)</script>",
-            "approved": True,
         })
 
         self.assertIn("cid:agentAvatar", rendered["htmlBody"])

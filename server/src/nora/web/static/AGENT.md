@@ -5,6 +5,8 @@ Bu rehber `server/src/nora/web/static/` içindir; üst kurallar için
 
 - Arayüz `index.html` içinde HTML/CSS/JavaScript olarak tutulur; API alanlarıyla sözleşme değişirse `server/src/nora/api/` ve testleriyle eşleştir.
 - Admin alanı `ADMIN_PANEL_START` / `ADMIN_PANEL_END` bloğudur. Sunucu admin olmayanlara bu bloğu HTML'den kaldırır; admin kontrollerini dışarı taşırma.
+- Admin panelinde gelen posta kontrolü üstte tam genişlikte; sade sistem özeti ve kompakt bakım kontrolü onun altındaki yan yana kartlardadır. Diğer yönetim kartları devamında akar.
+- “İnceleme gerekli” iç e-postalarının gövdesini yalnızca admin panelindeki ayrıntı isteği gösterir. Admin yalnızca doğrulanmış iç göndericiye aynı thread'de doğrudan yanıt verebilir veya iletiyi yoksayabilir; belirsiz/dış katılımcılara otomatik gönderim yapılmaz. Gönderimde token veya ikinci onay isteme.
 - Kullanıcı sohbeti bakımda `503` alır; `{maintenance: true, answer: ...}` yanıtı kullanıcıya gösterilmeli ve normal hata gibi kaybolmamalı. Bakım banner'ı `/api/v1/maintenance/status`'tan gelir.
 - Üst akıl review geçmişi ve bakım kontrolleri admin-only uç noktalardan yüklenir; normal kullanıcı DOM'una özel panel/metric ekleme.
 - Nora'yı Besle formlarındaki plan/fikir/Sheet/kişi girişlerini kapalı badge/details bölümlerinde tut. Gönderim sürerken submit düğmesinde spinner göster; sonuçta düğmeyi geri aç, yalnızca başarılı kayıtta formu temizle ve hatayı görünür bırak.
@@ -12,7 +14,7 @@ Bu rehber `server/src/nora/web/static/` içindir; üst kurallar için
 - Admin kaynak keşfinde AI bağlam incelemesi varsayılan olarak açıktır ama checkbox ile kapatılabilir; Gemini'ye yalnızca kolon başlığı ve toplu profil metrikleri gönderilir, ham hücre değerleri gönderilmez. Kaynak, sekme ve seçili kolon notları fingerprint ile saklanır. İstek/token bütçeleri worker logunda ve sonuç özetinde görünür.
 - Mobilde sohbet formu sabit alt çubuktur; maskot kutusu gizlenir, yalnızca gönder düğmesinin üstünde kafa animasyonu görünür. Admin mobil paneli aynı formu korur.
 - Normal kullanıcı masaüstünde tam gövdeli maskot ayakları üzerinde gönder düğmesinin üstünde durur; mobilde kafa maskotu kullanılır. Admin masaüstü panelinde fazladan maskot gösterilmez.
-- Admin bakım kartında mesaj textarea'sı kontrol kapsayıcısının tam genişliğini doldurur; zamanlama tarih/saat alanları sınırlı genişlikte ve mobilde iki sütunda kalır.
+- Admin bakım kartında aç/kapat kontrolü kompakt görünür; mesaj ve zamanlama alanları kapalı details bölümündedir. Tarih/saat alanları sınırlı genişlikte ve mobilde iki sütunda kalır.
 - Düşünme adımları güncellenirken kullanıcı en alttaysa sohbeti otomatik takip et; kullanıcı yukarı kaydırdıysa konumu koru. Yeni yanıt otomatik kaydırmayı yalnızca kullanıcı yukarı çıkmadıysa yap; aksi halde yanıt görünüm dışındaysa titreşen oku göster ve tıklamada son mesaja git. Header'daki Nora adı/avatarı ve piksel maskot aynı petrol yeşili, mint ve altın paletini kullanır.
 - Gelen posta kontrolü admin-only panel bloğunda kalmalı; rastgele aralıklı 24/7 tarama durumu ve talep geçmişindeki durum/başlangıç-bitiş zamanları bu kartta görünmeli. İşleme her gün sunucu yerel saatiyle 08:30–19:00 arasında, bakım modu kapalıyken yapılır; bekleme bilgilendirmesi yalnızca kurum içi gönderene gider.
 - Admin sistemi, IP bazlı kullanım ve token metriklerini `textContent` kullanan tablolarla gösterir; mevcut Gemini model kataloğu/kota listesi panelde gösterilmez.

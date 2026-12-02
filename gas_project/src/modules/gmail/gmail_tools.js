@@ -1,3 +1,7 @@
+const KNOWN_AGENT_EMAIL_ADDRESSES = [
+  'sistemyedeklemepmc@gmail.com'
+];
+
 function gmailSearchThreads(params) {
   const query = String(params.query || '');
   const maxResults = Math.max(1, Math.min(Number(params.maxResults || 10), 100));
@@ -38,30 +42,131 @@ function gmailSearchInbox(params) {
 }
 
 function gmailGetMessages(params) {
-  const messageIds = params.messageIds;
-  if (!Array.isArray(messageIds) || messageIds.length > 3) {
-    throw new Error('At most three Gmail message ids are allowed');
+  const messages = params.messages;
+  if (!Array.isArray(messages) || messages.length > 3) {
+    throw new Error('At most three Gmail messages are allowed');
   }
   const allowedAddress = /^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@dafneconstruction\.com$/i;
-  return messageIds.map(function(id) {
-    const messageId = String(id || '').trim();
-    if (!messageId || messageId.length > 200) {
-      throw new Error('Invalid Gmail message id');
+  return messages.map(function(request) {
+    if (!request || typeof request !== 'object') {
+      throw new Error('Invalid Gmail message request');
     }
+    const messageId = String(request.messageId || '').trim();
+    const threadId = String(request.threadId || '').trim();
+    if (!messageId || messageId.length > 200 || !threadId || threadId.length > 200) {
+      throw new Error('Invalid Gmail message or thread id');
+    }
+
     const message = GmailApp.getMessageById(messageId);
     if (!message) {
       throw new Error('Gmail message not found');
     }
     const sender = String(message.getFrom() || '').slice(0, 320);
     const senderEmail = extractEmailAddress_(sender);
+    const messageDate = message.getDate();
+    let selfAddresses = [];
+    let historyStatus = 'unavailable';
+    let threadRecipientStatus = 'unavailable';
+    let threadHistory = [];
+    let threadVerificationStage = 'self_address_lookup';
+    let threadVerificationErrorType = '';
+
+    try {
+      selfAddresses = getAgentEmailAddresses_();
+      threadVerificationStage = 'thread_lookup';
+      const thread = GmailApp.getThreadById(threadId);
+      if (!thread || String(thread.getId()) !== threadId) {
+        throw new Error('Gmail thread not found');
+      }
+      threadVerificationStage = 'thread_participant_verification';
+      const threadMessages = thread.getMessages().slice().sort(function(left, right) {
+        return left.getDate().getTime() - right.getDate().getTime();
+      });
+      if (!threadMessages.some(function(item) {
+        return String(item.getId()) === messageId;
+      })) {
+        throw new Error('Current message is not in the requested thread');
+      }
+      const threadParticipants = new Set();
+      let recipientsVerified = selfAddresses.length > 0;
+      threadMessages.forEach(function(item) {
+        [
+          String(item.getFrom() || ''),
+          String(item.getTo() || ''),
+          String(item.getCc() || '')
+        ].forEach(function(header) {
+          const addresses = extractEmailAddresses_(header);
+          if (String(header || '').trim() && !addresses.length) {
+            recipientsVerified = false;
+          }
+          addresses.forEach(function(address) {
+            threadParticipants.add(address);
+            if (
+              !selfAddresses.includes(address) &&
+              !allowedAddress.test(address)
+            ) {
+              recipientsVerified = false;
+            }
+          });
+        });
+      });
+      if (threadParticipants.size > 100) recipientsVerified = false;
+      threadRecipientStatus = recipientsVerified ? 'verified' : 'unsafe';
+
+      threadVerificationStage = 'thread_history_read';
+      threadHistory = threadMessages
+        .filter(function(item) {
+          return String(item.getId()) !== messageId &&
+            item.getDate().getTime() <= messageDate.getTime();
+        })
+        .slice(-8)
+        .map(function(item) {
+          const itemFrom = String(item.getFrom() || '').slice(0, 320);
+          const itemFromEmail = extractEmailAddress_(itemFrom);
+          return {
+            messageId: String(item.getId()),
+            from: itemFrom,
+            to: String(item.getTo() || '').slice(0, 1000),
+            cc: String(item.getCc() || '').slice(0, 1000),
+            subject: String(item.getSubject() || '').slice(0, 255),
+            date: item.getDate().toISOString(),
+            body: allowedAddress.test(itemFromEmail)
+              ? String(item.getPlainBody() || '').slice(0, 2000)
+              : ''
+          };
+        });
+      historyStatus = threadHistory.length ? 'available' : 'empty';
+    } catch (error) {
+      threadHistory = [];
+      const errorName = String(error && error.name || 'Error');
+      threadVerificationErrorType =
+        /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(errorName) ? errorName : 'Error';
+      console.warn(
+        'Gmail thread verification failed: stage=%s errorType=%s',
+        threadVerificationStage,
+        threadVerificationErrorType
+      );
+    }
+
     return {
       messageId: messageId,
+      threadId: threadId,
       from: sender,
       subject: String(message.getSubject() || '').slice(0, 255),
-      date: message.getDate().toISOString(),
+      date: messageDate.toISOString(),
+      to: String(message.getTo() || '').slice(0, 1000),
+      cc: String(message.getCc() || '').slice(0, 1000),
       body: allowedAddress.test(senderEmail)
         ? String(message.getPlainBody() || '').slice(0, 6000)
-        : ''
+        : '',
+      threadHistory: threadHistory,
+      historyStatus: historyStatus,
+      threadRecipientStatus: threadRecipientStatus,
+      selfAddresses: selfAddresses,
+      threadVerificationStage: threadVerificationErrorType
+        ? threadVerificationStage
+        : '',
+      threadVerificationErrorType: threadVerificationErrorType
     };
   });
 }
@@ -73,11 +178,51 @@ function extractEmailAddress_(value) {
   return match ? match[0].toLowerCase() : '';
 }
 
-function gmailSendEmail(params) {
-  if (params.approved !== true) {
-    throw new Error('Operator approval is required');
-  }
+function extractEmailAddresses_(value) {
+  const matches = String(value || '').match(
+    /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}/ig
+  );
+  return matches
+    ? matches.map(function(address) { return address.toLowerCase(); })
+    : [];
+}
 
+function getAgentEmailAddresses_() {
+  const addresses = KNOWN_AGENT_EMAIL_ADDRESSES.slice();
+  function collect(source, readAddresses) {
+    try {
+      const values = readAddresses();
+      if (Array.isArray(values)) {
+        addresses.push.apply(addresses, values);
+      } else if (values) {
+        addresses.push(values);
+      }
+    } catch (error) {
+      const errorName = String(error && error.name || 'Error');
+      const errorType =
+        /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(errorName) ? errorName : 'Error';
+      console.warn(
+        'Gmail self-address lookup failed: source=%s errorType=%s',
+        source,
+        errorType
+      );
+    }
+  }
+  collect('active_user', function() {
+    return Session.getActiveUser().getEmail();
+  });
+  collect('effective_user', function() {
+    return Session.getEffectiveUser().getEmail();
+  });
+  collect('gmail_aliases', function() {
+    return GmailApp.getAliases();
+  });
+  return Array.from(new Set(addresses.map(function(address) {
+    return String(address).trim().toLowerCase();
+  }).filter(Boolean)));
+}
+
+function gmailSendEmail(params) {
   const recipients = String(params.to || '').split(',').map(function(address) {
     return address.trim();
   });
@@ -120,13 +265,23 @@ function gmailSendEmail(params) {
   }
 
   const replyToMessageId = String(params.replyToMessageId || '').trim();
+  const threadId = String(params.threadId || '').trim();
+  const replyAll = params.replyAll === true;
   if (replyToMessageId) {
-    if (replyToMessageId.length > 200 || recipients.length !== 1) {
+    if (
+      replyToMessageId.length > 200 ||
+      !threadId ||
+      threadId.length > 200 ||
+      recipients.length !== 1
+    ) {
       throw new Error('Invalid Gmail reply target');
     }
     const message = GmailApp.getMessageById(replyToMessageId);
     if (!message) {
       throw new Error('Gmail message not found');
+    }
+    if (String(message.getThread().getId()) !== threadId) {
+      throw new Error('Reply target does not match the Gmail thread');
     }
     const senderEmail = extractEmailAddress_(message.getFrom());
     if (
@@ -135,14 +290,69 @@ function gmailSendEmail(params) {
     ) {
       throw new Error('Reply target does not match an allowed internal sender');
     }
-    message.reply(body, options);
+    if (replyAll) {
+      const selfAddresses = getAgentEmailAddresses_();
+      if (!selfAddresses.length) {
+        throw new Error('Could not verify Nora email addresses for reply-all');
+      }
+      const selfAddressSet = new Set(selfAddresses);
+      const thread = GmailApp.getThreadById(threadId);
+      if (!thread || String(thread.getId()) !== threadId) {
+        throw new Error('Gmail thread not found');
+      }
+      const threadAddresses = [];
+      thread.getMessages().forEach(function(threadMessage) {
+        threadAddresses.push(
+          String(threadMessage.getFrom() || ''),
+          String(threadMessage.getTo() || ''),
+          String(threadMessage.getCc() || '')
+        );
+      });
+      const participants = threadAddresses.reduce(function(addresses, header) {
+        const found = extractEmailAddresses_(header);
+        if (String(header || '').trim() && !found.length) {
+          throw new Error('Could not verify a Gmail thread recipient');
+        }
+        return addresses.concat(found);
+      }, []);
+      if (participants.some(function(address) {
+        return !selfAddressSet.has(address) && !allowedAddress.test(address);
+      })) {
+        throw new Error('Reply-all includes an external or unapproved recipient');
+      }
+      const originalRecipients = [
+        String(message.getTo() || ''),
+        String(message.getCc() || '')
+      ].reduce(function(addresses, header) {
+        const found = extractEmailAddresses_(header);
+        if (String(header || '').trim() && !found.length) {
+          throw new Error('Could not verify a Gmail reply-all recipient');
+        }
+        return addresses.concat(found);
+      }, []);
+      const additionalRecipients = originalRecipients.filter(function(address) {
+        return !selfAddressSet.has(address) &&
+          address !== senderEmail.toLowerCase();
+      });
+      if (!additionalRecipients.length) {
+        throw new Error('Reply-all target is not a verified group message');
+      }
+      message.replyAll(body, options);
+    } else {
+      message.reply(body, options);
+    }
   } else {
+    if (threadId || replyAll) {
+      throw new Error('Thread reply options require a Gmail reply target');
+    }
     GmailApp.sendEmail(recipients.join(', '), subject, body, options);
   }
   return {
     sent: true,
     to: recipients.join(', '),
     subject: subject,
-    replyToMessageId: replyToMessageId || null
+    replyToMessageId: replyToMessageId || null,
+    threadId: threadId || null,
+    replyAll: replyAll
   };
 }

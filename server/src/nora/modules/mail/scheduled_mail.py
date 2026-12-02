@@ -2,12 +2,13 @@ import asyncio
 import hashlib
 import logging
 import random
+import re
 import sqlite3
 import time
 import uuid
 from contextlib import closing
 from datetime import datetime, time as datetime_time, timedelta
-from email.utils import parseaddr
+from email.utils import getaddresses, parseaddr
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -25,14 +26,140 @@ INTERNAL_DOMAIN = "@dafneconstruction.com"
 INBOX_BATCH_SIZE = 10
 MAX_PENDING_EMAILS_PER_AFFILIATION = 3
 GMAIL_MESSAGE_BATCH_SIZE = 3
+MAX_THREAD_HISTORY_MESSAGES = 8
+MAX_THREAD_HISTORY_MESSAGE_CHARS = 2000
+MAX_THREAD_CONTEXT_CHARS = 12000
 INBOX_POLL_MIN_DELAY_SECONDS = 30
 INBOX_POLL_MAX_DELAY_SECONDS = 23 * 60
 INBOUND_BODY_RETENTION_SECONDS = 90 * 24 * 60 * 60
 MAIL_PROCESSING_RETRY_SECONDS = 5 * 60
 MAIL_PROCESSING_STALE_SECONDS = 15 * 60
+EMAIL_ADDRESS_PATTERN = re.compile(
+    r"^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}$",
+    re.IGNORECASE,
+)
 BUSINESS_START = datetime_time(8, 30)
 BUSINESS_END = datetime_time(19, 0)
 LOGGER = logging.getLogger(__name__)
+
+
+def _bounded_thread_history(
+    history: object,
+    current_message_id: str,
+    current_body: str,
+) -> list[dict[str, str]]:
+    if not isinstance(history, list):
+        return []
+    messages = [
+        item
+        for item in history
+        if isinstance(item, dict)
+        and str(item.get("messageId") or "") != current_message_id
+    ]
+    messages.sort(key=lambda item: str(item.get("date") or ""))
+    messages = messages[-MAX_THREAD_HISTORY_MESSAGES:]
+
+    used_characters = min(len(current_body), 6000)
+    selected = []
+    for item in reversed(messages):
+        sender = str(item.get("from") or "")[:320]
+        sender_email = parseaddr(sender)[1].strip().lower()
+        subject = str(item.get("subject") or "")[:255]
+        date = str(item.get("date") or "")[:40]
+        to = str(item.get("to") or "")[:1000]
+        cc = str(item.get("cc") or "")[:1000]
+        body = str(item.get("body") or "")[:MAX_THREAD_HISTORY_MESSAGE_CHARS]
+        if not sender_email.endswith(INTERNAL_DOMAIN):
+            body = ""
+        fields = [sender, subject, date, to, cc]
+        fixed_characters = sum(map(len, fields))
+        remaining = MAX_THREAD_CONTEXT_CHARS - used_characters - fixed_characters
+        if remaining <= 0:
+            break
+        body = body[:remaining]
+        used_characters += fixed_characters + len(body)
+        selected.append({
+            "from": sender,
+            "subject": subject,
+            "date": date,
+            "to": to,
+            "cc": cc,
+            "body": body,
+        })
+    return list(reversed(selected))
+
+
+def _email_header_addresses(value: object) -> tuple[list[str], bool]:
+    if not isinstance(value, str):
+        return [], False
+    if not value.strip():
+        return [], True
+    parsed = getaddresses([value])
+    addresses = []
+    for _, address in parsed:
+        normalized = address.strip().lower()
+        if not normalized or not EMAIL_ADDRESS_PATTERN.fullmatch(normalized):
+            return [], False
+        addresses.append(normalized)
+    return addresses, bool(addresses)
+
+
+def _inbound_reply_mode(message: dict) -> tuple[str, str | None]:
+    sender = str(message.get("from_email") or "").strip().lower()
+    if not sender.endswith(INTERNAL_DOMAIN):
+        return "review", "sender_not_internal"
+    self_addresses_value = message.get("self_addresses")
+    self_addresses = {
+        str(address).strip().lower()
+        for address in self_addresses_value
+        if isinstance(address, str) and address.strip()
+    } if isinstance(self_addresses_value, list) else set()
+    if sender in self_addresses:
+        return "review", "sender_is_nora"
+
+    original_recipients = []
+    for field in ("to", "cc"):
+        addresses, valid = _email_header_addresses(message.get(field, ""))
+        if not valid:
+            return "review", "current_recipient_header_unreadable"
+        original_recipients.extend(addresses)
+    if original_recipients and not self_addresses:
+        return "review", "nora_address_unverified"
+
+    history = message.get("thread_history")
+    if isinstance(history, list):
+        for item in history:
+            if not isinstance(item, dict):
+                return "review", "thread_history_header_unreadable"
+            for field in ("from", "to", "cc"):
+                value = item.get(field, "")
+                addresses, valid = _email_header_addresses(value)
+                if not valid:
+                    return "review", "thread_history_header_unreadable"
+                if any(
+                    address not in self_addresses
+                    and not address.endswith(INTERNAL_DOMAIN)
+                    for address in addresses
+                ):
+                    return "review", "external_thread_participant"
+
+    if any(
+        address not in self_addresses and not address.endswith(INTERNAL_DOMAIN)
+        for address in original_recipients
+    ):
+        return "review", "external_current_recipient"
+    additional_recipients = {
+        address
+        for address in original_recipients
+        if address not in self_addresses and address != sender
+    }
+    if additional_recipients:
+        if message.get("thread_recipient_status") != "verified":
+            return "review", "thread_participants_unverified"
+        if message.get("thread_history_status") not in {"available", "empty"}:
+            return "review", "group_thread_history_unavailable"
+        return "reply_all", None
+    return "reply", None
 
 
 class ScheduledMailStore:
@@ -536,6 +663,152 @@ class ScheduledMailStore:
                 if cursor.rowcount != 1:
                     raise ValueError("Inbound message is missing or already handled")
 
+    def get_review_request(self, message_id: str) -> dict | None:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            row = connection.execute(
+                """
+                SELECT mail.message_id, mail.from_name, mail.from_email,
+                    mail.subject, mail.received_at, mail.body,
+                    processing.outcome
+                FROM inbound_mail AS mail
+                JOIN inbound_mail_processing AS processing USING (message_id)
+                WHERE mail.message_id = ?
+                    AND mail.status = 'NEEDS_REVIEW'
+                    AND processing.work_status = 'NEEDS_REVIEW'
+                    AND lower(mail.from_email) LIKE '%@dafneconstruction.com'
+                """,
+                (message_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def create_review_reply_draft(
+        self,
+        message_id: str,
+        subject: str,
+        body: str,
+    ) -> dict:
+        started = time.monotonic()
+        approval_id = uuid.uuid4().hex
+        now = time.time()
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            with connection:
+                row = connection.execute(
+                    """
+                    SELECT mail.from_email
+                    FROM inbound_mail AS mail
+                    JOIN inbound_mail_processing AS processing USING (message_id)
+                    WHERE mail.message_id = ?
+                        AND mail.status = 'NEEDS_REVIEW'
+                        AND processing.work_status = 'NEEDS_REVIEW'
+                        AND lower(mail.from_email) LIKE '%@dafneconstruction.com'
+                    """,
+                    (message_id,),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("Review message is missing or already handled")
+                clean = validate_internal_email(
+                    row["from_email"],
+                    subject,
+                    body,
+                )
+                connection.execute(
+                    """
+                    INSERT INTO scheduled_mail_drafts (
+                        approval_id, message_id, to_email, subject, body,
+                        status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, 'AWAITING_APPROVAL', ?)
+                    """,
+                    (
+                        approval_id,
+                        message_id,
+                        clean["to"],
+                        clean["subject"],
+                        clean["body"],
+                        now,
+                    ),
+                )
+                connection.execute(
+                    """
+                    UPDATE inbound_mail
+                    SET status = 'DRAFTED', updated_at = ?
+                    WHERE message_id = ? AND status = 'NEEDS_REVIEW'
+                    """,
+                    (now, message_id),
+                )
+                connection.execute(
+                    """
+                    UPDATE inbound_mail_processing
+                    SET work_status = 'AWAITING_APPROVAL',
+                        completed_at = ?, outcome = 'admin_review_draft_created',
+                        deferred_reason = NULL, next_process_at = NULL,
+                        updated_at = ?
+                    WHERE message_id = ? AND work_status = 'NEEDS_REVIEW'
+                    """,
+                    (now, now, message_id),
+                )
+        self.record_operation(
+            "inbound_email.admin_review.reply_draft",
+            "succeeded",
+            duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+            correlation_id=hashlib.sha256(
+                message_id.encode("utf-8")
+            ).hexdigest()[:32],
+            occurred_at=now,
+        )
+        draft = self.get_draft(approval_id)
+        if draft is None:
+            raise RuntimeError("Review reply draft was not persisted")
+        return draft
+
+    def dismiss_review_request(self, message_id: str) -> None:
+        started = time.monotonic()
+        now = time.time()
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                row = connection.execute(
+                    """
+                    SELECT 1
+                    FROM inbound_mail AS mail
+                    JOIN inbound_mail_processing AS processing USING (message_id)
+                    WHERE mail.message_id = ?
+                        AND mail.status = 'NEEDS_REVIEW'
+                        AND processing.work_status = 'NEEDS_REVIEW'
+                    """,
+                    (message_id,),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("Review message is missing or already handled")
+                connection.execute(
+                    """
+                    UPDATE inbound_mail
+                    SET status = 'IGNORED', updated_at = ?
+                    WHERE message_id = ?
+                    """,
+                    (now, message_id),
+                )
+                connection.execute(
+                    """
+                    UPDATE inbound_mail_processing
+                    SET work_status = 'IGNORED', completed_at = ?,
+                        outcome = 'admin_review_dismissed',
+                        deferred_reason = NULL, next_process_at = NULL,
+                        updated_at = ?
+                    WHERE message_id = ?
+                    """,
+                    (now, now, message_id),
+                )
+        self.record_operation(
+            "inbound_email.admin_review.dismiss",
+            "succeeded",
+            duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+            correlation_id=hashlib.sha256(
+                message_id.encode("utf-8")
+            ).hexdigest()[:32],
+            occurred_at=now,
+        )
+
     def defer_pending(
         self,
         reason: str,
@@ -607,7 +880,8 @@ class ScheduledMailStore:
                     return None
                 row = connection.execute(
                     """
-                    SELECT inbound_mail.message_id, inbound_mail.from_email,
+                    SELECT inbound_mail.message_id, inbound_mail.thread_id,
+                        inbound_mail.from_email,
                         inbound_mail.subject, inbound_mail_processing.deferred_reason,
                         inbound_mail_processing.next_process_at
                     FROM inbound_mail
@@ -1116,9 +1390,11 @@ class ScheduledMailStore:
             connection.row_factory = sqlite3.Row
             row = connection.execute(
                 """
-                SELECT approval_id, message_id, to_email, subject, body,
-                    status, created_at
-                FROM scheduled_mail_drafts
+                SELECT draft.approval_id, draft.message_id, mail.thread_id,
+                    draft.to_email, draft.subject, draft.body, draft.status,
+                    draft.created_at
+                FROM scheduled_mail_drafts AS draft
+                JOIN inbound_mail AS mail USING (message_id)
                 WHERE approval_id = ?
                 """,
                 (approval_id,),
@@ -1156,6 +1432,45 @@ class ScheduledMailStore:
                 if cursor.rowcount != 1:
                     raise ValueError("Email draft is missing or not being sent")
 
+    def mark_review_reply_sent(self, approval_id: str) -> None:
+        now = time.time()
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            with connection:
+                row = connection.execute(
+                    """
+                    SELECT message_id
+                    FROM scheduled_mail_drafts
+                    WHERE approval_id = ? AND status = 'SENDING'
+                    """,
+                    (approval_id,),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("Review reply is missing or not being sent")
+                connection.execute(
+                    """
+                    UPDATE scheduled_mail_drafts
+                    SET status = 'SENT', sent_at = ?
+                    WHERE approval_id = ? AND status = 'SENDING'
+                    """,
+                    (now, approval_id),
+                )
+                cursor = connection.execute(
+                    """
+                    UPDATE inbound_mail_processing
+                    SET work_status = 'REPLIED', completed_at = ?,
+                        outcome = 'admin_review_reply_sent',
+                        deferred_reason = NULL, next_process_at = NULL,
+                        updated_at = ?
+                    WHERE message_id = ? AND work_status = 'AWAITING_APPROVAL'
+                    """,
+                    (now, now, row["message_id"]),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError(
+                        "Review request is missing or no longer awaiting reply"
+                    )
+
     def claim_draft_send(self, approval_id: str) -> dict:
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             connection.row_factory = sqlite3.Row
@@ -1172,8 +1487,11 @@ class ScheduledMailStore:
                     raise ValueError("Email draft is missing, sending, or already sent")
                 row = connection.execute(
                     """
-                    SELECT approval_id, message_id, to_email, subject, body, status
-                    FROM scheduled_mail_drafts WHERE approval_id = ?
+                    SELECT draft.approval_id, draft.message_id, mail.thread_id,
+                        draft.to_email, draft.subject, draft.body, draft.status
+                    FROM scheduled_mail_drafts AS draft
+                    JOIN inbound_mail AS mail USING (message_id)
+                    WHERE draft.approval_id = ?
                     """,
                     (approval_id,),
                 ).fetchone()
@@ -1593,7 +1911,7 @@ class MorningMailWorker:
                         "subject": email["subject"],
                         "body": email["body"],
                         "replyToMessageId": message["message_id"],
-                        "approved": True,
+                        "threadId": message["thread_id"],
                     },
                 )
             except (RuntimeError, ValueError, httpx.HTTPError) as error:
@@ -1630,6 +1948,9 @@ class MorningMailWorker:
         self,
         message_id: str,
         email: dict,
+        *,
+        thread_id: str,
+        reply_all: bool,
     ) -> dict:
         correlation_id = hashlib.sha256(
             message_id.encode("utf-8")
@@ -1649,7 +1970,8 @@ class MorningMailWorker:
                     "subject": email["subject"],
                     "body": email["body"],
                     "replyToMessageId": email["message_id"],
-                    "approved": True,
+                    "threadId": thread_id,
+                    "replyAll": reply_all,
                 },
             )
         except Exception as error:
@@ -1804,37 +2126,55 @@ class MorningMailWorker:
             messages = internal_messages + external_messages
             message_contents = {
                 message["message_id"]: {
+                    "messageId": message["message_id"],
+                    "threadId": message["thread_id"],
                     "from": message["from_email"],
                     "subject": message["subject"],
                     "body": message["body"],
                 }
                 for message in messages
-                if message.get("body")
             }
-            messages_without_body = [
-                message for message in messages if not message.get("body")
-            ]
+            messages_to_fetch = messages
             for offset in range(
                 0,
-                len(messages_without_body),
+                len(messages_to_fetch),
                 GMAIL_MESSAGE_BATCH_SIZE,
             ):
+                request_batch = messages_to_fetch[
+                    offset:offset + GMAIL_MESSAGE_BATCH_SIZE
+                ]
                 fetch_started = time.monotonic()
                 fetch_correlation_id = uuid.uuid4().hex
+                thread_correlations = {}
                 self.store.record_operation(
                     "inbound_email.fetch",
                     "started",
                     correlation_id=fetch_correlation_id,
                 )
+                for message in request_batch:
+                    thread_correlation = hashlib.sha256(
+                        (
+                            message["message_id"]
+                            + "\0"
+                            + message["thread_id"]
+                        ).encode("utf-8")
+                    ).hexdigest()[:32]
+                    thread_correlations[message["message_id"]] = thread_correlation
+                    self.store.record_operation(
+                        "inbound_email.thread_context.fetch",
+                        "started",
+                        correlation_id=thread_correlation,
+                    )
                 try:
                     fetched = await self.gas.call(
                         "gmail_get_messages",
                         {
-                            "messageIds": [
-                                message["message_id"]
-                                for message in messages_without_body[
-                                    offset:offset + GMAIL_MESSAGE_BATCH_SIZE
-                                ]
+                            "messages": [
+                                {
+                                    "messageId": message["message_id"],
+                                    "threadId": message["thread_id"],
+                                }
+                                for message in request_batch
                             ],
                         },
                     )
@@ -1842,32 +2182,116 @@ class MorningMailWorker:
                         raise ValueError(
                             "GAS returned invalid inbound email content"
                         )
+                    fetched_by_id = {
+                        item.get("messageId"): item
+                        for item in fetched
+                        if isinstance(item, dict)
+                    }
                 except Exception as error:
+                    duration_ms = max(
+                        0,
+                        int((time.monotonic() - fetch_started) * 1000),
+                    )
                     self.store.record_operation(
                         "inbound_email.fetch",
                         "failed",
-                        duration_ms=max(
-                            0,
-                            int((time.monotonic() - fetch_started) * 1000),
-                        ),
+                        duration_ms=duration_ms,
                         error_type=type(error).__name__,
                         correlation_id=fetch_correlation_id,
                     )
-                    raise
+                    for message in request_batch:
+                        self.store.record_operation(
+                            "inbound_email.thread_context.fetch",
+                            "failed",
+                            duration_ms=duration_ms,
+                            error_type=type(error).__name__,
+                            error_code="thread_context_fetch_failed",
+                            correlation_id=thread_correlations[
+                                message["message_id"]
+                            ],
+                        )
+                        existing = message_contents[message["message_id"]]
+                        if str(existing.get("body") or "").strip():
+                            message_contents[message["message_id"]] = {
+                                **existing,
+                                "threadHistory": [],
+                                "historyStatus": "unavailable",
+                                "threadRecipientStatus": "unavailable",
+                                "selfAddresses": [],
+                            }
+                    if any(
+                        not str(
+                            message_contents[message["message_id"]].get("body")
+                            or ""
+                        ).strip()
+                        for message in request_batch
+                    ):
+                        raise
+                    continue
+                duration_ms = max(
+                    0,
+                    int((time.monotonic() - fetch_started) * 1000),
+                )
                 self.store.record_operation(
                     "inbound_email.fetch",
                     "succeeded",
-                    duration_ms=max(
-                        0,
-                        int((time.monotonic() - fetch_started) * 1000),
-                    ),
+                    duration_ms=duration_ms,
                     correlation_id=fetch_correlation_id,
                 )
-                message_contents.update({
-                    item.get("messageId"): item
-                    for item in fetched
-                    if isinstance(item, dict)
-                })
+                for message in request_batch:
+                    existing = message_contents[message["message_id"]]
+                    item = fetched_by_id.get(message["message_id"])
+                    if not isinstance(item, dict):
+                        self.store.record_operation(
+                            "inbound_email.thread_context.fetch",
+                            "failed",
+                            duration_ms=duration_ms,
+                            error_type="CurrentMessageUnavailable",
+                            error_code="current_message_unavailable",
+                            correlation_id=thread_correlations[
+                                message["message_id"]
+                            ],
+                        )
+                        if not str(existing.get("body") or "").strip():
+                            raise ValueError(
+                                "GAS omitted an inbound email message"
+                            )
+                        message_contents[message["message_id"]] = {
+                            **existing,
+                            "threadHistory": [],
+                            "historyStatus": "unavailable",
+                            "threadRecipientStatus": "unavailable",
+                            "selfAddresses": [],
+                        }
+                        continue
+                    if not str(item.get("body") or "").strip():
+                        item = {**item, "body": existing.get("body", "")}
+                    message_contents[message["message_id"]] = item
+                    if item.get("historyStatus") in {"available", "empty"}:
+                        self.store.record_operation(
+                            "inbound_email.thread_context.fetch",
+                            "succeeded",
+                            duration_ms=duration_ms,
+                            error_code=(
+                                "empty_history"
+                                if item.get("historyStatus") == "empty"
+                                else None
+                            ),
+                            correlation_id=thread_correlations[
+                                message["message_id"]
+                            ],
+                        )
+                    else:
+                        self.store.record_operation(
+                            "inbound_email.thread_context.fetch",
+                            "failed",
+                            duration_ms=duration_ms,
+                            error_type="ThreadHistoryUnavailable",
+                            error_code="thread_history_unavailable",
+                            correlation_id=thread_correlations[
+                                message["message_id"]
+                            ],
+                        )
             message_fetch_complete = True
             drafted = 0
             sent_internal = 0
@@ -1936,7 +2360,41 @@ class MorningMailWorker:
                     "subject": str(content.get("subject") or message["subject"])[:255],
                     "body": body[:6000],
                     "affiliation": "internal" if is_internal else "external",
+                    "to": str(content.get("to") or "")[:1000],
+                    "cc": str(content.get("cc") or "")[:1000],
+                    "self_addresses": content.get("selfAddresses", []),
+                    "thread_history_status": content.get(
+                        "historyStatus",
+                        "unavailable",
+                    ),
+                    "thread_recipient_status": content.get(
+                        "threadRecipientStatus",
+                        "unavailable",
+                    ),
+                    "thread_history": _bounded_thread_history(
+                        content.get("threadHistory"),
+                        message["message_id"],
+                        body,
+                    ),
                 }
+                reply_mode = "reply"
+                if is_internal:
+                    reply_mode, review_reason = _inbound_reply_mode(
+                        message_for_reply
+                    )
+                    if review_reason:
+                        self.store.set_inbound_status(
+                            message["message_id"],
+                            "NEEDS_REVIEW",
+                        )
+                        self.store.finish_processing(
+                            message["message_id"],
+                            "NEEDS_REVIEW",
+                            review_reason,
+                        )
+                        handled += 1
+                        current_message_id = None
+                        continue
                 correlation_id = hashlib.sha256(
                     message["message_id"].encode("utf-8")
                 ).hexdigest()[:32]
@@ -1982,6 +2440,8 @@ class MorningMailWorker:
                         send_result = await self._send_internal_reply(
                             message["message_id"],
                             claimed,
+                            thread_id=message["thread_id"],
+                            reply_all=reply_mode == "reply_all",
                         )
                         self.store.mark_draft_sent(draft["approval_id"])
                         self.store.finish_processing(
@@ -2070,6 +2530,8 @@ class MorningMailWorker:
                         await self._send_internal_reply(
                             message["message_id"],
                             claimed,
+                            thread_id=message["thread_id"],
+                            reply_all=reply_mode == "reply_all",
                         )
                         self.store.mark_draft_sent(draft["approval_id"])
                         self.store.finish_processing(

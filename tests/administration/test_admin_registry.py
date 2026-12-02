@@ -4,7 +4,7 @@ import tempfile
 import unittest
 import sqlite3
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 
@@ -108,9 +108,14 @@ class AdminRegistryStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Plan başlığı"):
             self.store.assign_plan("", "Amaç", "Kapsam", ["Ölçüt"])
 
-    def test_registered_sheet_read_is_allowed_and_passes_single_approved_id(self):
+    def test_registered_attendance_sheet_is_readable_for_public_user(self):
         spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
-        self.store.register_sheet(spreadsheet_id, "Kaynak", "Amaç")
+        self.store.register_sheet(
+            spreadsheet_id,
+            "Puantaj ana veri",
+            "Kayıtlı puantaj kaynağı",
+            business_unit="Puantaj",
+        )
         engine = AgentEngine.__new__(AgentEngine)
         engine.admin_registry = self.store
         engine.capability_store = AgentCapabilityStore(
@@ -143,20 +148,36 @@ class AdminRegistryStoreTests(unittest.TestCase):
             )
         )
 
-    def test_pending_email_sanitizes_admin_access_details_before_persistence(self):
+    def test_user_requested_email_sanitizes_and_sends_to_internal_recipient(self):
+        import asyncio
+
         engine = AgentEngine.__new__(AgentEngine)
-        engine.pending_emails = {}
+        engine.audit = Mock()
 
-        draft = engine.create_pending_email(
-            "yusufakcakaya@dafneconstruction.com",
-            "Önemli bilgi",
-            "Erişim adresi 192.168.1.54 olarak biliniyor.",
+        with patch(
+            "nora.modules.conversations.agent_engine.gas.call",
+            new_callable=AsyncMock,
+            return_value={"sent": True},
+        ) as send:
+            result = asyncio.run(engine.send_user_requested_email(
+                "yusufakcakaya@dafneconstruction.com",
+                "Önemli bilgi",
+                "Erişim adresi 192.168.1.54 olarak biliniyor.",
+            ))
+
+        self.assertEqual(result, {"sent": True})
+        self.assertNotIn("192.168.1.54", send.await_args.args[1]["body"])
+        self.assertIn(
+            "[gizli erişim bilgisi]",
+            send.await_args.args[1]["body"],
         )
-
-        self.assertNotIn("192.168.1.54", draft["body"])
-        self.assertIn("[gizli erişim bilgisi]", draft["body"])
-        stored = next(iter(engine.pending_emails.values()))
-        self.assertEqual(stored["body"], draft["body"])
+        engine.audit.assert_called_once_with(
+            "gmail_send",
+            {
+                "to": "yusufakcakaya@dafneconstruction.com",
+                "subject": "Önemli bilgi",
+            },
+        )
 
     def test_source_catalog_is_dynamic_and_plans_are_admin_only(self):
         spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
