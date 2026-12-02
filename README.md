@@ -200,6 +200,15 @@ IP başına gerçek AI token eşlemesi yalnızca yeni çağrılarda yapılır; �
 kaydedilmiş model çağrılarında IP bilgisi bulunmadığından bunlar yalnızca sistem
 toplamına dahildir.
 
+Operasyon teşhisi için Nora, GAS/Gemini çağrılarını, arka plan işleri ve
+gelen e-posta işleme durumlarını ortak SQLite veritabanındaki `operation_events`
+tablosuna kaydeder. Kayıtlar istek/yanıt gövdelerini, promptları, e-posta
+içeriğini veya ham servis hata mesajlarını içermez; 90 günlük saklama ve
+200.000 olay sınırı uygulanır. Yönetici, olay geçmişi, hata özeti, worker
+heartbeat'i ve takılmış e-posta sayısını `GET /api/v1/admin/operations`
+üzerinden inceleyebilir. Yeni kayıtlar geçmişe dönük veri oluşturmaz; özellik
+yalnızca devreye alındıktan sonraki işlemleri izler.
+
 ## 3) GAS
 
 Google Apps Script dosyalarını `gas_project/src` klasöründen ilgili Apps Script projesine `clasp push` ile yükleyin.

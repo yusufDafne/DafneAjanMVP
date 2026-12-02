@@ -23,13 +23,40 @@ from nora.modules.work.reminder_scheduler import (
 )
 from nora.platform.queue.work_queue import WorkQueue
 from nora.platform.queue.worker import WorkWorker
+from nora.platform.operation_log import OperationEventStore
 
 LOGGER = logging.getLogger(__name__)
 STRATEGY_RECOMMENDATION_BUDGET = 3000
 
 
+async def _record_worker_heartbeats(
+    store: OperationEventStore,
+    stop: asyncio.Event,
+) -> None:
+    while not stop.is_set():
+        try:
+            store.record("worker", "heartbeat", "succeeded")
+        except Exception as log_error:
+            LOGGER.error(
+                "Could not persist background worker heartbeat (error_type=%s)",
+                type(log_error).__name__,
+            )
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=60)
+        except asyncio.TimeoutError:
+            pass
+
+
 async def _run() -> None:
     logging.basicConfig(level=logging.INFO)
+    operation_store = OperationEventStore()
+    try:
+        operation_store.record("worker", "process", "started")
+    except Exception as log_error:
+        LOGGER.error(
+            "Could not persist background worker startup (error_type=%s)",
+            type(log_error).__name__,
+        )
     agent = AgentEngine()
     reviews = NightlyImprovementWorker(
         agent.development_ideas,
@@ -249,16 +276,30 @@ async def _run() -> None:
         reminder_worker.run(),
         name="local-reminder-worker",
     )
+    heartbeat_stop = asyncio.Event()
+    heartbeat_task = asyncio.create_task(
+        _record_worker_heartbeats(operation_store, heartbeat_stop),
+        name="operation-log-heartbeat",
+    )
     try:
         await asyncio.gather(worker_task, reminder_task)
     finally:
         worker.stop()
         await reminder_worker.stop()
+        heartbeat_stop.set()
+        await heartbeat_task
         await asyncio.gather(
             worker_task,
             reminder_task,
             return_exceptions=True,
         )
+        try:
+            operation_store.record("worker", "process", "stopped")
+        except Exception as log_error:
+            LOGGER.error(
+                "Could not persist background worker shutdown (error_type=%s)",
+                type(log_error).__name__,
+            )
 
 
 def main() -> None:

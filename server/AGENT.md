@@ -39,6 +39,9 @@ with `python -m nora.worker`.
 - Admin routes use `nora.api.dependencies.require_admin`, which checks the
   transport peer IP and never trusts forwarded headers.
 - Keep personal content, secrets, and raw external-service errors out of logs.
+- `operation_events` is the privacy-safe operational history: store lifecycle
+  status, timing, safe error class/code, and opaque correlation IDs only. Never
+  add request/response payloads, prompts, mail content, or raw exception text.
 - Never run deployment, external writes, or code execution without explicit
   operator approval.
 - Gmail polling remains 24/7 at its existing randomized interval, but inbound

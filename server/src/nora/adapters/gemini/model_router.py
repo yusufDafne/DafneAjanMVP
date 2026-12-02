@@ -1,3 +1,4 @@
+import logging
 import json
 import sqlite3
 import time
@@ -6,10 +7,12 @@ from pathlib import Path
 
 from nora.platform.auth.request_context import client_ip_context
 from nora.platform.config import DATABASE_PATH, PROJECT_ROOT, settings
+from nora.platform.operation_log import OperationEventStore
 
 
 ROOT = PROJECT_ROOT
 DEFAULT_USAGE_DB = DATABASE_PATH
+LOGGER = logging.getLogger(__name__)
 
 
 class ModelCapacityError(RuntimeError):
@@ -134,6 +137,7 @@ class GeminiModelRouter:
     ):
         self.preferred_model = normalize_model_name(preferred_model)
         self.db_path = Path(db_path) if db_path else DEFAULT_USAGE_DB
+        self.operation_store = OperationEventStore(self.db_path)
         self.limits = self._load_limits()
         configured_models = settings.gemini_enabled_models.strip()
         if configured_models:
@@ -513,6 +517,55 @@ class GeminiModelRouter:
         ]
 
     def generate_content(
+        self,
+        client,
+        contents,
+        config,
+        complexity: str,
+        available_models: set[str] | None,
+        estimated_tokens: int,
+    ):
+        started = time.monotonic()
+        try:
+            result = self._generate_content(
+                client,
+                contents,
+                config,
+                complexity,
+                available_models,
+                estimated_tokens,
+            )
+        except Exception as error:
+            self._record_model_operation("failed", started, error=error)
+            raise
+        self._record_model_operation("succeeded", started)
+        return result
+
+    def _record_model_operation(
+        self,
+        status: str,
+        started: float,
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        try:
+            self.operation_store.record(
+                "gemini",
+                "generate_content",
+                status,
+                duration_ms=max(
+                    0,
+                    int((time.monotonic() - started) * 1000),
+                ),
+                error_type=type(error).__name__ if error else None,
+            )
+        except Exception as log_error:
+            LOGGER.error(
+                "Could not persist Gemini operation event (error_type=%s)",
+                type(log_error).__name__,
+            )
+
+    def _generate_content(
         self,
         client,
         contents,

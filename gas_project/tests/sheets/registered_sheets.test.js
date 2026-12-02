@@ -29,7 +29,9 @@ function createHarness() {
         getName: () => "Data",
         getSheetId: () => 42,
         isSheetHidden: () => true,
-        getProtections: type => type === "RANGE" ? [{}] : [],
+        getProtections: () => {
+          throw new Error("Metadata must not enumerate protected ranges");
+        },
         getMaxRows: () => 20,
         getMaxColumns: () => 4,
         getLastRow: () => 12,
@@ -144,7 +146,6 @@ test("registered Sheet access requires an exact single-ID approval from the loca
       name: "Data",
       sheetId: "42",
       isHidden: true,
-      protectionCount: 1,
       rows: 20,
       columns: 4,
       dataRows: 12,
@@ -198,7 +199,7 @@ test("date summary scans every date value and returns only aggregate results", (
     {
       sheetName: "Data",
       mode: "column_values",
-      asOfDate: "2026-12-01",
+      asOfDate: new Date().toISOString().slice(0, 10),
       dataStartRow: 2,
       rowsScanned: 3,
       columnIndex: 1,
@@ -329,7 +330,6 @@ test("admin can inspect one approved shared Sheet ID and GAS detects its name wi
         name: "Data",
         sheetId: "42",
         isHidden: true,
-        protectionCount: 1,
         rows: 20,
         columns: 4,
         dataRows: 12,

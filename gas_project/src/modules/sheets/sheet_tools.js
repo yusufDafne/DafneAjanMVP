@@ -147,9 +147,6 @@ function getSheetTabMetadata_(sheet) {
       name: item.getName(),
       sheetId: String(item.getSheetId()),
       isHidden: item.isSheetHidden(),
-      protectionCount:
-        item.getProtections(SpreadsheetApp.ProtectionType.SHEET).length +
-        item.getProtections(SpreadsheetApp.ProtectionType.RANGE).length,
       rows: item.getMaxRows(),
       columns: item.getMaxColumns(),
       dataRows: dataRows,

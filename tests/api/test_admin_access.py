@@ -1,5 +1,6 @@
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,6 +42,7 @@ class AdminAccessTests(unittest.TestCase):
             "/api/v1/admin/plans",
             "/api/v1/admin/sheets",
             "/api/v1/admin/contacts",
+            "/api/v1/admin/operations",
         ):
             with self.subTest(endpoint=endpoint):
                 self.assertEqual(client.get(endpoint).status_code, 403)
@@ -269,6 +271,59 @@ class AdminAccessTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), result)
         scan.assert_awaited_once()
+
+    def test_admin_can_review_safe_operation_history_and_stale_mail_status(self):
+        client = self.client_for("192.168.1.54")
+        operation_store = SimpleNamespace(
+            summary=lambda **_: {
+                "total": 5,
+                "failed": 1,
+                "byOperation": [{
+                    "component": "worker",
+                    "operation": "heartbeat",
+                    "total": 4,
+                    "failed": 0,
+                    "lastOccurredAt": time.time(),
+                }],
+            },
+            recent=lambda **_: [{
+                "occurredAt": 1780304400.0,
+                "component": "gas",
+                "operation": "sheets.metadata",
+                "status": "failed",
+                "durationMs": 60000,
+                "errorType": "ReadTimeout",
+                "errorCode": None,
+                "httpStatus": None,
+                "correlationId": "request-1",
+                "resourceId": "abcdefghijklmnopqrstuvwx1234567890",
+            }],
+        )
+        with (
+            patch(
+                "nora.api.routes.admin.OperationEventStore",
+                return_value=operation_store,
+            ),
+            patch.object(
+                self.services.scheduled_mail_store,
+                "stale_processing_summary",
+                return_value={
+                    "processingCount": 1,
+                    "staleCount": 1,
+                    "oldestStaleSeconds": 3600,
+                    "staleAfterSeconds": 900,
+                },
+            ),
+        ):
+            response = client.get("/api/v1/admin/operations?hours=12&status=failed")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["events"][0]["errorType"], "ReadTimeout")
+        self.assertEqual(body["workerHeartbeat"]["status"], "healthy")
+        self.assertEqual(body["inboundMailProcessing"]["staleCount"], 1)
+        self.assertEqual(body["retentionDays"], 90)
+        self.assertNotIn("body", body["events"][0])
 
     def test_admin_sheet_directory_returns_only_the_five_most_recent_entries(self):
         client = self.client_for("192.168.1.54")

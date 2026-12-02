@@ -1,11 +1,16 @@
 import asyncio
+import sys
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
+
 from nora.adapters.google_apps_script.mcp_bridge import GasClient
 from nora.modules.administration.admin_registry import AdminRegistryStore
+from nora.platform.operation_log import OperationEventStore
 
 
 class FakeResponse:
@@ -36,6 +41,15 @@ class FakeAsyncClient:
 
 
 class GasContractTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.operation_store = OperationEventStore(
+            Path(self.temporary.name) / "operations.sqlite3"
+        )
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
     def test_request_uses_versioned_namespaced_envelope(self):
         spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
         client = FakeAsyncClient(
@@ -72,7 +86,7 @@ class GasContractTests(unittest.TestCase):
                 ),
             ):
                 result = asyncio.run(
-                    GasClient().call(
+                    GasClient(self.operation_store).call(
                         "procurement_get_latest",
                         {"spreadsheetId": spreadsheet_id},
                     )
@@ -105,7 +119,7 @@ class GasContractTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(ValueError, "allowlist"):
                     asyncio.run(
-                        GasClient().call(
+                        GasClient(self.operation_store).call(
                             "sheet_read_range",
                             {
                                 "spreadsheetId": "unregistered-id",
@@ -147,7 +161,7 @@ class GasContractTests(unittest.TestCase):
                 ),
             ):
                 result = asyncio.run(
-                    GasClient().call(
+                    GasClient(self.operation_store).call(
                         "sheet_get_date_summary",
                         {
                             "spreadsheetId": spreadsheet_id,
@@ -192,7 +206,7 @@ class GasContractTests(unittest.TestCase):
             ),
         ):
             with self.assertRaisesRegex(RuntimeError, "does not match"):
-                asyncio.run(GasClient().call("ping"))
+                asyncio.run(GasClient(self.operation_store).call("ping"))
 
         client.response = FakeResponse({
             "version": 1,
@@ -215,11 +229,11 @@ class GasContractTests(unittest.TestCase):
             ),
         ):
             with self.assertRaisesRegex(RuntimeError, "Unknown action"):
-                asyncio.run(GasClient().call("ping"))
+                asyncio.run(GasClient(self.operation_store).call("ping"))
 
     def test_unknown_local_action_is_rejected_before_network_call(self):
         with self.assertRaisesRegex(ValueError, "Unsupported GAS action"):
-            asyncio.run(GasClient().call("unregistered_action"))
+            asyncio.run(GasClient(self.operation_store).call("unregistered_action"))
 
     def test_sheet_event_alert_action_uses_namespaced_gateway_action(self):
         client = FakeAsyncClient(
@@ -249,7 +263,7 @@ class GasContractTests(unittest.TestCase):
             ),
         ):
             result = asyncio.run(
-                GasClient().call(
+                GasClient(self.operation_store).call(
                     "sheet_event_alert_create",
                     {"subscriptionId": "subscription-1"},
                 )
@@ -260,6 +274,84 @@ class GasContractTests(unittest.TestCase):
             client.request["json"]["action"],
             "scheduler.sheet_alert.create",
         )
+
+    def test_records_gas_success_and_failure_without_request_or_response_content(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+        registry = AdminRegistryStore(
+            Path(self.temporary.name) / "registry.sqlite3"
+        )
+        registry.register_sheet(spreadsheet_id, "Puantaj", "Test")
+        client = FakeAsyncClient(FakeResponse({
+            "version": 1,
+            "requestId": "request-1",
+            "status": "ok",
+            "data": {"private": "do not persist"},
+        }))
+        with (
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.GAS_WEBAPP_URL",
+                "https://gas.example/exec",
+            ),
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.uuid.uuid4",
+                return_value=SimpleNamespace(hex="request-1"),
+            ),
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.httpx.AsyncClient",
+                return_value=client,
+            ),
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.AdminRegistryStore",
+                return_value=registry,
+            ),
+        ):
+            asyncio.run(
+                GasClient(self.operation_store).call(
+                    "sheet_get_metadata",
+                    {
+                        "spreadsheetId": spreadsheet_id,
+                        "sensitive": "never persist",
+                    },
+                )
+            )
+
+        client.response = FakeResponse({
+            "version": 1,
+            "requestId": "request-1",
+            "status": "error",
+            "error": {"code": "permission_denied", "message": "private body"},
+        })
+        with (
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.GAS_WEBAPP_URL",
+                "https://gas.example/exec",
+            ),
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.uuid.uuid4",
+                return_value=SimpleNamespace(hex="request-1"),
+            ),
+            patch(
+                "nora.adapters.google_apps_script.mcp_bridge.httpx.AsyncClient",
+                return_value=client,
+            ),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "private body"):
+                asyncio.run(GasClient(self.operation_store).call("ping"))
+
+        events = self.operation_store.recent()
+        self.assertEqual(
+            {(event["operation"], event["status"]) for event in events},
+            {("sheets.metadata", "succeeded"), ("system.ping", "failed")},
+        )
+        self.assertEqual(
+            next(event for event in events if event["status"] == "failed")[
+                "errorCode"
+            ],
+            "permission_denied",
+        )
+        self.assertNotIn("never persist", str(events))
+        self.assertNotIn("private body", str(events))
+        self.assertNotIn("sensitive", str(events))
 
 
 if __name__ == "__main__":

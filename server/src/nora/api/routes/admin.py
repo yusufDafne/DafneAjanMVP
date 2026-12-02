@@ -1,9 +1,10 @@
 import re
 import secrets
+import time
 from pathlib import Path
 
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 
 from nora.adapters.google_apps_script.clasp_manager import deploy_with_approval
@@ -34,9 +35,63 @@ from nora.platform.config import (
     WORKSPACE_DIR,
     settings,
 )
+from nora.platform.operation_log import OperationEventStore
 
 
 router = APIRouter()
+
+
+@router.get("/admin/operations", dependencies=[Depends(require_admin)])
+async def operation_history(
+    limit: int = Query(default=100, ge=1, le=500),
+    hours: int = Query(default=24, ge=1, le=2160),
+    status_filter: str | None = Query(
+        default=None,
+        alias="status",
+        pattern="^(started|succeeded|failed|stopped)$",
+    ),
+    services: AppServices = Depends(get_services),
+):
+    operation_store = OperationEventStore()
+    since_seconds = hours * 60 * 60
+    summary = operation_store.summary(since_seconds=since_seconds)
+    heartbeat = next(
+        (
+            item
+            for item in summary["byOperation"]
+            if item["component"] == "worker"
+            and item["operation"] == "heartbeat"
+        ),
+        None,
+    )
+    heartbeat_age = (
+        max(0, int(time.time() - heartbeat["lastOccurredAt"]))
+        if heartbeat
+        else None
+    )
+    return {
+        "retentionDays": 90,
+        "windowHours": hours,
+        "summary": summary,
+        "events": operation_store.recent(
+            limit=limit,
+            since_seconds=since_seconds,
+            status=status_filter,
+        ),
+        "workerHeartbeat": {
+            "status": (
+                "healthy"
+                if heartbeat_age is not None and heartbeat_age <= 180
+                else "stale"
+                if heartbeat_age is not None
+                else "missing"
+            ),
+            "ageSeconds": heartbeat_age,
+        },
+        "inboundMailProcessing": (
+            services.scheduled_mail_store.stale_processing_summary()
+        ),
+    }
 
 
 @router.get("/status", dependencies=[Depends(require_admin)])

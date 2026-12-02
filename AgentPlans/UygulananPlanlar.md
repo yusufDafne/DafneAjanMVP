@@ -142,4 +142,39 @@ Bu dosya tamamlanıp doğrulanmış mini planların içeriklerini geçmiş olara
 - **Kabul ölçütü:** `AgentPlans/` `.gitignore` ile gizlenmez; plan dosyaları commit edilmez.
 - **Durum:** Uygulandı
 
+## 21 — E-posta talep değerlendirmesi
+
+- **Amaç:** Gelen kurum içi e-postanın istenen sonucunu işleme başlamadan belirlemek.
+- **Kapsam:** E-posta amacını ve beklenen çıktıyı değerlendir; talep değilse uygun biçimde yanıtla.
+- **Kabul ölçütü:** Her işleme normal kullanıcı araçlarıyla yürütülür; yönetici yetkisi verilmez.
+- **Durum:** Uygulandı
+
+## 22 — Eksik bilgi için netleştirme
+
+- **Amaç:** Belirsiz taleplerde yanlış varsayımla işlem yapılmasını önlemek.
+- **Kapsam:** Sonucu değiştirebilecek eksik bilgi varsa tek, açık netleştirme sorusu gönder.
+- **Kabul ölçütü:** Gerekli bilgi eksikken Nora sonucu uydurmaz veya işi tamamlandı göstermez.
+- **Durum:** Uygulandı
+
+## 23 — Araç ve izin doğrulaması
+
+- **Amaç:** E-posta talebinin yalnızca mevcut yetenek ve onay sınırlarında yürütülmesini sağlamak.
+- **Kapsam:** Normal kullanıcı araçları, kayıtlı kaynak allowlist'i ve mevcut onay kuralları.
+- **Kabul ölçütü:** Tamamlanma iddiası araç sonucuyla doğrulanır; bekleyen onay açıkça belirtilir.
+- **Durum:** Uygulandı
+
+## 24 — Açık durum geri bildirimi
+
+- **Amaç:** E-posta sahibine talebin sonucunu ve gereken sonraki adımı anlaşılır biçimde bildirmek.
+- **Kapsam:** Tamamlanan, bekleyen onay ve kullanıcıdan bilgi gereken durumları ayır.
+- **Kabul ölçütü:** Yanıt yalnızca doğrulanmış sonuçları içerir ve eylemin mevcut durumunu açıklar.
+- **Durum:** Uygulandı
+
+## 25 — Gizlilik korumalı yetenek planı
+
+- **Amaç:** Nora'nın yetenek veya erişim açığını kullanıcıya dürüstçe bildirip üst-agent incelemesine taşımak.
+- **Kapsam:** E-posta gövdesini kopyalamadan gerekçe, sınırlı kapsam ve kabul ölçütleriyle mini plan oluştur.
+- **Kabul ölçütü:** Yalnızca başarıyla kaydedilmiş plan bildirilir; planın uygulanmadığı açıkça belirtilir.
+- **Durum:** Uygulandı
+
 > Sonraki politika güncellemesi: uygulanmış planların bu birleşik geçmiş dosyasında tutulmasına ve bu dosyanın commit edilmesine izin verilir. Bekleyen/uygulanmamış bağımsız plan dosyaları commit dışı kalır.

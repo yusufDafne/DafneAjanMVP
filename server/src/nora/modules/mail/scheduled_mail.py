@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import logging
 import random
 import sqlite3
@@ -15,6 +16,7 @@ import httpx
 from nora.modules.contacts.contact_store import register_internal_contact
 from nora.modules.mail.email_policy import validate_email_content, validate_internal_email
 from nora.platform.config import DATABASE_PATH, PROJECT_ROOT
+from nora.platform.operation_log import OperationEventStore
 
 
 ROOT = PROJECT_ROOT
@@ -203,6 +205,7 @@ class ScheduledMailStore:
                     """,
                     (time.time(),),
                 )
+        self.operation_log = OperationEventStore(self.db_path)
 
     def record_inbox_messages(self, messages: list[dict]) -> dict[str, int]:
         if not isinstance(messages, list):
@@ -634,6 +637,7 @@ class ScheduledMailStore:
                 )
                 if cursor.rowcount != 1:
                     raise ValueError("Inbound mail processing record is missing")
+        self._record_email_operation("started", message_id, occurred_at=now)
 
     def finish_processing(
         self,
@@ -650,8 +654,17 @@ class ScheduledMailStore:
         }:
             raise ValueError("Invalid inbound mail processing status")
         now = time.time()
+        started_at = None
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             with connection:
+                row = connection.execute(
+                    """
+                    SELECT started_at FROM inbound_mail_processing
+                    WHERE message_id = ?
+                    """,
+                    (message_id,),
+                ).fetchone()
+                started_at = row[0] if row else None
                 cursor = connection.execute(
                     """
                     UPDATE inbound_mail_processing
@@ -664,6 +677,85 @@ class ScheduledMailStore:
                 )
                 if cursor.rowcount != 1:
                     raise ValueError("Inbound mail processing record is missing")
+        operation_status = (
+            "failed"
+            if status == "FAILED"
+            else "stopped"
+            if status == "NEEDS_REVIEW"
+            else "succeeded"
+        )
+        self._record_email_operation(
+            operation_status,
+            message_id,
+            duration_ms=(
+                max(0, int((now - started_at) * 1000))
+                if started_at is not None
+                else None
+            ),
+            error_code=outcome if operation_status in {"failed", "stopped"} else None,
+            occurred_at=now,
+        )
+
+    def _record_email_operation(
+        self,
+        status: str,
+        message_id: str,
+        *,
+        duration_ms: int | None = None,
+        error_code: str | None = None,
+        occurred_at: float,
+    ) -> None:
+        correlation_id = hashlib.sha256(
+            message_id.encode("utf-8")
+        ).hexdigest()[:32]
+        try:
+            self.operation_log.record(
+                "mail",
+                "inbound_email.process",
+                status,
+                duration_ms=duration_ms,
+                error_code=error_code,
+                correlation_id=correlation_id,
+                occurred_at=occurred_at,
+            )
+        except Exception as log_error:
+            LOGGER.error(
+                "Could not persist inbound email operation event "
+                "(error_type=%s)",
+                type(log_error).__name__,
+            )
+
+    def stale_processing_summary(
+        self,
+        *,
+        now: float | None = None,
+        stale_after_seconds: int = 15 * 60,
+    ) -> dict:
+        current = now if now is not None else time.time()
+        threshold = max(60, stale_after_seconds)
+        cutoff = current - threshold
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            row = connection.execute(
+                """
+                SELECT COUNT(*) AS processing_count,
+                    SUM(CASE WHEN updated_at <= ? THEN 1 ELSE 0 END) AS stale_count,
+                    MIN(CASE WHEN updated_at <= ? THEN updated_at END) AS oldest_stale_at
+                FROM inbound_mail_processing
+                WHERE work_status = 'PROCESSING'
+                """,
+                (cutoff, cutoff),
+            ).fetchone()
+        oldest_stale_at = row[2]
+        return {
+            "processingCount": int(row[0] or 0),
+            "staleCount": int(row[1] or 0),
+            "oldestStaleSeconds": (
+                max(0, int(current - oldest_stale_at))
+                if oldest_stale_at is not None
+                else None
+            ),
+            "staleAfterSeconds": threshold,
+        }
 
     def has_pending_processing(self) -> bool:
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:

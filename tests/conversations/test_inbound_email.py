@@ -179,6 +179,14 @@ class InboundEmailProcessingTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("email_capability_plan_saved", str(result["trace"]))
             self.assertIn("Sonuç kaynakla doğrulanmalı", plan_content)
             self.assertNotIn("private-value", plan_content)
+            system_instruction = (
+                agent.model_router.generate_content.call_args_list[0]
+                .kwargs["config"]
+                .system_instruction
+            )
+            self.assertIn("tek ve açık bir netleştirme sorusu", system_instruction)
+            self.assertIn("Araç sonuçlarını kontrol etmeden", system_instruction)
+            self.assertIn("planın henüz uygulanmadığını belirt", system_instruction)
             self.assertEqual(chat_request.args[1], {"source": "inbound_email"})
             self.assertNotIn(
                 "Gizli e-posta gövdesi",

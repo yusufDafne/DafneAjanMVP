@@ -1,3 +1,6 @@
+import logging
+import re
+import time
 import uuid
 from typing import Any, TypedDict
 
@@ -5,7 +8,12 @@ import httpx
 
 from nora.modules.mail.email_templates import render_agent_email
 from nora.modules.administration.admin_registry import AdminRegistryStore
+from nora.platform.operation_log import OperationEventStore
 from nora.platform.config import WORKSPACE_DIR, settings
+
+
+LOGGER = logging.getLogger(__name__)
+SPREADSHEET_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{20,128}$")
 
 
 class GasRequest(TypedDict):
@@ -18,6 +26,17 @@ class GasRequest(TypedDict):
 class GasError(TypedDict):
     code: str
     message: str
+
+
+class GasRemoteError(RuntimeError):
+    def __init__(self, message: str, code: str | None = None):
+        super().__init__(message)
+        self.code = (
+            code
+            if isinstance(code, str)
+            and re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", code)
+            else None
+        )
 
 
 class GasResponse(TypedDict, total=False):
@@ -68,7 +87,36 @@ GAS_SECRET_KEY = settings.gas_secret_key
 
 
 class GasClient:
+    def __init__(self, operation_store: OperationEventStore | None = None):
+        self.operation_store = operation_store
+
     async def call(self, action: str, params: dict | None = None) -> Any:
+        started = time.monotonic()
+        operation = GAS_ACTION_NAMES.get(action, "unknown")
+        correlation_id = uuid.uuid4().hex
+        resource_id = _spreadsheet_resource_id(params)
+        try:
+            result = await self._call(action, params)
+        except Exception as error:
+            self._record_operation(
+                operation,
+                "failed",
+                started,
+                correlation_id,
+                resource_id,
+                error=error,
+            )
+            raise
+        self._record_operation(
+            operation,
+            "succeeded",
+            started,
+            correlation_id,
+            resource_id,
+        )
+        return result
+
+    async def _call(self, action: str, params: dict | None = None) -> Any:
         if not GAS_WEBAPP_URL:
             raise RuntimeError("GAS_WEBAPP_URL is not configured")
         if action not in GAS_ACTION_NAMES:
@@ -111,13 +159,69 @@ class GasClient:
         if payload.get("status") != "ok":
             error = payload.get("error")
             message = error.get("message") if isinstance(error, dict) else None
-            raise RuntimeError(message or "GAS request failed")
+            code = error.get("code") if isinstance(error, dict) else None
+            raise GasRemoteError(message or "GAS request failed", code)
         if "data" not in payload:
             raise RuntimeError("GAS success response is missing data")
         return payload["data"]
 
+    def _record_operation(
+        self,
+        operation: str,
+        status: str,
+        started: float,
+        correlation_id: str,
+        resource_id: str | None,
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        http_status = (
+            error.response.status_code
+            if isinstance(error, httpx.HTTPStatusError)
+            else None
+        )
+        error_code = getattr(error, "code", None) if error else None
+        if not isinstance(error_code, str) or not re.fullmatch(
+            r"[A-Za-z0-9_.:-]{1,80}",
+            error_code,
+        ):
+            error_code = None
+        try:
+            if self.operation_store is None:
+                self.operation_store = OperationEventStore()
+            self.operation_store.record(
+                "gas",
+                operation,
+                status,
+                duration_ms=max(
+                    0,
+                    int((time.monotonic() - started) * 1000),
+                ),
+                error_type=type(error).__name__ if error else None,
+                error_code=error_code,
+                http_status=http_status,
+                correlation_id=correlation_id,
+                resource_id=resource_id,
+            )
+        except Exception as log_error:
+            LOGGER.error(
+                "Could not persist GAS operation event "
+                "(operation=%s, error_type=%s)",
+                operation,
+                type(log_error).__name__,
+            )
+
 
 gas = GasClient()
+
+
+def _spreadsheet_resource_id(params: dict | None) -> str | None:
+    if not isinstance(params, dict):
+        return None
+    value = params.get("spreadsheetId")
+    if isinstance(value, str) and SPREADSHEET_ID_PATTERN.fullmatch(value.strip()):
+        return value.strip()
+    return None
 
 async def list_gemini_models_impl() -> list:
     """List Gemini models available to this API key that support generateContent."""
