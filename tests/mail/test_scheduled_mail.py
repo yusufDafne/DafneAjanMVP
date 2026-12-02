@@ -329,8 +329,123 @@ class ScheduledMailStoreTests(unittest.TestCase):
         )
         self.assertTrue(self.store.has_pending_processing(now=now + 5 * 60))
 
+    def test_processing_claim_is_atomic(self):
+        self.store.record_inbox_messages([{
+            "messageId": "msg-claim",
+            "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+            "subject": "Rapor",
+            "date": "2026-06-01T07:00:00Z",
+        }])
+
+        self.assertTrue(self.store.mark_processing_started("msg-claim"))
+        self.assertFalse(self.store.mark_processing_started("msg-claim"))
+
+    def test_stale_processing_is_finalized_and_retried(self):
+        now = time.time()
+        self.store.record_inbox_messages([{
+            "messageId": "msg-stale",
+            "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+            "subject": "Rapor",
+            "date": "2026-06-01T07:00:00Z",
+        }])
+        self.store.mark_processing_started("msg-stale", now=now - 16 * 60)
+
+        recovered = self.store.recover_stale_processing(now=now)
+        request = self.store.list_inbound_requests()[0]
+
+        self.assertEqual(recovered, 1)
+        self.assertEqual(request["work_status"], "FAILED")
+        self.assertEqual(request["outcome"], "processing_interrupted")
+        self.assertEqual(
+            request["next_process_at"],
+            now + 5 * 60,
+        )
+        self.assertEqual(
+            self.store.stale_processing_summary(now=now)["processingCount"],
+            0,
+        )
+
+    def test_stale_processing_during_send_requires_review_without_retry(self):
+        now = time.time()
+        self.store.record_inbox_messages([{
+            "messageId": "msg-stale-send",
+            "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+            "subject": "Rapor",
+            "date": "2026-06-01T07:00:00Z",
+        }])
+        self.store.mark_processing_started(
+            "msg-stale-send",
+            now=now - 16 * 60,
+        )
+        draft = self.store.create_draft(
+            "msg-stale-send",
+            "yusufakcakaya@dafneconstruction.com",
+            "Re: Rapor",
+            "Yanıt",
+        )
+        self.store.claim_draft_send(draft["approval_id"])
+
+        recovered = self.store.recover_stale_processing(now=now)
+        request = self.store.list_inbound_requests()[0]
+
+        self.assertEqual(recovered, 1)
+        self.assertEqual(request["work_status"], "NEEDS_REVIEW")
+        self.assertEqual(request["mail_status"], "NEEDS_REVIEW")
+        self.assertEqual(request["outcome"], "reply_send_outcome_uncertain")
+        self.assertIsNone(request["next_process_at"])
+        self.assertEqual(self.store.pending_inbound(now=now + 60 * 60), [])
+
 
 class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancellation_finalizes_the_current_message_for_retry(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = ScheduledMailStore(
+                root / "mail.sqlite3",
+                root / "contacts.sqlite3",
+            )
+            message = {
+                "messageId": "msg-cancelled",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Rapor",
+                "date": "2026-06-01T07:00:00Z",
+            }
+            store.record_inbox_messages([message])
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(return_value=[{
+                **message,
+                "body": "Lütfen raporu hazırla.",
+            }])
+            reply_generator = AsyncMock(
+                side_effect=asyncio.CancelledError(),
+            )
+            worker = MorningMailWorker(gas, store, reply_generator)
+
+            with patch.object(
+                worker,
+                "_processing_window",
+                return_value={"allowed": True},
+            ):
+                with self.assertRaises(asyncio.CancelledError):
+                    await worker.draft_replies(
+                        date_key="2026-06-01",
+                        current_time=datetime.now().astimezone(),
+                    )
+
+            request = store.list_inbound_requests()[0]
+            self.assertEqual(request["work_status"], "FAILED")
+            self.assertEqual(request["outcome"], "processing_interrupted")
+            self.assertGreater(request["next_process_at"], time.time())
+            with closing(sqlite3.connect(store.db_path)) as connection:
+                phase = connection.execute(
+                    """
+                    SELECT status FROM mail_job_runs
+                    WHERE job_date = ? AND phase = 'draft'
+                    """,
+                    ("2026-06-01",),
+                ).fetchone()
+            self.assertEqual(phase[0], "FAILED")
+
     async def test_reply_generation_failure_is_logged_and_scheduled_for_retry(self):
         with tempfile.TemporaryDirectory() as temporary:
             store = ScheduledMailStore(Path(temporary) / "mail.sqlite3")

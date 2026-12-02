@@ -293,7 +293,8 @@ class AgentEngine:
         )
         parts.append(
             "# Tablo ve Veri Yorumlama\n"
-            "Herhangi bir tabloyu analiz etmeden önce kolon başlıklarını incele ve "
+            "Herhangi bir tabloyu analiz etmeden önce kalıcı keşif/profil "
+            "kaydındaki kolon başlıklarını incele ve "
             "sorudaki iş kavramlarını ilgili kolonlarla eşleştir; yalnızca satır "
             "sırasından veya rapor görünümünden anlam çıkarma. Benzer görünen tarihleri "
             "birbirinin yerine kullanma: talep tarihi talebin açıldığı zamanı, fatura "
@@ -307,18 +308,25 @@ class AgentEngine:
         )
         parts.append(
             "# Kaynak Keşfi ve Düzeltmeler\n"
-            "Tabloyla ilgili her yeni soruda önce find_registered_sources ile hem "
+            "Tabloyla ilgili her yeni soruda önce yerel SQLite keşif kataloğundaki "
+            "kayıtlı kaynakları find_registered_sources ile "
             "kullanıcının belirttiği kaynak/sekme adını hem de konu/birim terimlerini "
-            "ara. Araç izinli kayıtlı kaynakların sekme adlarını ve boyutlarını "
-            "güncel keşfeder; doğru kaynağı ve sekmeyi birlikte doğrulamadan veri "
-            "okuma veya sonuç verme. Türkçe ekleri, boşlukları, noktalama ve "
+            "ara. Bu araç yalnızca kayıtlı kaynak ve önceden keşfedilmiş sekme "
+            "metadata'sını yerelden arar; kullanıcı sorusu başına GAS metadata "
+            "çağrısı yapmaz. Keşif kataloğundaki doğru kaynağı ve sekmeyi doğrula; "
+            "metadata zaten kayıtlıysa rutin analiz için sheet_get_metadata çağırma. "
+            "Harita yoksa rutin analiz sırasında GAS metadata taraması başlatma; "
+            "kaynağın keşif indeksinin eksik olduğunu belirt. Metadata'yı yalnızca "
+            "kullanıcı açıkça keşif/yenileme istediğinde forceRefresh ile alıp "
+            "SQLite keşif kataloğuna kaydet. Türkçe ekleri, boşlukları, noktalama ve "
             "bitişik/camelCase yazımı kaynak aramasında eşdeğer kabul et. Sekme "
             "adıyla kaynak adı farklıysa ikisini karıştırma. Kaynak test olarak "
             "işaretliyse gerçek/üretim verisi sorularında kullanma; yalnızca kullanıcı "
             "özellikle test verisini istediyse kullan. Kullanıcı kaynağı düzelttiğinde "
             "veya aynı soruyu yeniden sorduğunda önceki kaynak, tarih ve toplamı "
-            "geçersiz say; düzeltilen ifade ile konu terimlerini tekrar ara, sekme "
-            "metadata'sını ve ilgili veriyi yeniden oku, toplamı baştan hesapla. "
+            "geçersiz say; düzeltilen ifade ile konu terimlerini yerel katalogda "
+            "tekrar ara, kayıtlı sekme metadata'sını yeniden değerlendir ve yalnızca "
+            "ilgili veri aralığını yeniden oku, toplamı baştan hesapla. "
             "İstenen ad kayıtlı kaynak veya keşfedilen sekmeler arasında yoksa benzer "
             "görünen/test kaynağını yerine koyma; izinli kaynak bulunamadığını açıkla."
         )
@@ -337,18 +345,25 @@ class AgentEngine:
         )
         parts.append(
             "# Puantaj ve Son Tarih Analizi\n"
-            "Puantaj kaynağında PUANTAJ adlı satır tablosu ile IdariKadro adlı "
-            "çalışan matrisi farklı yapılardır. Yönetici, kendi çalışma kitabında "
-            "ayrıntılı puantaj kaynağının IdariKadro olduğunu; tarihlerinin "
-            "kolon başlıklarında bulunduğunu, PUANTAJ sekmesinin ayrı olduğunu "
-            "özellikle doğruladı. Eşleşen kayıtlı kaynakta bu ilişkiyi kontrol et; "
-            "başka çalışma kitabına otomatik genelleme yapma ve yalnızca test/"
-            "şablon kaynağı kayıtlıysa bunu açıkça belirt. En son/son tarih "
-            "sorularında ilk satırları örnekleyerek veya satır sırasından maksimum "
-            "tarih çıkarma. Kolon başlığındaki tarih tabloları için "
-            "sheet_get_date_summary aracını mode=date_headers ile kullan; sabit "
-            "kimlik alanlarından sonra tarih kolonları başlıyorsa başlangıç "
-            "kolonunu metadata ile belirle (bu IdariKadro düzeninde M=13). "
+            "Puantaj çalışma kitabında PUANTAJ adlı satır tablosu ile "
+            "IdariKadro ve Mesai_Puantaj adlı çalışan matrisleri farklı "
+            "yapılardır. Yönetici, IdariKadro ve Mesai_Puantaj sekmelerinin aynı "
+            "matris desenini kullandığını doğruladı: ilk 12 kolon sabit/kimlik "
+            "alanları, 1. satırda M (13). kolondan itibaren tarihler, 2. satırdan "
+            "itibaren satırlarda personel ve puantaj verileri bulunur. PUANTAJ "
+            "sekmesi ayrı satır tablosudur. Eşleşen kayıtlı kaynakta tam sekme "
+            "adını kayıtlı kaynak kataloğundan doğrula; bu eşlemeyi başka çalışma "
+            "kitabına otomatik genelleme yapma ve yalnızca test/şablon kaynağı "
+            "kayıtlıysa bunu açıkça belirt. Yönetici tarafından doğrulanmış puantaj "
+            "kaynağında tarih-kolon düzeni kalıcı playbook bilgisidir; her soru için "
+            "tam metadata'yı yeniden çağırma. En son/son tarih sorularında "
+            "ilk satırları örnekleyerek veya satır sırasından maksimum tarih "
+            "çıkarma. Kolon başlığındaki tarih tabloları için "
+            "sheet_get_date_summary aracını mode=date_headers ile kullan; "
+            "headerRow=1, dataStartRow=2 ve dateHeaderStartColumn değerini "
+            "kaydedilmiş matrixLayout.dateHeaderStartColumn alanından al; "
+            "bu düzen kayıtlı değilse rutin analizde metadata taraması başlatma; "
+            "eksik keşif bilgisini belirt ve yalnızca açık yenileme talebiyle tara. "
             "En büyük tarih başlığını ve veri bulunan en büyük tarih başlığını "
             "ayrı değerlendir; boş/gelecek tarih kolonunu son kayıt diye sunma. "
             "Tek hücreli son kolon varsa bunu zayıf kanıt olarak belirt. "
@@ -546,30 +561,51 @@ class AgentEngine:
             return None
         return None
 
-    async def discover_registered_sources(
+    async def _get_registered_sheet_metadata(
+        self,
+        gas_args: dict,
+        *,
+        force_refresh: bool,
+    ) -> list[dict] | dict:
+        spreadsheet_id = gas_args["spreadsheetId"]
+        if not force_refresh:
+            cached = self.admin_registry.cached_sheet_metadata(spreadsheet_id)
+            if cached is not None:
+                return cached["tabs"]
+            return {
+                "error": "metadata_not_indexed",
+                "message": (
+                    "Bu kaynak için keşif metadata'sı kayıtlı değil. Normal "
+                    "sorguda otomatik GAS taraması yapılmadı; açık metadata "
+                    "keşfi/yenilemesi gerekir."
+                ),
+            }
+
+        metadata_args = dict(gas_args)
+        metadata_args.pop("forceRefresh", None)
+        tabs = await gas.call("sheet_get_metadata", metadata_args)
+        return self.admin_registry.cache_sheet_metadata(
+            spreadsheet_id,
+            tabs,
+        )["tabs"]
+
+    def discover_registered_sources(
         self,
         query: str,
-        public_user: bool = False,
         limit: int = SOURCE_METADATA_DISCOVERY_LIMIT,
     ) -> list[dict]:
         if isinstance(limit, bool) or not isinstance(limit, int):
             raise ValueError("Kaynak arama limiti tam sayı olmalıdır")
         bounded_limit = min(max(1, limit), SOURCE_METADATA_DISCOVERY_LIMIT)
         candidates = self.admin_registry.search_sheets(query, bounded_limit)
-        refreshed_sources = {}
-        if not candidates:
-            for source in self.admin_registry.metadata_refresh_candidates(
-                bounded_limit,
-            ):
-                refreshed_sources[source["spreadsheetId"]] = (
-                    await self._refresh_source_metadata(source, public_user)
-                )
-            candidates = self.admin_registry.search_sheets(query, bounded_limit)
         results = []
         for source in candidates:
-            result = refreshed_sources.get(source["spreadsheetId"])
-            if result is None:
-                result = await self._refresh_source_metadata(source, public_user)
+            result = dict(source)
+            result["metadataStatus"] = (
+                "cached"
+                if result.get("metadataRefreshedAt") is not None
+                else "not_indexed"
+            )
             context_index = getattr(self, "sheet_context_index", None)
             if context_index is not None:
                 context = context_index.get_source_context(
@@ -582,11 +618,6 @@ class AgentEngine:
                         query,
                     )
             results.append(result)
-        if any(
-            result.get("metadataErrorType") not in {None, "ValueError"}
-            for result in results
-        ):
-            await self.notify_upper_mind("service_outage", "GAS")
         return results
 
     @staticmethod
@@ -2062,7 +2093,9 @@ class AgentEngine:
                                 "paylaşımları listelemez. Sonuçta dosya adı, açıklama, "
                                 "iş birimi, test/şablon sınıflandırması, kayıtlı sekme "
                                 "adları/boyutları ve içerik araçlarında kullanılması "
-                                "gereken tam ID döner. Türkçe ekleri ve boşluk/camelCase "
+                                "gereken tam ID döner. Bu arama yalnızca yerel kayıtlı "
+                                "keşif metadata'sını kullanır ve GAS çağrısı yapmaz. "
+                                "Türkçe ekleri ve boşluk/camelCase "
                                 "varyantlarını eşleştir; kaynak adıyla sekme adını ayır."
                             ),
                             parameters={
@@ -2098,11 +2131,30 @@ class AgentEngine:
                             name="sheet_get_metadata",
                             description=(
                                 "Yalnızca tam ID ile içerik allowlist'inde bulunan "
-                                "Sheet'in sekme ve boyut metadata'sını getir"
+                                "Sheet'in kayıtlı sekme metadata'sını döndür. Cache "
+                                "yoksa GAS'a gitmez ve indeks eksikliği bildirir; "
+                                "GAS metadata'sını yalnızca kullanıcı açıkça keşif/"
+                                "yenileme istediğinde forceRefresh=true ile alıp "
+                                "SQLite'a kaydeder. Rutin tablo analizinde metadata "
+                                "çağrısı yapma. "
+                                "IdariKadro ve Mesai_Puantaj için matrixLayout, "
+                                "1. satırdaki tarih başlıklarının M (13). kolondan "
+                                "başladığını ve veri satırının 2 olduğunu belirtir; "
+                                "bu sekmelerde generic headers yalnızca ilk 12 "
+                                "sabit kolonu içerir."
                             ),
                             parameters={
                                 "type": "object",
-                                "properties": {"spreadsheetId": {"type": "string"}},
+                                "properties": {
+                                    "spreadsheetId": {"type": "string"},
+                                    "forceRefresh": {
+                                        "type": "boolean",
+                                        "description": (
+                                            "Yalnızca kullanıcı açıkça metadata "
+                                            "yenilenmesini istediğinde true."
+                                        ),
+                                    },
+                                },
                                 "required": ["spreadsheetId"],
                             },
                         ),
@@ -2129,7 +2181,10 @@ class AgentEngine:
                                 "tarih başlığı kolonlarının maksimum tarihini "
                                 "GAS tarafında hesaplar. Ham satır/hücre değerlerini "
                                 "döndürmez. Büyük tabloda örnek satırlardan tarih "
-                                "tahmini yapmak yerine bunu kullan."
+                                "tahmini yapmak yerine bunu kullan. Puantaj "
+                                "matrislerinde kayıtlı keşif/playbook bilgisindeki "
+                                "matrixLayout.dateHeaderStartColumn değerini kullan; "
+                                "her analiz için metadata çağrısı yapma."
                             ),
                             parameters={
                                 "type": "object",
@@ -2167,7 +2222,9 @@ class AgentEngine:
                                         "type": "integer",
                                         "description": (
                                             "date_headers modunda tarih başlıklarının "
-                                            "başlayabileceği 1 tabanlı kolon."
+                                            "başlayabileceği 1 tabanlı kolon; "
+                                            "IdariKadro/Mesai_Puantaj için metadata "
+                                            "matrixLayout.dateHeaderStartColumn."
                                         ),
                                     },
                                 },
@@ -2811,19 +2868,18 @@ class AgentEngine:
                                     "error": "Kaynak araması için metin sorgusu gereklidir."
                                 }
                             else:
-                                current_service = "GAS"
                                 try:
                                     result = {
-                                        "sources": await self.discover_registered_sources(
+                                        "sources": self.discover_registered_sources(
                                             query,
-                                            public_user,
-                                            args.get("limit", SOURCE_METADATA_DISCOVERY_LIMIT),
+                                            args.get(
+                                                "limit",
+                                                SOURCE_METADATA_DISCOVERY_LIMIT,
+                                            ),
                                         )
                                     }
                                 except ValueError as error:
                                     result = {"error": str(error)}
-                                finally:
-                                    current_service = "Gemini"
                         elif name == "drive_search_files":
                             current_service = "GAS"
                             result = await gas.call("drive_search_files", args)
@@ -2838,9 +2894,25 @@ class AgentEngine:
                                     "error": "Bu Sheet kaynağı izinli kaynak listesinde değil."
                                 }
                             else:
-                                current_service = "GAS"
-                                result = await gas.call("sheet_get_metadata", gas_args)
-                                current_service = "Gemini"
+                                force_refresh = args.get("forceRefresh", False)
+                                if not isinstance(force_refresh, bool):
+                                    result = {
+                                        "error": "forceRefresh true veya false olmalıdır."
+                                    }
+                                elif force_refresh:
+                                    current_service = "GAS"
+                                    try:
+                                        result = await self._get_registered_sheet_metadata(
+                                            gas_args,
+                                            force_refresh=True,
+                                        )
+                                    finally:
+                                        current_service = "Gemini"
+                                else:
+                                    result = await self._get_registered_sheet_metadata(
+                                        gas_args,
+                                        force_refresh=False,
+                                    )
                         elif name == "sheet_read_range":
                             gas_args = await self._check_authorized_sheet_access(
                                 args,

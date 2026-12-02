@@ -79,7 +79,7 @@ class GasContractTests(unittest.TestCase):
                 patch(
                     "nora.adapters.google_apps_script.mcp_bridge.httpx.AsyncClient",
                     return_value=client,
-                ),
+                ) as async_client_factory,
                 patch(
                     "nora.adapters.google_apps_script.mcp_bridge.AdminRegistryStore",
                     return_value=registry,
@@ -93,6 +93,10 @@ class GasContractTests(unittest.TestCase):
                 )
 
         self.assertEqual(result, {"result": True})
+        self.assertEqual(
+            async_client_factory.call_args.kwargs["timeout"],
+            60.0,
+        )
         self.assertEqual(
             client.request["json"],
             {
@@ -299,7 +303,7 @@ class GasContractTests(unittest.TestCase):
             patch(
                 "nora.adapters.google_apps_script.mcp_bridge.httpx.AsyncClient",
                 return_value=client,
-            ),
+            ) as async_client_factory,
             patch(
                 "nora.adapters.google_apps_script.mcp_bridge.AdminRegistryStore",
                 return_value=registry,
@@ -314,6 +318,10 @@ class GasContractTests(unittest.TestCase):
                     },
                 )
             )
+
+        timeout = async_client_factory.call_args.kwargs["timeout"]
+        self.assertEqual(timeout.read, 180.0)
+        self.assertEqual(timeout.connect, 10.0)
 
         client.response = FakeResponse({
             "version": 1,

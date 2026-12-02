@@ -197,6 +197,56 @@
     .management-entry { padding:9px; border:1px solid var(--line); border-radius:8px; overflow-wrap:anywhere; }
     .management-entry p { margin:5px 0; color:var(--muted); }
     .management-entry button { margin-top:5px; }
+    .mail-request-list {
+      display:grid;
+      grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));
+      gap:8px;
+      max-height:min(65vh,680px);
+      margin-top:10px;
+      overflow:auto;
+      padding:2px;
+    }
+    .mail-request-card {
+      display:grid;
+      grid-template-columns:minmax(0,1fr) auto;
+      align-items:start;
+      gap:8px;
+      min-width:0;
+      padding:8px 10px;
+      border:1px solid var(--line);
+      border-radius:9px;
+      background:rgba(7,19,10,.72);
+    }
+    .mail-request-fields { display:grid; gap:4px; min-width:0; }
+    .mail-request-field { display:grid; gap:1px; min-width:0; line-height:1.3; }
+    .mail-request-label {
+      color:var(--muted);
+      font-size:9px;
+      letter-spacing:.06em;
+      text-transform:uppercase;
+    }
+    .mail-request-subject { font-size:12px; overflow-wrap:anywhere; }
+    .mail-request-sender { color:var(--muted); font-size:10px; overflow-wrap:anywhere; }
+    .mail-request-status {
+      max-width:112px;
+      padding:4px 7px;
+      border:1px solid var(--line);
+      border-radius:999px;
+      color:var(--secondary);
+      font-size:10px;
+      font-weight:700;
+      line-height:1.25;
+      text-align:center;
+    }
+    .mail-request-status[data-status="FAILED"],
+    .mail-request-status[data-status="NEEDS_REVIEW"] {
+      border-color:rgba(217,181,109,.5);
+      color:#f1dfaa;
+    }
+    .mail-request-status[data-status="REPLIED"],
+    .mail-request-status[data-status="IGNORED"] {
+      color:var(--muted);
+    }
     .operation-feed {
       display:grid;
       gap:3px;
@@ -539,7 +589,7 @@
         <p class="usage-note">Posta 24/7 kontrol edilir; talepler her gün 08:30–19:00 arasında ve bakım modu kapalıyken işlenir. Kurum dışı yanıtlar admin onayı için taslak kalır.</p>
         <h4>Talep işleme geçmişi</h4>
         <button id="refreshMailRequests" type="button">Geçmişi yenile</button>
-        <div id="mailRequestHistory" aria-live="polite">Talep geçmişi yükleniyor...</div>
+        <div id="mailRequestHistory" class="mail-request-list" aria-live="polite">Talep geçmişi yükleniyor...</div>
       </div>
       <div class="card">
         <h3>Planlanmış E-posta Taslakları</h3>
@@ -772,88 +822,85 @@
       if (!target) return;
       try {
         const response = await fetch('/api/v1/gmail/requests?limit=50');
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || 'Talep geçmişi alınamadı.');
+        const payload = await response.text();
+        let data;
+        try {
+          data = JSON.parse(payload);
+        } catch {
+          throw new Error(
+            response.ok
+              ? 'Talep geçmişi yanıtı geçerli JSON değil.'
+              : `Talep geçmişi alınamadı (HTTP ${response.status}).`
+          );
+        }
+        if (!response.ok) {
+          const detail = data && typeof data === 'object' ? data.detail : null;
+          throw new Error(
+            typeof detail === 'string'
+              ? detail
+              : `Talep geçmişi alınamadı (HTTP ${response.status}).`
+          );
+        }
+        if (!data || typeof data !== 'object' || !Array.isArray(data.requests)) {
+          throw new Error('Talep geçmişi yanıtında e-posta listesi bulunamadı.');
+        }
         target.replaceChildren();
-        if (!data.requests?.length) {
+        if (!data.requests.length) {
           target.textContent = 'Henüz gelen e-posta talebi yok.';
           return;
         }
         const statusLabels = {
-          QUEUED: 'İşlem sırasını bekliyor',
-          DEFERRED: 'Mesai/bakım bitene kadar bekliyor',
+          QUEUED: 'Sırada',
+          DEFERRED: 'Ertelendi',
           PROCESSING: 'İşleniyor',
-          REPLIED: 'Yanıtlandı / sonuçlandırıldı',
-          IGNORED: 'İşlem gerektirmiyor',
-          NEEDS_REVIEW: 'İnceleme gerekiyor',
-          AWAITING_APPROVAL: 'Admin yanıt onayı bekliyor',
-          FAILED: 'İşleme başarısız',
-          RECEIVED: 'İşlem durumu henüz kaydedilmedi'
+          REPLIED: 'Yanıtlandı',
+          IGNORED: 'Yoksayıldı',
+          NEEDS_REVIEW: 'İnceleme gerekli',
+          AWAITING_APPROVAL: 'Onay bekliyor',
+          FAILED: 'Başarısız',
+          RECEIVED: 'Alındı'
         };
-        const outcomeLabels = {
-          internal_reply_sent: 'Kurum içi yanıt gönderildi',
-          internal_chat_request_processed: 'Kurum içi talep sohbet araçlarıyla işlendi',
-          internal_capability_gap_plan_created: 'Yetenek açığı planı kaydedildi ve yanıtlandı',
-          external_reply_requires_approval: 'Kurum dışı yanıt admin onayı bekliyor',
-          not_actionable: 'İşlem gerektirmedi',
-          escalated_for_review: 'İncelemeye yönlendirildi',
-          sender_mismatch: 'Gönderen doğrulaması başarısız',
-          missing_message_body: 'E-posta gövdesi alınamadı',
-          internal_feature_request_recorded: 'Talep geliştirme listesine kaydedildi',
-          external_feature_request_requires_approval: 'Kurum dışı talep admin onayı bekliyor',
-          processing_failed: 'İşleme başarısız oldu'
-        };
-        const formatDate = value => value
-          ? new Date(value).toLocaleString()
-          : '—';
         for (const request of data.requests) {
-          const card = document.createElement('article');
-          card.className = 'message email-draft';
-          const heading = document.createElement('strong');
-          heading.textContent = statusLabels[request.status] || request.status;
-          card.appendChild(heading);
-          const subject = document.createElement('p');
-          subject.textContent = `Konu: ${request.subject}`;
-          card.appendChild(subject);
-          const sender = document.createElement('p');
-          sender.textContent = `Gönderen: ${request.fromName || request.fromEmail} · ${request.fromEmail}`;
-          card.appendChild(sender);
-          const received = document.createElement('p');
-          received.textContent = `Geliş: ${formatDate(request.receivedAt)}`;
-          card.appendChild(received);
-          const started = document.createElement('p');
-          started.textContent = `İşleme başlangıcı: ${formatDate(request.startedAt)}`;
-          card.appendChild(started);
-          const completed = document.createElement('p');
-          completed.textContent =
-            `İşleme sonucu/zamanı: ${outcomeLabels[request.outcome] || statusLabels[request.status] || request.status} · ${formatDate(request.completedAt)}`;
-          card.appendChild(completed);
-          if (request.deferredReason) {
-            const deferred = document.createElement('p');
-            deferred.textContent = request.deferredReason === 'maintenance'
-              ? 'Bakım modu nedeniyle bekliyor.'
-              : 'Mesai başlangıcına kadar bekliyor.';
-            card.appendChild(deferred);
-            if (request.nextProcessAt) {
-              const nextProcess = document.createElement('p');
-              nextProcess.textContent =
-                `En erken işleme zamanı: ${formatDate(request.nextProcessAt)}`;
-              card.appendChild(nextProcess);
-            }
+          if (!request || typeof request !== 'object') {
+            throw new Error('Talep geçmişinde geçersiz e-posta kaydı var.');
           }
-          if (request.acknowledgementStatus === 'SENT') {
-            const acknowledgement = document.createElement('p');
-            acknowledgement.textContent =
-              `Bekleme bilgilendirmesi gönderildi: ${formatDate(request.acknowledgedAt)}`;
-            card.appendChild(acknowledgement);
-          } else if (
-            request.acknowledgementStatus === 'UNCERTAIN'
-            || request.acknowledgementStatus === 'SENDING'
-          ) {
-            const acknowledgement = document.createElement('p');
-            acknowledgement.textContent =
-              'Bekleme bilgilendirmesinin gönderim sonucu doğrulanamıyor.';
-            card.appendChild(acknowledgement);
+          const card = document.createElement('article');
+          card.className = 'mail-request-card';
+          const fields = document.createElement('div');
+          fields.className = 'mail-request-fields';
+          const subject = document.createElement('div');
+          subject.className = 'mail-request-field';
+          const subjectLabel = document.createElement('span');
+          subjectLabel.className = 'mail-request-label';
+          subjectLabel.textContent = 'Konu';
+          const subjectValue = document.createElement('strong');
+          subjectValue.className = 'mail-request-subject';
+          subjectValue.textContent = request.subject || 'Konu yok';
+          subject.append(subjectLabel, subjectValue);
+          const sender = document.createElement('div');
+          sender.className = 'mail-request-field';
+          const senderLabel = document.createElement('span');
+          senderLabel.className = 'mail-request-label';
+          senderLabel.textContent = 'Gönderen';
+          const senderValue = document.createElement('span');
+          senderValue.className = 'mail-request-sender';
+          senderValue.textContent = request.fromName
+            ? `${request.fromName} · ${request.fromEmail || ''}`
+            : request.fromEmail || 'Bilinmiyor';
+          sender.append(senderLabel, senderValue);
+          fields.append(subject, sender);
+          const status = document.createElement('span');
+          status.className = 'mail-request-status';
+          status.dataset.status = request.status || 'UNKNOWN';
+          status.textContent =
+            statusLabels[request.status] || request.status || 'Bilinmiyor';
+          card.append(fields, status);
+          if (request.status === 'FAILED' && request.nextProcessAt) {
+            const retry = document.createElement('span');
+            retry.className = 'mail-request-sender';
+            retry.textContent =
+              `Yeniden deneme: ${new Date(request.nextProcessAt).toLocaleTimeString()}`;
+            fields.appendChild(retry);
           }
           target.appendChild(card);
         }

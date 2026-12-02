@@ -13,8 +13,10 @@ DEFAULT_CAPABILITIES = (
         "Generic tabular analysis",
         "data-analysis",
         (
-            "For every newly approved source, inspect its schema before analysis. "
-            "Map the user's question to observed columns, validate date and amount "
+            "Use the registered source's persisted discovery/schema before analysis. "
+            "Inspect a source's schema once when it is first indexed, then reuse the "
+            "stored map; do not fetch full metadata for every question. Map the "
+            "user's question to observed columns, validate date and amount "
             "semantics, distinguish evidence from hypotheses, and report data gaps. "
             "Never treat a reusable playbook as permission to access an unregistered "
             "source or to send a notification."
@@ -27,7 +29,10 @@ DEFAULT_CAPABILITIES = (
         (
             "Use only when an active registered source belongs to the Puantaj unit. "
             "Treat test sources as test data, not production. Inspect headers and "
-            "date ranges first; then look for unusually long consecutive work or "
+            "date ranges from the persisted discovery map first; if that map is "
+            "missing, state that explicit discovery/refresh is needed rather than "
+            "starting a metadata scan during routine analysis. Then look for "
+            "unusually long consecutive work or "
             "overtime sequences, including patterns around ten consecutive days "
             "and days with four or more overtime hours when those fields exist. "
             "Describe these as review candidates unless a formal company rule is "
@@ -42,22 +47,27 @@ DEFAULT_CAPABILITIES = (
         "puantaj",
         (
             "For attendance questions, distinguish a row-oriented PUANTAJ activity "
-            "tab from the employee attendance matrix. The administrator clarified "
-            "that in their workbook IdariKadro is the attendance source and its "
-            "daily dates are column headers, while the PUANTAJ tab is a separate "
-            "table. Confirm the registered workbook and its tab metadata; do not "
-            "transfer this mapping to a different source without evidence. For a "
-            "latest-date question never infer the maximum from sample rows or row "
-            "order. Use sheet_get_date_summary over the full relevant column or "
-            "date-header range. For IdariKadro-like matrices use mode=date_headers, "
-            "headerRow=1, dataStartRow=2 and dateHeaderStartColumn=13 when metadata "
-            "confirms the first 12 columns are identity/static fields. Report the "
-            "latest date header separately from the latest date column containing "
-            "data; flag future headers and single-cell latest columns as caveats. "
-            "The tool returns aggregate counts only; never request employee row "
-            "values for a maximum-date query. If the only matching registered source "
-            "is explicitly marked test/template, state that scope and do not call it "
-            "production data."
+            "tab from the employee attendance matrix. In the administrator's "
+            "workbook, IdariKadro and Mesai_Puantaj share the attendance-matrix "
+            "layout: row 1 contains headers, rows 2 onward contain employee and "
+            "attendance data, and date headers begin in column M (13); PUANTAJ is "
+            "a separate row-oriented table. Resolve the registered workbook and "
+            "tab through the local discovery catalog; reuse the persisted mapping "
+            "instead of fetching full metadata on every question. Do not transfer "
+            "this mapping to a different source without evidence. If the mapping is "
+            "missing, do not fetch metadata during normal analysis; state that the "
+            "source needs explicit discovery/refresh. For a latest-date question "
+            "never infer the "
+            "maximum from sample rows or row order. Use the locally persisted "
+            "matrixLayout, or the administrator-confirmed matrix layout above, "
+            "without making a metadata tool call; pass its dateHeaderStartColumn to "
+            "sheet_get_date_summary with mode=date_headers, headerRow=1 and "
+            "dataStartRow=2. Report the latest date header separately from the "
+            "latest date column containing data; flag future headers and "
+            "single-cell latest columns as caveats. The tool returns aggregate "
+            "counts only; never request employee row values for a maximum-date "
+            "query. If the only matching registered source is explicitly marked "
+            "test/template, state that scope and do not call it production data."
         ),
     ),
 )
@@ -87,10 +97,21 @@ class AgentCapabilityStore:
                 now = time.time()
                 connection.executemany(
                     """
-                    INSERT OR IGNORE INTO agent_capabilities (
+                    INSERT INTO agent_capabilities (
                         id, title, domain, instructions, status, source,
                         created_at, updated_at
                     ) VALUES (?, ?, ?, ?, 'ACTIVE', 'built-in', ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        title = excluded.title,
+                        domain = excluded.domain,
+                        instructions = excluded.instructions,
+                        updated_at = excluded.updated_at
+                    WHERE agent_capabilities.source = 'built-in'
+                        AND (
+                            agent_capabilities.title != excluded.title
+                            OR agent_capabilities.domain != excluded.domain
+                            OR agent_capabilities.instructions != excluded.instructions
+                        )
                     """,
                     (
                         (*capability, now, now)

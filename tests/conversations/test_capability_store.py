@@ -1,6 +1,8 @@
+import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -55,6 +57,28 @@ class AgentCapabilityStoreTests(unittest.TestCase):
             ],
         )
 
+    def test_builtin_capability_updates_preserve_admin_status(self):
+        self.store.set_status("attendance-date-header-analysis", "DISABLED")
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            with connection:
+                connection.execute(
+                    "UPDATE agent_capabilities SET instructions = ? WHERE id = ?",
+                    (
+                        "stale built-in instructions",
+                        "attendance-date-header-analysis",
+                    ),
+                )
+
+        updated_store = AgentCapabilityStore(self.db_path)
+        capability = next(
+            item
+            for item in updated_store.list_capabilities()
+            if item["id"] == "attendance-date-header-analysis"
+        )
+
+        self.assertIn("Mesai_Puantaj", capability["instructions"])
+        self.assertEqual(capability["status"], "DISABLED")
+
     def test_active_playbooks_are_loaded_and_registered_units_are_dynamic(self):
         registry = AdminRegistryStore(self.db_path)
         registry.register_sheet(
@@ -96,8 +120,18 @@ class AgentCapabilityStoreTests(unittest.TestCase):
         self.assertIn("Etkin ve Yönetici Onaylı Yetenekler", prompt)
         self.assertIn("Payroll and overtime test review", prompt)
         self.assertIn("Attendance date-header and latest-date analysis", prompt)
+        self.assertIn("IdariKadro ve Mesai_Puantaj", prompt)
+        self.assertIn("matrixLayout.dateHeaderStartColumn", prompt)
         self.assertIn("sheet_get_date_summary", prompt)
         self.assertIn("find_registered_sources", prompt)
+        self.assertIn(
+            "kullanıcı sorusu başına GAS metadata çağrısı yapmaz",
+            prompt,
+        )
+        self.assertIn(
+            "önceden keşfedilmiş sekme metadata'sını yerelden arar",
+            prompt,
+        )
         sources = registry.search_sheets("Puantaj")
         self.assertEqual(sources[0]["businessUnit"], "Puantaj")
 

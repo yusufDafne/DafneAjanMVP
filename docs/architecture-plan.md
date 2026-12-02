@@ -151,6 +151,7 @@ ID güncellenir; klasör bazında proje veya deployment açılmaz.
 gas_project/
   .clasp.json               # Tek scriptId ve tek src rootDir
   deploy.ps1                # Onaylı, sabit deployment ID'yi güncelleyen akış
+  push.ps1                  # Yalnızca kaynak yükleyen akış
   src/
     appsscript.json         # Tek ortak scope listesi
     entrypoints/

@@ -29,6 +29,7 @@ INBOX_POLL_MIN_DELAY_SECONDS = 30
 INBOX_POLL_MAX_DELAY_SECONDS = 23 * 60
 INBOUND_BODY_RETENTION_SECONDS = 90 * 24 * 60 * 60
 MAIL_PROCESSING_RETRY_SECONDS = 5 * 60
+MAIL_PROCESSING_STALE_SECONDS = 15 * 60
 BUSINESS_START = datetime_time(8, 30)
 BUSINESS_END = datetime_time(19, 0)
 LOGGER = logging.getLogger(__name__)
@@ -649,7 +650,7 @@ class ScheduledMailStore:
         message_id: str,
         *,
         now: float | None = None,
-    ) -> None:
+    ) -> bool:
         current = time.time() if now is None else float(now)
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             with connection:
@@ -660,16 +661,22 @@ class ScheduledMailStore:
                         next_process_at = NULL, started_at = ?,
                         completed_at = NULL, outcome = NULL, updated_at = ?
                     WHERE message_id = ?
+                        AND work_status IN ('QUEUED', 'DEFERRED', 'FAILED')
+                        AND (
+                            next_process_at IS NULL
+                            OR next_process_at <= ?
+                        )
                     """,
-                    (current, current, message_id),
+                    (current, current, message_id, current),
                 )
                 if cursor.rowcount != 1:
-                    raise ValueError("Inbound mail processing record is missing")
+                    return False
         self._record_email_operation(
             "started",
             message_id,
             occurred_at=current,
         )
+        return True
 
     def finish_processing(
         self,
@@ -712,7 +719,7 @@ class ScheduledMailStore:
                     SET work_status = ?, completed_at = ?, outcome = ?,
                         deferred_reason = NULL, next_process_at = ?,
                         updated_at = ?
-                    WHERE message_id = ?
+                    WHERE message_id = ? AND work_status = 'PROCESSING'
                     """,
                     (
                         status,
@@ -728,7 +735,7 @@ class ScheduledMailStore:
                     ),
                 )
                 if cursor.rowcount != 1:
-                    raise ValueError("Inbound mail processing record is missing")
+                    raise ValueError("Inbound mail is not being processed")
         operation_status = (
             "failed"
             if status == "FAILED"
@@ -748,6 +755,170 @@ class ScheduledMailStore:
             error_type=error_type,
             occurred_at=current,
         )
+
+    def fail_unclaimed_processing(
+        self,
+        message_id: str,
+        *,
+        error_type: str,
+        now: float | None = None,
+    ) -> bool:
+        current = time.time() if now is None else float(now)
+        outcome = "processing_interrupted_before_claim"
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                cursor = connection.execute(
+                    """
+                    UPDATE inbound_mail_processing
+                    SET work_status = 'FAILED', completed_at = ?,
+                        outcome = ?, next_process_at = ?, updated_at = ?
+                    WHERE message_id = ?
+                        AND work_status IN ('QUEUED', 'DEFERRED', 'FAILED')
+                        AND (
+                            next_process_at IS NULL
+                            OR next_process_at <= ?
+                        )
+                        AND EXISTS (
+                            SELECT 1 FROM inbound_mail
+                            WHERE inbound_mail.message_id =
+                                inbound_mail_processing.message_id
+                                AND status IN ('RECEIVED', 'EXTERNAL_REVIEW')
+                        )
+                    """,
+                    (
+                        current,
+                        outcome,
+                        current + MAIL_PROCESSING_RETRY_SECONDS,
+                        current,
+                        message_id,
+                        current,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    return False
+        self._record_email_operation(
+            "failed",
+            message_id,
+            error_type=error_type,
+            error_code=outcome,
+            occurred_at=current,
+        )
+        return True
+
+    def finalize_interrupted_processing(
+        self,
+        message_id: str,
+        *,
+        error_type: str = "ProcessingInterrupted",
+        now: float | None = None,
+        stale_before: float | None = None,
+    ) -> str | None:
+        current = time.time() if now is None else float(now)
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            with connection:
+                row = connection.execute(
+                    """
+                    SELECT processing.started_at, processing.updated_at,
+                        inbound_mail.status AS mail_status,
+                        drafts.status AS draft_status
+                    FROM inbound_mail_processing AS processing
+                    JOIN inbound_mail USING (message_id)
+                    LEFT JOIN scheduled_mail_drafts AS drafts USING (message_id)
+                    WHERE processing.message_id = ?
+                        AND processing.work_status = 'PROCESSING'
+                        AND (? IS NULL OR processing.updated_at <= ?)
+                    """,
+                    (message_id, stale_before, stale_before),
+                ).fetchone()
+                if row is None:
+                    return None
+
+                if row["draft_status"] == "SENT":
+                    status = "REPLIED"
+                    outcome = "reply_sent_before_processing_interrupted"
+                elif row["draft_status"] == "SENDING":
+                    status = "NEEDS_REVIEW"
+                    outcome = "reply_send_outcome_uncertain"
+                elif row["draft_status"] == "AWAITING_APPROVAL":
+                    status = "AWAITING_APPROVAL"
+                    outcome = "draft_waiting_for_approval"
+                elif row["mail_status"] == "IGNORED":
+                    status = "IGNORED"
+                    outcome = "ignored_before_processing_interrupted"
+                elif row["mail_status"] == "NEEDS_REVIEW":
+                    status = "NEEDS_REVIEW"
+                    outcome = "review_required_before_processing_interrupted"
+                else:
+                    status = "FAILED"
+                    outcome = "processing_interrupted"
+
+                cursor = connection.execute(
+                    """
+                    UPDATE inbound_mail_processing
+                    SET work_status = ?, completed_at = ?, outcome = ?,
+                        deferred_reason = NULL, next_process_at = ?, updated_at = ?
+                    WHERE message_id = ? AND work_status = 'PROCESSING'
+                        AND started_at IS ? AND updated_at = ?
+                        AND (? IS NULL OR updated_at <= ?)
+                    """,
+                    (
+                        status,
+                        current,
+                        outcome,
+                        (
+                            current + MAIL_PROCESSING_RETRY_SECONDS
+                            if status == "FAILED"
+                            else None
+                        ),
+                        current,
+                        message_id,
+                        row["started_at"],
+                        row["updated_at"],
+                        stale_before,
+                        stale_before,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    return None
+                if status == "NEEDS_REVIEW":
+                    connection.execute(
+                        """
+                        UPDATE inbound_mail
+                        SET status = 'NEEDS_REVIEW', updated_at = ?
+                        WHERE message_id = ?
+                            AND status IN (
+                                'RECEIVED', 'EXTERNAL_REVIEW', 'DRAFTED'
+                            )
+                        """,
+                        (current, message_id),
+                    )
+
+        operation_status = (
+            "failed"
+            if status == "FAILED"
+            else "stopped"
+            if status == "NEEDS_REVIEW"
+            else "succeeded"
+        )
+        started_at = row["started_at"]
+        self._record_email_operation(
+            operation_status,
+            message_id,
+            duration_ms=(
+                max(0, int((current - started_at) * 1000))
+                if started_at is not None
+                else None
+            ),
+            error_type=error_type,
+            error_code=(
+                outcome
+                if operation_status in {"failed", "stopped"}
+                else None
+            ),
+            occurred_at=current,
+        )
+        return status
 
     def record_operation(
         self,
@@ -821,7 +992,7 @@ class ScheduledMailStore:
         self,
         *,
         now: float | None = None,
-        stale_after_seconds: int = 15 * 60,
+        stale_after_seconds: int = MAIL_PROCESSING_STALE_SECONDS,
     ) -> dict:
         current = now if now is not None else time.time()
         threshold = max(60, stale_after_seconds)
@@ -848,6 +1019,37 @@ class ScheduledMailStore:
             ),
             "staleAfterSeconds": threshold,
         }
+
+    def recover_stale_processing(
+        self,
+        *,
+        now: float | None = None,
+        stale_after_seconds: int = MAIL_PROCESSING_STALE_SECONDS,
+    ) -> int:
+        current = time.time() if now is None else float(now)
+        threshold = max(60, stale_after_seconds)
+        cutoff = current - threshold
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            rows = connection.execute(
+                """
+                SELECT message_id
+                FROM inbound_mail_processing
+                WHERE work_status = 'PROCESSING' AND updated_at <= ?
+                ORDER BY updated_at, message_id
+                """,
+                (cutoff,),
+            ).fetchall()
+        recovered = 0
+        for (message_id,) in rows:
+            status = self.finalize_interrupted_processing(
+                message_id,
+                error_type="ProcessingLeaseExpired",
+                now=current,
+                stale_before=cutoff,
+            )
+            if status is not None:
+                recovered += 1
+        return recovered
 
     def has_pending_processing(self, now: float | None = None) -> bool:
         current = time.time() if now is None else float(now)
@@ -999,6 +1201,7 @@ class ScheduledMailStore:
                     """
                     UPDATE mail_job_runs SET status = ?, updated_at = ?
                     WHERE job_date = ? AND phase = 'draft'
+                        AND status = 'RUNNING'
                     """,
                     (status, time.time(), date_key),
                 )
@@ -1531,6 +1734,13 @@ class MorningMailWorker:
         async with self._mail_work_lock:
             self._active_phase = "manual_processing" if manual else "draft"
             try:
+                recovered = self.store.recover_stale_processing()
+                if recovered:
+                    LOGGER.warning(
+                        "Recovered stale inbound email processing states "
+                        "(count=%s)",
+                        recovered,
+                    )
                 processing_window = self._processing_window(current_time)
                 if not processing_window["allowed"]:
                     deferred_ids = self.store.defer_pending(
@@ -1582,6 +1792,7 @@ class MorningMailWorker:
         current_message_id = None
         messages = []
         message_fetch_complete = False
+        finalization_error_type = None
         try:
             current_timestamp = (
                 current_time.timestamp() if current_time is not None else time.time()
@@ -1663,7 +1874,9 @@ class MorningMailWorker:
             handled = 0
             for message in messages:
                 current_message_id = message["message_id"]
-                self.store.mark_processing_started(current_message_id)
+                if not self.store.mark_processing_started(current_message_id):
+                    current_message_id = None
+                    continue
                 content = message_contents.get(message["message_id"])
                 if not isinstance(content, dict):
                     raise ValueError("GAS omitted an inbound email message")
@@ -1903,24 +2116,23 @@ class MorningMailWorker:
                 "handledCount": handled,
             }
         except Exception as error:
+            finalization_error_type = type(error).__name__
+            raise
+        finally:
+            error_type = finalization_error_type or "ProcessingInterrupted"
             if current_message_id is not None:
-                self.store.finish_processing(
+                self.store.finalize_interrupted_processing(
                     current_message_id,
-                    "FAILED",
-                    "processing_failed",
-                    error_type=type(error).__name__,
+                    error_type=error_type,
                 )
             elif messages and not message_fetch_complete:
                 for message in messages:
-                    self.store.finish_processing(
+                    self.store.fail_unclaimed_processing(
                         message["message_id"],
-                        "FAILED",
-                        "processing_failed",
-                        error_type=type(error).__name__,
+                        error_type=error_type,
                     )
             if scheduled:
                 self.store.finish_draft_phase(run_date, "FAILED")
-            raise
 
     async def run_once(
         self,
@@ -1946,6 +2158,13 @@ class MorningMailWorker:
             correlation_id=lifecycle_id,
         )
         try:
+            recovered = self.store.recover_stale_processing()
+            if recovered:
+                LOGGER.warning(
+                    "Recovered stale inbound email processing states "
+                    "(count=%s)",
+                    recovered,
+                )
             scan_state = self.store.scan_state()
             if scan_state.get("next_scan_at") is None:
                 self.store.schedule_next_scan(time.time())

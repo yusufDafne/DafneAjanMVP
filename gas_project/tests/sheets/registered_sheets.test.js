@@ -101,10 +101,12 @@ function createHarness() {
 }
 
 function createDateSummaryHarness(rows) {
+  const requestedRanges = [];
   const sheet = {
     getLastRow: () => rows.length,
     getLastColumn: () => Math.max(...rows.map(row => row.length)),
     getRange(row, column, rowCount, columnCount) {
+      requestedRanges.push([row, column, rowCount, columnCount]);
       return {
         getValues() {
           return rows
@@ -130,7 +132,49 @@ function createDateSummaryHarness(rows) {
     },
   };
   loadGasSources(context);
+  context.requestedRanges = requestedRanges;
   return context;
+}
+
+function createAttendanceMatrixMetadataHarness() {
+  const requestedRanges = [];
+  const sheets = ["IdariKadro", "Mesai_Puantaj"].map(name => {
+    const headers = Array.from({length: 400}, (_, index) =>
+      index < 12 ? `Static ${index + 1}` : `2026-01-${String(index - 11).padStart(2, "0")}`);
+    return {
+      getName: () => name,
+      getSheetId: () => name === "IdariKadro" ? 11 : 12,
+      isSheetHidden: () => false,
+      getMaxRows: () => 1000,
+      getMaxColumns: () => 500,
+      getLastRow: () => 23,
+      getLastColumn: () => 400,
+      getRange(row, column, rowCount, columnCount) {
+        requestedRanges.push([name, row, column, rowCount, columnCount]);
+        return {
+          getDisplayValues: () => [
+            headers.slice(column - 1, column - 1 + columnCount),
+          ],
+        };
+      },
+    };
+  });
+  const context = {
+    Date,
+    SpreadsheetApp: {
+      openById: () => ({
+        getId: () => "shared-sheet-id",
+        getSheets: () => sheets,
+      }),
+    },
+    DriveApp: {
+      getFileById: () => ({
+        getLastUpdated: () => new Date("2026-11-30T00:00:00.000Z"),
+      }),
+    },
+  };
+  loadGasSources(context);
+  return {context, requestedRanges};
 }
 
 test("registered Sheet access requires an exact single-ID approval from the local service", () => {
@@ -178,6 +222,54 @@ test("registered Sheet access requires an exact single-ID approval from the loca
   );
 });
 
+test("attendance matrix metadata describes both wide tabs without enumerating date headers", () => {
+  const {context, requestedRanges} = createAttendanceMatrixMetadataHarness();
+  const tabs = JSON.parse(JSON.stringify(context.sheetGetMetadata({
+    spreadsheetId: "shared-sheet-id",
+    approvedSpreadsheetIds: ["shared-sheet-id"],
+  })));
+
+  assert.deepEqual(tabs.map(tab => ({
+    name: tab.name,
+    headers: tab.headers,
+    headersTruncated: tab.headersTruncated,
+    matrixLayout: tab.matrixLayout,
+  })), [
+    {
+      name: "IdariKadro",
+      headers: Array.from({length: 12}, (_, index) => `Static ${index + 1}`),
+      headersTruncated: true,
+      matrixLayout: {
+        kind: "attendance_matrix",
+        headerRow: 1,
+        dataStartRow: 2,
+        dateHeaderStartColumn: 13,
+        dateHeaderStartColumnLetter: "M",
+        employeeDataRows: 22,
+        headersContainOnlyStaticColumns: true,
+      },
+    },
+    {
+      name: "Mesai_Puantaj",
+      headers: Array.from({length: 12}, (_, index) => `Static ${index + 1}`),
+      headersTruncated: true,
+      matrixLayout: {
+        kind: "attendance_matrix",
+        headerRow: 1,
+        dataStartRow: 2,
+        dateHeaderStartColumn: 13,
+        dateHeaderStartColumnLetter: "M",
+        employeeDataRows: 22,
+        headersContainOnlyStaticColumns: true,
+      },
+    },
+  ]);
+  assert.deepEqual(requestedRanges, [
+    ["IdariKadro", 1, 1, 1, 12],
+    ["Mesai_Puantaj", 1, 1, 1, 12],
+  ]);
+});
+
 test("date summary scans every date value and returns only aggregate results", () => {
   const {sheetGetDateSummary} = createDateSummaryHarness([
     ["Date", "Name"],
@@ -212,17 +304,19 @@ test("date summary scans every date value and returns only aggregate results", (
 });
 
 test("date-header summary distinguishes a blank future header from latest populated date", () => {
-  const {sheetGetDateSummary} = createDateSummaryHarness([
+  const dateHarness = createDateSummaryHarness([
     [
       "Employee",
       "Department",
       new Date("2026-11-19T00:00:00.000Z"),
       new Date("2026-11-20T00:00:00.000Z"),
       new Date("2026-12-05T00:00:00.000Z"),
+      "Notes",
     ],
-    ["PRIVATE EMPLOYEE", "Field", "X", "X", ""],
-    ["PRIVATE EMPLOYEE", "Office", "", "", ""],
+    ["PRIVATE EMPLOYEE", "Field", "X", "X", "", "Updated"],
+    ["PRIVATE EMPLOYEE", "Office", "", "", "", ""],
   ]);
+  const {sheetGetDateSummary} = dateHarness;
 
   const result = JSON.parse(JSON.stringify(sheetGetDateSummary({
     spreadsheetId: "shared-sheet-id",
@@ -241,6 +335,10 @@ test("date-header summary distinguishes a blank future header from latest popula
   assert.equal(result.latestPopulatedColumnIndex, 4);
   assert.equal(result.nonEmptyCellsOnLatestPopulatedDate, 1);
   assert.equal(JSON.stringify(result).includes("PRIVATE EMPLOYEE"), false);
+  assert.deepEqual(dateHarness.requestedRanges, [
+    [1, 3, 1, 4],
+    [2, 3, 2, 3],
+  ]);
 });
 
 test("date summary validates mode, bounds, and exact allowlist approval", () => {

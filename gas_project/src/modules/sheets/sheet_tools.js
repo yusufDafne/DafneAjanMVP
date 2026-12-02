@@ -135,7 +135,13 @@ function getSheetTabMetadata_(sheet) {
   return sheet.getSheets().map(function(item) {
     const dataRows = item.getLastRow();
     const dataColumns = item.getLastColumn();
-    const headerCount = Math.min(dataColumns, 100);
+    const matrixLayout = getAttendanceMatrixLayout_(
+      item.getName(),
+      dataRows,
+      dataColumns
+    );
+    const headerLimit = matrixLayout ? 12 : 100;
+    const headerCount = Math.min(dataColumns, headerLimit);
     const headers = dataRows && headerCount
       ? item.getRange(1, 1, 1, headerCount)
         .getDisplayValues()[0]
@@ -143,7 +149,7 @@ function getSheetTabMetadata_(sheet) {
           return String(value || '').slice(0, 200);
         })
       : [];
-    return {
+    const metadata = {
       name: item.getName(),
       sheetId: String(item.getSheetId()),
       isHidden: item.isSheetHidden(),
@@ -155,7 +161,25 @@ function getSheetTabMetadata_(sheet) {
       headersTruncated: dataColumns > headerCount,
       modifiedAt: modifiedAt
     };
+    if (matrixLayout) metadata.matrixLayout = matrixLayout;
+    return metadata;
   });
+}
+
+function getAttendanceMatrixLayout_(sheetName, dataRows, dataColumns) {
+  if (sheetName !== 'IdariKadro' && sheetName !== 'Mesai_Puantaj') {
+    return null;
+  }
+  const dateHeaderStartColumn = dataColumns >= 13 ? 13 : null;
+  return {
+    kind: 'attendance_matrix',
+    headerRow: 1,
+    dataStartRow: 2,
+    dateHeaderStartColumn: dateHeaderStartColumn,
+    dateHeaderStartColumnLetter: dateHeaderStartColumn ? 'M' : null,
+    employeeDataRows: Math.max(0, dataRows - 1),
+    headersContainOnlyStaticColumns: true
+  };
 }
 
 function monitorListSpreadsheets() {
@@ -272,17 +296,21 @@ function sheetGetDateSummary(params) {
     .getRange(headerRow, dateHeaderStartColumn, 1, lastColumn - dateHeaderStartColumn + 1)
     .getValues()[0];
   const dateColumns = [];
+  let lastDateHeaderColumn = null;
   headers.forEach(function(value, offset) {
     const date = procurementDateToIso(value, timeZone);
     if (date) {
+      lastDateHeaderColumn = dateHeaderStartColumn + offset;
       dateColumns.push({
-        columnIndex: dateHeaderStartColumn + offset,
+        columnIndex: lastDateHeaderColumn,
         date: date
       });
     }
   });
   const rowCount = Math.max(0, lastRow - dataStartRow + 1);
-  const columnCount = lastColumn - dateHeaderStartColumn + 1;
+  const columnCount = lastDateHeaderColumn
+    ? lastDateHeaderColumn - dateHeaderStartColumn + 1
+    : 0;
   if (rowCount * columnCount > 1000000) {
     throw new Error('Tarih başlığı taraması 1000000 hücre sınırını aşıyor');
   }

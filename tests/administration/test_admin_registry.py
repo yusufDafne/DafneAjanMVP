@@ -353,6 +353,68 @@ class AdminRegistryStoreTests(unittest.TestCase):
             ["Fatura No", "Tutar", "Tarih"],
         )
 
+    def test_cached_metadata_preserves_attendance_matrix_layout(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+        self.store.register_sheet(spreadsheet_id, "Puantaj ana veri", "Puantaj")
+        layout = {
+            "kind": "attendance_matrix",
+            "headerRow": 1,
+            "dataStartRow": 2,
+            "dateHeaderStartColumn": 13,
+            "dateHeaderStartColumnLetter": "M",
+            "employeeDataRows": 99,
+            "headersContainOnlyStaticColumns": True,
+        }
+
+        cached = self.store.cache_sheet_metadata(
+            spreadsheet_id,
+            [{
+                "name": "IdariKadro",
+                "rows": 100,
+                "columns": 120,
+                "matrixLayout": layout,
+            }],
+        )
+
+        self.assertEqual(cached["tabs"][0]["matrixLayout"], layout)
+
+    def test_puantaj_source_search_includes_discovered_matrix_tabs(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+        matrix_layout = {
+            "kind": "attendance_matrix",
+            "headerRow": 1,
+            "dataStartRow": 2,
+            "dateHeaderStartColumn": 13,
+        }
+        self.store.register_sheet(
+            spreadsheet_id,
+            "Puantaj ana veri",
+            "Puantaj",
+            business_unit="Puantaj",
+            tabs=[
+                {"name": "PUANTAJ", "rows": 30000, "columns": 18},
+                {
+                    "name": "IdariKadro",
+                    "rows": 400,
+                    "columns": 499,
+                    "matrixLayout": matrix_layout,
+                },
+                {
+                    "name": "Mesai_Puantaj",
+                    "rows": 342,
+                    "columns": 226,
+                    "matrixLayout": matrix_layout,
+                },
+            ],
+        )
+
+        source = self.store.search_sheets("Puantaj ana veri")[0]
+        tab_names = {tab["name"] for tab in source["tabs"]}
+
+        self.assertIn("PUANTAJ", tab_names)
+        self.assertIn("IdariKadro", tab_names)
+        self.assertIn("Mesai_Puantaj", tab_names)
+
     def test_invalid_tab_metadata_does_not_register_a_source(self):
         spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
 
@@ -366,7 +428,7 @@ class AdminRegistryStoreTests(unittest.TestCase):
 
         self.assertIsNone(self.store.get_sheet(spreadsheet_id))
 
-    def test_source_discovery_refreshes_metadata_after_local_access_check(self):
+    def test_source_discovery_uses_cached_metadata_without_gas_refresh(self):
         spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
         self.store.register_sheet(
             spreadsheet_id,
@@ -377,28 +439,153 @@ class AdminRegistryStoreTests(unittest.TestCase):
         engine = AgentEngine.__new__(AgentEngine)
         engine.admin_registry = self.store
 
-        async def run_discovery():
+        with patch(
+            "nora.modules.conversations.agent_engine.gas.call",
+            new=AsyncMock(),
+        ) as gas_call:
+            sources = engine.discover_registered_sources("İdari Kadro")
+
+        self.assertEqual(sources[0]["metadataStatus"], "cached")
+        self.assertEqual(sources[0]["tabs"][0]["rows"], 10)
+        gas_call.assert_not_awaited()
+
+    def test_source_search_without_metadata_does_not_refresh_other_sources(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+        self.store.register_sheet(
+            spreadsheet_id,
+            "Puantaj ana veri",
+            "Kaynak puantaj çalışma kitabı",
+            business_unit="Puantaj",
+        )
+        engine = AgentEngine.__new__(AgentEngine)
+        engine.admin_registry = self.store
+
+        with patch(
+            "nora.modules.conversations.agent_engine.gas.call",
+            new=AsyncMock(),
+        ) as gas_call:
+            sources = engine.discover_registered_sources("Puantaj")
+
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(sources[0]["metadataStatus"], "not_indexed")
+        self.assertEqual(sources[0]["tabs"], [])
+        gas_call.assert_not_awaited()
+
+    def test_source_search_miss_does_not_scan_unrelated_registered_sources(self):
+        self.store.register_sheet(
+            "abcdefghijklmnopqrstuvwx1234567890",
+            "Puantaj ana veri",
+            "Kaynak puantaj çalışma kitabı",
+            business_unit="Puantaj",
+        )
+        self.store.register_sheet(
+            "bcdefghijklmnopqrstuvwxy1234567890",
+            "Satın Alma POG",
+            "Satın alma verileri",
+            business_unit="Satın Alma",
+        )
+        engine = AgentEngine.__new__(AgentEngine)
+        engine.admin_registry = self.store
+
+        with patch(
+            "nora.modules.conversations.agent_engine.gas.call",
+            new=AsyncMock(),
+        ) as gas_call:
+            sources = engine.discover_registered_sources("qzxvbnmunmatched")
+
+        self.assertEqual(sources, [])
+        gas_call.assert_not_awaited()
+
+    def test_metadata_query_uses_cached_discovery_without_gas(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+        tabs = [{"name": "IdariKadro", "rows": 100, "columns": 120}]
+        self.store.register_sheet(
+            spreadsheet_id,
+            "Puantaj ana veri",
+            "Puantaj",
+            tabs=tabs,
+        )
+        engine = AgentEngine.__new__(AgentEngine)
+        engine.admin_registry = self.store
+
+        async def run_query():
             with patch(
                 "nora.modules.conversations.agent_engine.gas.call",
-                new=AsyncMock(
-                    return_value=[
-                        {"name": "IdariKadro", "rows": 12, "columns": 5}
-                    ]
-                ),
+                new=AsyncMock(),
             ) as gas_call:
-                sources = await engine.discover_registered_sources(
-                    "İdari Kadro",
-                    public_user=True,
+                result = await engine._get_registered_sheet_metadata(
+                    {"spreadsheetId": spreadsheet_id},
+                    force_refresh=False,
                 )
-            return sources, gas_call
+            return result, gas_call
 
-        sources, gas_call = asyncio.run(run_discovery())
+        result, gas_call = asyncio.run(run_query())
 
-        self.assertEqual(sources[0]["metadataStatus"], "refreshed")
-        self.assertEqual(sources[0]["tabs"][0]["rows"], 12)
+        self.assertEqual(result, tabs)
+        gas_call.assert_not_awaited()
+
+    def test_metadata_query_requires_explicit_refresh_when_not_indexed(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+        self.store.register_sheet(spreadsheet_id, "Puantaj ana veri", "Puantaj")
+        engine = AgentEngine.__new__(AgentEngine)
+        engine.admin_registry = self.store
+
+        async def run_query():
+            with patch(
+                "nora.modules.conversations.agent_engine.gas.call",
+                new=AsyncMock(),
+            ) as gas_call:
+                result = await engine._get_registered_sheet_metadata(
+                    {"spreadsheetId": spreadsheet_id},
+                    force_refresh=False,
+                )
+            return result, gas_call
+
+        result, gas_call = asyncio.run(run_query())
+
+        self.assertEqual(result["error"], "metadata_not_indexed")
+        gas_call.assert_not_awaited()
+
+    def test_explicit_metadata_refresh_updates_cached_matrix_layout(self):
+        spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
+        self.store.register_sheet(spreadsheet_id, "Puantaj ana veri", "Puantaj")
+        tabs = [{
+            "name": "IdariKadro",
+            "rows": 100,
+            "columns": 120,
+            "matrixLayout": {
+                "kind": "attendance_matrix",
+                "headerRow": 1,
+                "dataStartRow": 2,
+                "dateHeaderStartColumn": 13,
+                "dateHeaderStartColumnLetter": "M",
+                "employeeDataRows": 99,
+                "headersContainOnlyStaticColumns": True,
+            },
+        }]
+        engine = AgentEngine.__new__(AgentEngine)
+        engine.admin_registry = self.store
+
+        async def run_refresh():
+            with patch(
+                "nora.modules.conversations.agent_engine.gas.call",
+                new=AsyncMock(return_value=tabs),
+            ) as gas_call:
+                result = await engine._get_registered_sheet_metadata(
+                    {
+                        "spreadsheetId": spreadsheet_id,
+                        "approvedSpreadsheetIds": [spreadsheet_id],
+                    },
+                    force_refresh=True,
+                )
+            return result, gas_call
+
+        result, gas_call = asyncio.run(run_refresh())
+
+        gas_call.assert_awaited_once()
         self.assertEqual(
-            gas_call.await_args.args[1]["approvedSpreadsheetIds"],
-            [spreadsheet_id],
+            self.store.cached_sheet_metadata(spreadsheet_id)["tabs"][0]["matrixLayout"],
+            result[0]["matrixLayout"],
         )
 
     def test_agent_context_is_bounded_to_relevant_registered_tabs(self):

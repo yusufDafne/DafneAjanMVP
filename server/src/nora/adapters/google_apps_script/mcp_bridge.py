@@ -84,6 +84,9 @@ except ImportError:
 
 GAS_WEBAPP_URL = settings.gas_webapp_url
 GAS_SECRET_KEY = settings.gas_secret_key
+GAS_DEFAULT_TIMEOUT_SECONDS = 60.0
+GAS_SHEET_METADATA_TIMEOUT_SECONDS = 180.0
+GAS_CONNECT_TIMEOUT_SECONDS = 10.0
 
 
 class GasClient:
@@ -144,7 +147,15 @@ class GasClient:
             "requestId": request_id,
             "params": request_params,
         }
-        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+        timeout = (
+            httpx.Timeout(
+                GAS_SHEET_METADATA_TIMEOUT_SECONDS,
+                connect=GAS_CONNECT_TIMEOUT_SECONDS,
+            )
+            if action == "sheet_get_metadata"
+            else GAS_DEFAULT_TIMEOUT_SECONDS
+        )
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
             response = await client.post(
                 GAS_WEBAPP_URL,
                 json={

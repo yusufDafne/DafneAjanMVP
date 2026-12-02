@@ -160,6 +160,13 @@ gönderilmez. AI incelemesi kapalıysa keşif için Gemini çağrısı yapılmaz
 
 Gönderim sırasındaki bağlantı kesintisinde e-postanın ulaşıp ulaşmadığı bilinmeyebilir. Yinelenen gönderimi önlemek için bu görev `NEEDS_REVIEW` durumuna alınır ve otomatik tekrar edilmez. GAS'ın açıkça kota/geçici hata döndürdüğü durumlarda en fazla üç gecikmeli tekrar yapılır. `GET /api/v1/status` yerel scheduler durum sayılarını gösterir.
 
+Gelen e-posta işlenirken coroutine iptal edilir veya beklenmeyen bir hata oluşursa
+`finally` bloğu mesajı terminal bir iş durumuna taşır; güvenli yeniden deneme
+gerekiyorsa 5 dakika sonrasına planlar. Süreç aniden kapanıp `finally`
+çalışamazsa, sonraki worker başlangıcında 15 dakikadan eski `PROCESSING`
+kayıtları kurtarılır. Gönderim `SENDING` aşamasındaysa yinelenen yanıt riskine
+karşı `NEEDS_REVIEW` yapılır; gönderim tamamlandıysa `REPLIED` olarak kapatılır.
+
 API'yi ve ayrı kalıcı iş worker'ını Windows kullanıcısı oturum açtığında otomatik
 başlatmak ve hata sonrası üç kez yeniden denetmek için (isteğe bağlı) PowerShell'de
 bir kez çalıştırın:
@@ -212,22 +219,26 @@ Komuta Merkezi'nin gelen posta kartı kuyruğu ve son 10 sistem işlemini canlı
 yeniler; posta adımları ayrıca API sunucusunun CMD penceresine güvenli özetlerle
 yazılır. İşleme hatası alan iletiler sırayı bloke etmez ve beş dakika sonra
 yeniden denenir; gövde, konu ve alıcı adresleri operasyon günlüğüne eklenmez.
+Yavaş `sheets.metadata` çağrıları için Python istemcisinin yanıt bekleme süresi
+180 saniyedir (bağlantı kurma sınırı 10 saniye); diğer GAS çağrılarında 60 saniye
+uygulanır. Bu süreler yalnızca istemci beklemesini değiştirir, GAS limitlerini değil.
 
 ## 3) GAS
 
 Google Apps Script dosyalarını `gas_project/src` klasöründen ilgili Apps Script projesine `clasp push` ile yükleyin.
 
-Kullanıcı açıkça istediğinde Nora, mevcut Drive dosyalarına dokunmadan, sabit bir çıktı klasöründe yeni Google Sheets veya Docs oluşturabilir. Tek seferlik raporlar statik; yeniden hesaplanabilir/çok aşamalı raporlar formüllü olabilir, açık formül isteği formüllü mod kullanır. Formüller aynı sekmedeki izinli fonksiyonlarla sınırlıdır. Paylaşım varsayılan olarak kapalıdır; açık paylaşım isteği yalnızca kişi defterinde doğrulanan kurum içi kişiye verilir (Sheet düzenleyici, Docs görüntüleyici) ve Drive bildirimi gönderebilir. Yeni GAS dosyalarını önce `clasp push` ile yükleyin; Apps Script API ve API executable ayarlandıktan sonra, deployment sahibi Google hesabıyla `gas_project` içinde `clasp run authorizeNoraCapabilities` çalıştırıp yetkileri verin. Ardından mevcut Web App deployment'ını güncelleyin. Yetkilendirme işlevi klasörü hazırlar, geçici deneme dosyalarını çöpe taşır; Web App'e açık bir action değildir.
+Kullanıcı açıkça istediğinde Nora, mevcut Drive dosyalarına dokunmadan, sabit bir çıktı klasöründe yeni Google Sheets veya Docs oluşturabilir. Tek seferlik raporlar statik; yeniden hesaplanabilir/çok aşamalı raporlar formüllü olabilir, açık formül isteği formüllü mod kullanır. Formüller aynı sekmedeki izinli fonksiyonlarla sınırlıdır. Paylaşım varsayılan olarak kapalıdır; açık paylaşım isteği yalnızca kişi defterinde doğrulanan kurum içi kişiye verilir (Sheet düzenleyici, Docs görüntüleyici) ve Drive bildirimi gönderebilir. GAS kaynaklarını yalnızca yüklemek için `gas_project\push.ps1`, mevcut Web App deployment'ını güncellemek için `gas_project\deploy.ps1` kullanın. Nora'nın etkin GAS adresi `/exec` deployment'ıdır. Yetkilendirme için deployment sahibi Google hesabıyla `gas_project` içinde `clasp run authorizeNoraCapabilities` çalıştırılabilir. Yetkilendirme işlevi klasörü hazırlar, geçici deneme dosyalarını çöpe taşır; Web App'e açık bir action değildir.
 
-### Windows'ta sabit Web App adresine dağıtım
+### Windows'ta stabil Web App dağıtımı
 
-`gas_project\deploy.ps1`, önce yerel GAS dosyalarını `clasp push` ile yükler, ardından mevcut Web App deployment'ını günceller. Kimliği sabit kaldığı için deployment'a bağlı `/exec` adresi de aynı kalır. Betik, yalnızca `.clasp.json` içindeki script ID beklenen projeyle eşleşirse devam eder.
+`gas_project\push.ps1`, `.clasp.json` içindeki script ID'yi doğrulayıp yalnızca `clasp push` çalıştırır. `gas_project\deploy.ps1`, kaynakları push ettikten sonra mevcut Web App deployment ID'sini günceller. Stabil Web App adresi:
+`https://script.google.com/macros/s/AKfycbwSc02bt3jR7Ta2P_jTbYIxNqsHMKHMScr4krmeush291EKUVyyup2wUrA4aVSb5gGmtw/exec`
 
 Windows sunucusunda Node.js ve clasp kurulu, ilgili Google hesabı için `clasp login` tamamlanmış olmalıdır. PowerShell betiği sunucudan `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ...` ile çağrılır; makinenin genel execution policy ayarı değiştirilmez.
 
-Bu cihazdaki clasp oturumu yaklaşık her 24 saatte bir yenilenmelidir. Süre dolduğunda `clasp login` komutunu çalıştırıp tarayıcıda doğru Google hesabıyla tekrar oturum açın, ardından başarısız kalan clasp işlemini yeniden deneyin. Şimdilik kalıcı/otomatik bir kimlik doğrulama çözümü yok; bu sınırlama için ayrı bir çözüm planlanacaktır. Oturum geçerliyse `clasp push`/deploy çalışmaya devam eder.
+Bu cihazdaki clasp oturumu yaklaşık her 24 saatte bir yenilenmelidir. Süre dolduğunda `clasp login` komutunu çalıştırıp tarayıcıda doğru Google hesabıyla tekrar oturum açın, ardından başarısız kalan clasp işlemini yeniden deneyin.
 
-Sunucunun `/api/v1/clasp/deploy` uç noktasını açmak için `.env` içine güçlü ve benzersiz bir `CLASP_DEPLOY_TOKEN` ekleyin. Bu uç nokta token ve açık operatör onayı olmadan dağıtım yapmaz:
+Sunucunun `/api/v1/clasp/deploy` uç noktasını açmak için `.env` içine güçlü ve benzersiz bir `CLASP_DEPLOY_TOKEN` ekleyin. Uç nokta token ve açık operatör onayı gerektirir:
 
 ```powershell
 $token = Read-Host "CLASP_DEPLOY_TOKEN"
@@ -255,13 +266,14 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 - Alıcılar `workspace\nora.sqlite3` yerel kişi defterinde tutulur. Başlangıç kaydı `Yusuf Akçakaya` olarak eklenir; kişi adı veya e-posta adresi defterde doğrulanmadan taslak oluşturulmaz. Kayıt bulunmazsa adres tahmin edilmez; aynı ada birden fazla kişi eşleşirse kullanıcıdan numaralı seçim istenir.
 - Yönetici panelindeki **Nora'yı Besle** alanı kalıcı plan ataması, geliştirme fikri, Sheet kaydı, analiz yeteneği yönetimi ve toplu kurum içi kişi ekleme sağlar. Planlar yalnızca yönetici sohbetlerine bağlam olarak eklenir; kendiliğinden kod değiştirme veya dağıtım başlatmaz. Sheet kaydı için tam Spreadsheet ID ve açıklama yeterlidir; isteğe bağlı iş birimi ve dosya sahibi bilgisi de saklanabilir. GAS Web App'i dağıtan Google hesabı yalnızca o ID'yi açıp erişimi, dosya adını ve sekme metadata'sını doğrular; içerik kayıt sırasında okunmaz. Aktif kaynaklar sohbet analizlerinde salt okunur kullanılabilir. Kayıtlar `workspace\nora.sqlite3` içinde tutulur.
 - Ajanın beyni genişletilebilir: etkin analiz playbook'ları her oturumda SQLite'tan yüklenir. Ajan tekrar kullanılabilir yeni yöntemleri `record_agent_capability` ile önerir; admin panelinde incelenip etkinleştirilebilir/devre dışı bırakılabilir. Yeni çalıştırılabilir araç kodu hâlâ kontrollü kod değişikliği, test ve gerekirse dağıtım gerektirir. Başlangıç playbook'ları genel tablo analizi ve kayıtlı Puantaj kaynaklarının test/mesai incelemesidir.
-- Kayıtlı Sheet'lerin GAS tarafından açılabilmesi için `gas_project\src\modules\sheets\sheet_tools.js` değişikliğini mevcut `gas_project\deploy.ps1` betiğiyle yükleyip Web App deployment'ını güncelleyin. Uygulama yalnızca admin kayıt defterinde bulunan tam ID'yi tekil onay olarak GAS'a iletir; kayıt silinince Sheet artık ajan araçlarına açılmaz.
+- Kayıtlı Sheet'lerin GAS tarafından açılabilmesi için `gas_project\src\modules\sheets\sheet_tools.js` değişikliğini `gas_project\deploy.ps1` ile yükleyip mevcut Web App deployment'ını güncelleyin. Uygulama yalnızca admin kayıt defterinde bulunan tam ID'yi tekil onay olarak GAS'a iletir; kayıt silinince Sheet artık ajan araçlarına açılmaz.
+- Sohbetlerde kaynak ve sekme araması SQLite'taki kayıtlı keşif kataloğunu kullanır; kullanıcı soruları GAS metadata çağrısı yapmaz. Metadata cache'i yoksa normal analiz otomatik tarama başlatmaz, keşif indeksinin eksik olduğunu bildirir. Metadata yalnızca açık `forceRefresh` talebi veya yönetici keşif/yenileme işiyle alınır; başarılı yanıt sekme düzeni ve matris haritasıyla birlikte sonraki sorgular için saklanır.
 - Yönetici panelindeki **Kaynak şablonlarını keşfet** alanı düşük/orta/yüksek AI notu yenileme profili seçtirir; son profil/başlık/not kapsamını, bu üç yüzdenin aritmetik ortalaması olan yeterlilik skorunu ve sonraki keşif önerisini gösterir. Gece worker'ı her yerel tarih için öneriyi bir kez kaydeder ve aynı gece sonraki çevrimlerde onu kullanır. AI kullanılamazsa kapsam ve not tazeliği ölçütlerinden yerel fallback üretir. Kullanıcının e-tablo verileri elle girildiğinden düzensiz biçim, veri kalitesi hataları ve eksik başlıklar beklenebilir; bazı sekmeler geçici çalışma/rapor sayfaları olabilir. Ajan bu koşulları otomatik olarak hata saymaz, mevcut profil kanıtına göre amaç/kolon bağlamı üretir ve belirsizliği not eder. Gizli olmak erişilemez olmak değildir; erişim hatasının nedeni kanıta dayanmıyorsa olasılık olarak kalır. Kota bilgisi yönlendiricideki yerel kullanım tahminidir, Google AI Studio'nun canlı kotası değildir. Ham hücreler keşif AI notlarına gönderilmez.
 - Büyük tabloların son tarih sorgularında `sheet_get_date_summary`, izinli Sheet'te tüm tarih değerlerini veya tarih başlığı kolonlarını GAS içinde tarar; yalnızca maksimum tarih ve toplu doluluk sayıları döndürür, ham satırlar Gemini'ye taşınmaz. Tarih kolon başlıklarında tutuluyorsa `latestDateHeader` ile `latestPopulatedDate` ayrılır; boş/gelecek tarih başlıkları gerçekleşmiş kayıt gibi sunulmamalıdır. Puantaj çalışma kitabında yönetici `IdariKadro` sekmesinin tarih-kolonlu puantaj kaynağı, `PUANTAJ` sekmesinin ise ayrı tablo olduğunu doğrulamıştır. Yönetici kaynak/hesaplama düzeltmeleri hassas veri olmadan playbook'a; eksik kod/GAS yetenekleri ise üst aklın gece değerlendireceği, onay gerektiren mini planlara aktarılabilir.
 - Yönetici erişim ağı/kimlik doğrulama ayrıntıları modele aktarılmaz ve sohbet API'sinden dönen yanıtlarda, izlerde ve e-posta taslaklarında filtrelenir.
 - Kullanıcının açıkça istediği hatırlatmalar kişi defterinde doğrulanmış kurumsal adrese, yerel SQLite kuyruğundan vadesinde gönderilir. GAS zamanlamayı değil teslimatı yapar; periyodik GAS scheduler trigger'ı kullanılmaz.
 - Kullanıcının açıkça istediği tek seferlik tablo satırı uyarıları, izinli Sheet'te tek paylaşılan GAS `onEdit` trigger'ı ile yapılabilir. Başlıkta tamamlanma kolonu doğrulanır; satır içeriği bildirime konmaz; bildirimden sonra abonelik ve kullanılmayan trigger temizlenir. Bu olaylar Python zamanlayıcısına veya Drive geneli taramaya dönüşmez; script/API kaynaklı değişiklikleri kapsamaz.
-- GAS manifestindeki `drive`, `documents` ve diğer yeni kapsamları `clasp push` ve mevcut deployment güncellemesiyle yayınlayın; Google'ın istediği OAuth izinlerini proje sahibi hesabıyla onaylayın. Dağıtım öncesi `clasp run authorizeNoraCapabilities` ile izinleri tek seferde onaylayıp oluşturma erişimini sınayın.
+- GAS manifestindeki `drive`, `documents` ve diğer yeni kapsamları `deploy.ps1` ile yükleyin; Google'ın istediği OAuth izinlerini proje sahibi hesabıyla onaylayın. `clasp run authorizeNoraCapabilities` ile izinleri tek seferde onaylayıp oluşturma erişimini sınayın.
 - Sohbet kullanıcıları `spreadsheet_sources` izin defterinde aktif kaydı bulunan dinamik Sheet kaynaklarının içeriğini talep üzerine okuyabilir. Kayıt kaldırılır veya veritabanından doğrudan silinirse erişim geçmişi devre dışı bırakılır ve kaynak çağrılmadan bildirim tetiklenir. Diğer Drive dosyaları `drive_search_files` ile ad olarak bulunabilir; arama ID, metadata, URL veya içerik döndürmez.
 - “En son alım” benzeri sorular yalnızca izin defterinde ilgili aktif kaynak ve sekme bulunursa incelenir; sabit kök dosya veya sekme adı varsayılmaz.
 - Dosya adı araması etkin, ancak başka dosyaların içeriğini açma, ID/metadata görme veya genel içerik taraması kapalıdır. İçerik erişimi yalnızca dinamik SQLite izin kayıtlarıyla sınırlıdır.

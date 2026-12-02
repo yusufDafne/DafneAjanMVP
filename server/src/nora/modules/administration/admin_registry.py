@@ -382,6 +382,54 @@ class AdminRegistryStore:
                 if not isinstance(headers_truncated, bool):
                     raise ValueError("headersTruncated geçersiz")
                 clean_tabs[-1]["headersTruncated"] = headers_truncated
+            matrix_layout = tab.get("matrixLayout")
+            if matrix_layout is not None:
+                if not isinstance(matrix_layout, dict):
+                    raise ValueError("matrixLayout geçersiz")
+                clean_layout = {
+                    "kind": cls._bounded_text(
+                        matrix_layout.get("kind"),
+                        "Matris düzeni",
+                        80,
+                    )
+                }
+                for field in (
+                    "headerRow",
+                    "dataStartRow",
+                    "dateHeaderStartColumn",
+                    "employeeDataRows",
+                ):
+                    if field not in matrix_layout:
+                        continue
+                    value = matrix_layout[field]
+                    minimum = 0 if field == "employeeDataRows" else 1
+                    if (
+                        value is not None
+                        and (
+                            isinstance(value, bool)
+                            or not isinstance(value, int)
+                            or value < minimum
+                        )
+                    ):
+                        raise ValueError(f"matrixLayout.{field} geçersiz")
+                    clean_layout[field] = value
+                if "dateHeaderStartColumnLetter" in matrix_layout:
+                    value = matrix_layout["dateHeaderStartColumnLetter"]
+                    if value is not None:
+                        value = cls._bounded_text(
+                            value,
+                            "Tarih kolonu harfi",
+                            10,
+                        )
+                    clean_layout["dateHeaderStartColumnLetter"] = value
+                if "headersContainOnlyStaticColumns" in matrix_layout:
+                    value = matrix_layout["headersContainOnlyStaticColumns"]
+                    if not isinstance(value, bool):
+                        raise ValueError(
+                            "matrixLayout.headersContainOnlyStaticColumns geçersiz"
+                        )
+                    clean_layout["headersContainOnlyStaticColumns"] = value
+                clean_tabs[-1]["matrixLayout"] = clean_layout
             sheet_id = tab.get("sheetId")
             if sheet_id is not None:
                 clean_sheet_id = cls._bounded_text(
@@ -542,7 +590,7 @@ class AdminRegistryStore:
                 SELECT source.spreadsheet_id, source.display_name,
                     source.description, source.business_unit,
                     source.created_at, source.updated_at,
-                    inventory.tabs_json
+                    inventory.tabs_json, inventory.refreshed_at
                 FROM spreadsheet_sources AS source
                 LEFT JOIN spreadsheet_source_inventory AS inventory
                     ON inventory.spreadsheet_id = source.spreadsheet_id
@@ -605,10 +653,34 @@ class AdminRegistryStore:
                     for field in (tab["name"], *tab.get("headers", []))
                 )
             ]
-            relevant_tabs = matching_tabs[:10] if matching_tabs else tabs[:5]
+            matrix_tabs = (
+                [
+                    tab
+                    for tab in tabs
+                    if (
+                        isinstance(tab.get("matrixLayout"), dict)
+                        and tab["matrixLayout"].get("kind") == "attendance_matrix"
+                    )
+                ]
+                if any(
+                    _term_matches(term, row["business_unit"])
+                    for term in terms
+                )
+                else []
+            )
+            relevant_by_name = {
+                tab["name"].casefold(): tab
+                for tab in (*matching_tabs, *matrix_tabs)
+            }
+            relevant_tabs = (
+                list(relevant_by_name.values())[:10]
+                if relevant_by_name
+                else tabs[:5]
+            )
             result = {
                 **self._sheet_from_row(row),
                 "tabs": relevant_tabs,
+                "metadataRefreshedAt": row["refreshed_at"],
                 "tabsTruncated": len(relevant_tabs) < len(tabs),
                 "matchedTerms": matched_terms,
                 "matchType": (
