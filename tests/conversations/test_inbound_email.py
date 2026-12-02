@@ -3,7 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
@@ -52,6 +52,31 @@ class InboundEmailProcessingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("İstenen kayıtları kontrol ettim.", result["body"])
         self.assertTrue(result["body"].endswith("Saygılarımla,\nNora"))
         self.assertEqual(result["outcome"], "internal_chat_request_processed")
+
+    async def test_internal_email_removes_duplicate_greeting_and_signoff_from_answer(self):
+        agent = AgentEngine.__new__(AgentEngine)
+        agent.chat = AsyncMock(return_value={
+            "answer": (
+                "Merhaba Yusuf Akçakaya,\n\n"
+                "Merhaba Yusuf Akçakaya,\n\n"
+                "Kasım toplamlarını yeniden hesapladım.\n\n"
+                "Saygılarımla,\nNora\n\nSaygılarımla,\nNora"
+            ),
+            "trace": [],
+        })
+
+        result = await agent.process_inbound_email({
+            "message_id": "message-duplicate",
+            "from_name": "Yusuf Akçakaya",
+            "subject": "Mesai raporu",
+            "body": "Tekrar kontrol et.",
+            "affiliation": "internal",
+        })
+
+        self.assertEqual(result["body"].count("Merhaba Yusuf Akçakaya,"), 1)
+        self.assertEqual(result["body"].count("Saygılarımla,"), 1)
+        self.assertEqual(result["body"].count("Nora"), 1)
+        self.assertIn("Kasım toplamlarını yeniden hesapladım.", result["body"])
 
     async def test_capability_gap_note_is_added_only_after_plan_save(self):
         agent = AgentEngine.__new__(AgentEngine)
@@ -137,7 +162,6 @@ class InboundEmailProcessingTests(unittest.IsolatedAsyncioTestCase):
                     "test-model",
                 ),
             ]
-            agent._available_model_names = AsyncMock(return_value=None)
             agent.load_system_instruction = Mock(return_value="base instructions")
             agent.audit = Mock()
             agent.notify_upper_mind = AsyncMock()
@@ -149,35 +173,13 @@ class InboundEmailProcessingTests(unittest.IsolatedAsyncioTestCase):
             agent._maintenance_store = None
             agent._work_queue = None
 
-            def identity_factory(**kwargs):
-                return SimpleNamespace(**kwargs)
-
-            fake_types = SimpleNamespace(
-                FunctionDeclaration=identity_factory,
-                FunctionResponse=identity_factory,
-                Tool=identity_factory,
-                Content=identity_factory,
-                Part=identity_factory,
-                GenerateContentConfig=identity_factory,
+            result = await agent.chat(
+                "Gizli e-posta gövdesi",
+                session_id="email-thread",
+                public_user=True,
+                email_mode=True,
+                email_message_id="message-123",
             )
-            google_package = ModuleType("google")
-            google_package.__path__ = []
-            genai_module = ModuleType("google.genai")
-            genai_module.Client = Mock(return_value=object())
-            genai_module.types = fake_types
-            google_package.genai = genai_module
-
-            with patch.dict(
-                sys.modules,
-                {"google": google_package, "google.genai": genai_module},
-            ):
-                result = await agent.chat(
-                    "Gizli e-posta gövdesi",
-                    session_id="email-thread",
-                    public_user=True,
-                    email_mode=True,
-                    email_message_id="message-123",
-                )
 
             plan_path = next((Path(temporary) / "agentic_plans").glob("*.md"))
             plan_content = plan_path.read_text(encoding="utf-8")
@@ -196,6 +198,7 @@ class InboundEmailProcessingTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("tek ve açık bir netleştirme sorusu", system_instruction)
             self.assertIn("Araç sonuçlarını kontrol etmeden", system_instruction)
             self.assertIn("planın henüz uygulanmadığını belirt", system_instruction)
+            self.assertIn("selamlama veya imza kullanma", system_instruction)
             self.assertEqual(chat_request.args[1], {"source": "inbound_email"})
             self.assertNotIn(
                 "Gizli e-posta gövdesi",

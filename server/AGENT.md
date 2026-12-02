@@ -11,7 +11,7 @@ This guide covers the Python/API application. Read the repository-level
 - `src/nora/modules/monitoring/autonomous_discovery.py` coordinates allowlisted
   Sheet scans, while `sheet_discovery.py` persists snapshots, event leases,
   adaptive cadence, findings, and nightly quota usage in the shared database.
-- `src/nora/adapters/`: Google Apps Script and Gemini integrations.
+- `src/nora/adapters/`: Google Apps Script and Anthropic Claude integrations.
 - `src/nora/platform/`: configuration, authentication context, SQLite
   connections/migrations, and the persistent work queue.
 - `src/nora/web/static/`: browser interface and its [AGENT.md](src/nora/web/static/AGENT.md).
@@ -66,7 +66,7 @@ with `python -m nora.worker`.
   SQLite and checks access before every GAS call. Its per-night limits are 20
   sources, 3 scans per cycle, 10 model calls, and 50,000 estimated tokens.
 - Discovery keeps row hashes and aggregate counts locally, not raw row values.
-  Gemini receives schema/change summaries and compact, aggregate-profile-based
+  Claude receives schema/change summaries and compact, aggregate-profile-based
   source/tab/selected-column context reviews only; raw cell values are never sent. Admin runs
   can disable AI review, and nightly review runs only when a profile changes or
   a stored note reaches its review date. AI notes are fingerprinted, bounded,

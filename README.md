@@ -1,6 +1,6 @@
 # Kurumsal Hibrit AI Ajan MVP
 
-Bu proje FastAPI, Gemini API, MCP ve Google Apps Script üzerinden Google Workspace erişimi sağlar. Kullanıcının açıkça istediği e-postalar yalnızca kişi defterinde doğrulanmış `@dafneconstruction.com` alıcılarına doğrudan gönderilir; token veya ek onay istenmez. Kritik sistem ve izinli tablolardaki veri kalitesi bildirimleri yalnızca kişi defterindeki Yusuf Akçakaya'ya otomatik gönderilebilir.
+Bu proje FastAPI, Anthropic Claude API, MCP ve Google Apps Script üzerinden Google Workspace erişimi sağlar. Nora basit, açık ve düşük riskli sohbetlerde Haiku; standart/karmaşık, belirsiz veya araç gerektiren işlerde Sonnet kullanır. Claude token kullanımı yerel yönetici panelinde model bazında izlenir. Kullanıcının açıkça istediği e-postalar yalnızca kişi defterinde doğrulanmış `@dafneconstruction.com` alıcılarına doğrudan gönderilir; token veya ek onay istenmez. Kritik sistem ve izinli tablolardaki veri kalitesi bildirimleri yalnızca kişi defterindeki Yusuf Akçakaya'ya otomatik gönderilebilir.
 
 ## 1) Python ortamı
 
@@ -14,6 +14,26 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
+
+`.env` dosyasındaki `ANTHROPIC_API_KEY` alanına Anthropic Console'dan oluşturduğunuz
+anahtarı ekleyin. `ANTHROPIC_HAIKU_MODEL` ve `ANTHROPIC_SONNET_MODEL` boş
+bırakılırsa Nora, API anahtarının erişebildiği etkin modeller arasından her aile
+için bir model seçer. Gerçek anahtarı sohbete, kaynak koda veya loglara
+koymayın.
+
+API anahtarını ve Haiku model çağrısını konsoldan doğrulamak için proje kökünde:
+
+```powershell
+.\venv\Scripts\python.exe .\scripts\test_claude_api.py
+```
+
+Komut tek bir kısa test isteği gönderir; seçilen modeli ve Anthropic yanıtındaki
+input/output/toplam token sayılarını gösterir. Gerçek kullanım sayıları mevcut
+`workspace\nora.sqlite3` veritabanına kaydedilir ve yönetici panelinde son 24
+saat ile model bazında görüntülenir. Test betiği isteği Haiku ile gönderir; API
+anahtarına erişilebilir etkin Haiku modeli yoksa Sonnet'e düşmeden hata verir.
+Bu yerel sayaç bakiye/fatura tutarı değildir; ücretlendirme için Anthropic
+Console'u kullanın.
 
 ## 2) Yerel sunucu ve arka plan işleri
 
@@ -106,7 +126,7 @@ kullanılmalıdır.
 
 Sohbet oturumu, tarayıcının sakladığı `session_id` ile ayrılır. Ajan, yalnızca
 "bunu gönder", "önceki yanıt" veya "kaç para?" gibi önceki mesaja atıf yapan
-takip isteklerinde son iki konuşma turunu en fazla 5.000 karakterle Gemini'ye
+takip isteklerinde son iki konuşma turunu en fazla 5.000 karakterle Claude'a
 aktarır; bağımsız isteklerde geçmiş gönderilmez. Yerel geçmiş
 `workspace\nora.sqlite3` içinde tutulur, 30 günden eski kayıtlar
 temizlenir ve son 10 tur dışındaki kayıtlar oturum başına silinir. Bu dosya Git'e
@@ -154,9 +174,9 @@ sonucunu verir. Ayrı `nora.worker` süreci işi yürütür; CMD penceresinde he
 ve sekmenin ilerlemesi, GAS kota bekleme/yeniden başlama zamanı ve toplam istek
 sayısı loglanır. Worker kapalıysa iş SQLite kuyruğunda bekler. Bu keşif salt
 okuma yapar: kaynak Sheet'leri değiştirmez ve rapor üretmez. Profil/kolon
-istatistikleri yerel indekse yazılır; AI notu seçildiyse Gemini'ye yalnızca
+İstatistikler yerel indekse yazılır; AI notu seçildiyse Claude'a yalnızca
 kaynak/sekme metadata'sı ve toplu profil bilgisi gönderilir, ham hücre değerleri
-gönderilmez. AI incelemesi kapalıysa keşif için Gemini çağrısı yapılmaz.
+gönderilmez. AI incelemesi kapalıysa keşif için Claude çağrısı yapılmaz.
 
 Gönderim sırasındaki bağlantı kesintisinde e-postanın ulaşıp ulaşmadığı bilinmeyebilir. Yinelenen gönderimi önlemek için bu görev `NEEDS_REVIEW` durumuna alınır ve otomatik tekrar edilmez. GAS'ın açıkça kota/geçici hata döndürdüğü durumlarda en fazla üç gecikmeli tekrar yapılır. `GET /api/v1/status` yerel scheduler durum sayılarını gösterir.
 
@@ -198,16 +218,16 @@ ise GAS köprüsünün oluşturduğu ticket'lar ve admin API listesi için kulla
 bu dizinler boş olsalar da uygulama tarafından kullanılır.
 
 Yönetici sistem paneli son kullanan IP'leri, en sık sohbet eden IP'leri ve IP
-başına girdi/çıktı karakter sayılarını gösterir; mesaj metni tutulmaz. Gemini
-token kullanımı model yanıtında gerçek token sayısı geldiyse onu, aksi halde
-yerel tahmini kullanır. Sistem ve IP bazlı model tokenları son 24 saat içindir;
+başına girdi/çıktı karakter sayılarını gösterir; mesaj metni tutulmaz. Claude
+yanıtının bildirdiği input/output token kullanımı yerel veritabanında kaydedilir.
+Sistem ve IP bazlı model tokenları son 24 saat içindir;
 sohbet sayısı/karakter toplamları IP başına birikimli tutulur. IP ve bu özetler
 yalnızca admin API'sinde görünür ve `workspace\nora.sqlite3` Git dışıdır.
 IP başına gerçek AI token eşlemesi yalnızca yeni çağrılarda yapılır; önceden
 kaydedilmiş model çağrılarında IP bilgisi bulunmadığından bunlar yalnızca sistem
 toplamına dahildir.
 
-Operasyon teşhisi için Nora, GAS/Gemini çağrılarını, arka plan işleri ve
+Operasyon teşhisi için Nora, GAS/Claude çağrılarını, arka plan işleri ve
 gelen e-posta işleme durumlarını ortak SQLite veritabanındaki `operation_events`
 tablosuna kaydeder. Kayıtlar istek/yanıt gövdelerini, promptları, e-posta
 içeriğini veya ham servis hata mesajlarını içermez; 90 günlük saklama ve
@@ -263,14 +283,15 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 - Gece geliştirme incelemesi 19:00'da çalışır; büyük işler için agentic oturum planı oluşturup Yusuf'u bilgilendirebilir, ancak kendi kendine kod değiştirmez, commit/push ya da GAS dağıtımı yapmaz.
 - Yönetici, panelden kalıcı manuel bakım modu açabilir veya başlangıç/bitiş zamanlı bakım planlayabilir. Bakımda normal sohbet istekleri mesaj içeren `503` yanıtı alır; yönetici erişimi korunur. Durum/pencere kayıtları `workspace\nora.sqlite3` içinde tutulur.
 - Her gece değerlendirmesi (açık fikir olmasa veya model başarısız olsa bile) `workspace\agentic_reviews\` altına inceleme paketi bırakır. Üst akıl bildirimleri yalnızca sınırlı özet ve yerel dosya adını içerir; admin paneli son değerlendirme geçmişini gösterir. Bu akış kaynak dosyaları modele göndermez ve kod çalıştırmaz.
-- Ajanın değiştirilebilir adı ve varsayılan diyalog profili `workspace\agent_profile.json` içindedir. Outlook uyumlu e-posta şablonu SVG kaynak avatarı PNG/CID olarak ekler.
+- Ajanın değiştirilebilir adı ve varsayılan diyalog profili `workspace\agent_profile.json` içindedir. E-posta şablonu Nora'nın sakin ve açık üslubuna uygun, sade yeşil tonlu bir kart ve PNG/CID avatar kullanır. Gövde içindeki `**kalın metin**` HTML e-postada güvenli `<b>` biçimlendirmesine dönüştürülür; düz metin alternatifinde yıldızlar gösterilmez.
 - Alıcılar `workspace\nora.sqlite3` yerel kişi defterinde tutulur. Başlangıç kaydı `Yusuf Akçakaya` olarak eklenir; kişi adı veya e-posta adresi defterde doğrulanmadan gönderim yapılmaz. Kayıt bulunmazsa adres tahmin edilmez; aynı ada birden fazla kişi eşleşirse kullanıcıdan numaralı seçim istenir.
 - Yönetici panelindeki **Nora'yı Besle** alanı kalıcı plan ataması, geliştirme fikri, Sheet kaydı, analiz yeteneği yönetimi ve toplu kurum içi kişi ekleme sağlar. Planlar yalnızca yönetici sohbetlerine bağlam olarak eklenir; kendiliğinden kod değiştirme veya dağıtım başlatmaz. Sheet kaydı için tam Spreadsheet ID ve açıklama yeterlidir; isteğe bağlı iş birimi ve dosya sahibi bilgisi de saklanabilir. GAS Web App'i dağıtan Google hesabı yalnızca o ID'yi açıp erişimi, dosya adını ve sekme metadata'sını doğrular; içerik kayıt sırasında okunmaz. Aktif kaynaklar sohbet analizlerinde salt okunur kullanılabilir. Kayıtlar `workspace\nora.sqlite3` içinde tutulur.
 - Ajanın beyni genişletilebilir: etkin analiz playbook'ları her oturumda SQLite'tan yüklenir. Ajan tekrar kullanılabilir yeni yöntemleri `record_agent_capability` ile önerir; admin panelinde incelenip etkinleştirilebilir/devre dışı bırakılabilir. Yeni çalıştırılabilir araç kodu hâlâ kontrollü kod değişikliği, test ve gerekirse dağıtım gerektirir. Başlangıç playbook'ları genel tablo analizi ve kayıtlı Puantaj kaynaklarının test/mesai incelemesidir.
+- Satın alma `Data_Proc` sorgularında “dün” gibi göreli tarihler sunucunun yerel tarihine göre kesin güne çevrilir; tarihli sorguda `procurement_get_latest` yerine ilgili tarih sütunu eşleştirilir. `ENVANTER` alınan ürünü, Y sütunu varsayılan ödeme tutarı olan `ÖDENECEK TUTAR`ı ifade eder. E-postaya alınan hücre değerleri değiştirilmeden aktarılır.
 - Kayıtlı Sheet'lerin GAS tarafından açılabilmesi için `gas_project\src\modules\sheets\sheet_tools.js` değişikliğini `gas_project\deploy.ps1` ile yükleyip mevcut Web App deployment'ını güncelleyin. Uygulama yalnızca admin kayıt defterinde bulunan tam ID'yi tekil onay olarak GAS'a iletir; kayıt silinince Sheet artık ajan araçlarına açılmaz.
 - Sohbetlerde kaynak ve sekme araması SQLite'taki kayıtlı keşif kataloğunu kullanır; kullanıcı soruları GAS metadata çağrısı yapmaz. Metadata cache'i yoksa normal analiz otomatik tarama başlatmaz, keşif indeksinin eksik olduğunu bildirir. Metadata yalnızca açık `forceRefresh` talebi veya yönetici keşif/yenileme işiyle alınır; başarılı yanıt sekme düzeni ve matris haritasıyla birlikte sonraki sorgular için saklanır.
-- Yönetici panelindeki **Kaynak şablonlarını keşfet** alanı düşük/orta/yüksek AI notu yenileme profili seçtirir; son profil/başlık/not kapsamını, bu üç yüzdenin aritmetik ortalaması olan yeterlilik skorunu ve sonraki keşif önerisini gösterir. Gece worker'ı her yerel tarih için öneriyi bir kez kaydeder ve aynı gece sonraki çevrimlerde onu kullanır. AI kullanılamazsa kapsam ve not tazeliği ölçütlerinden yerel fallback üretir. Kullanıcının e-tablo verileri elle girildiğinden düzensiz biçim, veri kalitesi hataları ve eksik başlıklar beklenebilir; bazı sekmeler geçici çalışma/rapor sayfaları olabilir. Ajan bu koşulları otomatik olarak hata saymaz, mevcut profil kanıtına göre amaç/kolon bağlamı üretir ve belirsizliği not eder. Gizli olmak erişilemez olmak değildir; erişim hatasının nedeni kanıta dayanmıyorsa olasılık olarak kalır. Kota bilgisi yönlendiricideki yerel kullanım tahminidir, Google AI Studio'nun canlı kotası değildir. Ham hücreler keşif AI notlarına gönderilmez.
-- Büyük tabloların son tarih sorgularında `sheet_get_date_summary`, izinli Sheet'te tüm tarih değerlerini veya tarih başlığı kolonlarını GAS içinde tarar; yalnızca maksimum tarih ve toplu doluluk sayıları döndürür, ham satırlar Gemini'ye taşınmaz. Tarih kolon başlıklarında tutuluyorsa `latestDateHeader` ile `latestPopulatedDate` ayrılır; boş/gelecek tarih başlıkları gerçekleşmiş kayıt gibi sunulmamalıdır. Puantaj çalışma kitabında yönetici `IdariKadro` sekmesinin tarih-kolonlu puantaj kaynağı, `PUANTAJ` sekmesinin ise ayrı tablo olduğunu doğrulamıştır. Yönetici kaynak/hesaplama düzeltmeleri hassas veri olmadan playbook'a; eksik kod/GAS yetenekleri ise üst aklın gece değerlendireceği, onay gerektiren mini planlara aktarılabilir.
+- Yönetici panelindeki **Kaynak şablonlarını keşfet** alanı düşük/orta/yüksek AI notu yenileme profili seçtirir; son profil/başlık/not kapsamını, bu üç yüzdenin aritmetik ortalaması olan yeterlilik skorunu ve sonraki keşif önerisini gösterir. Gece worker'ı her yerel tarih için öneriyi bir kez kaydeder ve aynı gece sonraki çevrimlerde onu kullanır. AI kullanılamazsa kapsam ve not tazeliği ölçütlerinden yerel fallback üretir. Kullanıcının e-tablo verileri elle girildiğinden düzensiz biçim, veri kalitesi hataları ve eksik başlıklar beklenebilir; bazı sekmeler geçici çalışma/rapor sayfaları olabilir. Ajan bu koşulları otomatik olarak hata saymaz, mevcut profil kanıtına göre amaç/kolon bağlamı üretir ve belirsizliği not eder. Gizli olmak erişilemez olmak değildir; erişim hatasının nedeni kanıta dayanmıyorsa olasılık olarak kalır. Token kullanım özeti yalnızca yerel Claude yanıtlarını kaydeder ve Anthropic Console'daki kota/bakiye bilgisi değildir. Ham hücreler keşif AI notlarına gönderilmez.
+- Büyük tabloların son tarih sorgularında `sheet_get_date_summary`, izinli Sheet'te tüm tarih değerlerini veya tarih başlığı kolonlarını GAS içinde tarar; yalnızca maksimum tarih ve toplu doluluk sayıları döndürür, ham satırlar Claude'a taşınmaz. Tarih kolon başlıklarında tutuluyorsa `latestDateHeader` ile `latestPopulatedDate` ayrılır; boş/gelecek tarih başlıkları gerçekleşmiş kayıt gibi sunulmamalıdır. Puantaj çalışma kitabında yönetici `IdariKadro` sekmesinin tarih-kolonlu puantaj kaynağı, `PUANTAJ` sekmesinin ise ayrı tablo olduğunu doğrulamıştır. Yönetici kaynak/hesaplama düzeltmeleri hassas veri olmadan playbook'a; eksik kod/GAS yetenekleri ise üst aklın gece değerlendireceği, onay gerektiren mini planlara aktarılabilir.
 - Yönetici erişim ağı/kimlik doğrulama ayrıntıları modele aktarılmaz ve sohbet API'sinden dönen yanıtlarda, izlerde ve e-posta taslaklarında filtrelenir.
 - Kullanıcının açıkça istediği hatırlatmalar kişi defterinde doğrulanmış kurumsal adrese, yerel SQLite kuyruğundan vadesinde gönderilir. GAS zamanlamayı değil teslimatı yapar; periyodik GAS scheduler trigger'ı kullanılmaz.
 - Kullanıcının açıkça istediği tek seferlik tablo satırı uyarıları, izinli Sheet'te tek paylaşılan GAS `onEdit` trigger'ı ile yapılabilir. Başlıkta tamamlanma kolonu doğrulanır; satır içeriği bildirime konmaz; bildirimden sonra abonelik ve kullanılmayan trigger temizlenir. Bu olaylar Python zamanlayıcısına veya Drive geneli taramaya dönüşmez; script/API kaynaklı değişiklikleri kapsamaz.
@@ -280,15 +301,14 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 - Dosya adı araması etkin, ancak başka dosyaların içeriğini açma, ID/metadata görme veya genel içerik taraması kapalıdır. İçerik erişimi yalnızca dinamik SQLite izin kayıtlarıyla sınırlıdır.
 - Dış alıcıya mail gönderilemez.
 - Yeni yazma ve dinamik özellikler operatör onayı ile ilerler.
-- Komuta Merkezi `/api/v1/gemini/models` uç noktası veya MCP'deki `list_gemini_models` araçlarıyla API anahtarına uygun Gemini modellerini listeler.
+- Komuta Merkezi `/api/v1/claude/models` uç noktası veya MCP'deki `list_claude_models` aracıyla API anahtarının erişebildiği etkin Claude modellerini listeler.
 
-## Gemini model yönlendirme ve kotalar
+## Claude model yönlendirme ve token kullanımı
 
-- Kısa selamlaşma ve basit işler küçük Flash-Lite modellerinden başlar; standart sorgular `GEMINI_MODEL` ile tercih edilen modelden, çok adımlı analizler Gemini 4 Hydrogen / 3.8 Flash / 3.6 Flash sırasından yararlanır.
-- Model yalnızca API anahtarının model listesinde görünüyorsa ve yapılandırılmış RPM, TPM, RPD limitleri pozitifse seçilir. Mevcut limit profili, operatörün sağladığı kota tablosuna göre tanımlanmıştır; `0/0/0` olan modeller otomatik çağrılmaz.
-- `workspace\nora.sqlite3` model çağrılarını ve son 24 saatlik kota kullanımını tutar. TPM için istek öncesi muhafazakâr token tahmini, yanıt geldikten sonra API'nin gerçek token sayısı kullanılır; RPD koruması kayan 24 saat penceresidir. Yönetici panelinde sistem geneli ve IP başına model çağrısı/token özeti görünür.
-- Kota kullanım panelindeki sayaçlar yalnızca bu ajan örneğinin yerel çağrılarını sayar; AI Studio'daki diğer uygulama/istemci kullanımları bu sayaçlarda görünmez. Gerçek Gemini kota yanıtı modeli geçici olarak durdurur ve sıradaki uygun modele geçer.
-- Canlı ortamda 1-3 modelle sınırlamak için `.env` içine `GEMINI_ENABLED_MODELS=gemini-3.5-flash-lite,gemini-3.8-flash` gibi virgülle ayrılmış liste ekleyin. `GEMINI_MODEL` tercih edilen modeli belirler. Kota profili `GEMINI_MODEL_QUOTAS_JSON` ile model başına `rpm`, `tpm`, `rpd` alanları kullanılarak güncellenebilir.
+- Selamlaşmalar, basit aritmetik ve kısa tanım soruları Haiku'ya; diğer standart, karmaşık, belirsiz veya araç gerektiren işler Sonnet'e yönlendirilir. Haiku'nun araç çağrısı önermesi halinde araç çalıştırılmadan önce istek Sonnet ile yeniden değerlendirilir.
+- Nora, Anthropic Models API'den erişilebilir etkin modelleri ve API'nin sağladığı model ailesi bilgisini alır. Basit istekte Haiku yoksa normal sohbet Sonnet'e düşer; `.env` içinde Haiku ID'si sabitlenmiş ama erişilemiyorsa hata verir. İstenirse `.env` içindeki `ANTHROPIC_HAIKU_MODEL` ve `ANTHROPIC_SONNET_MODEL` alanlarıyla erişilebilir model ID'leri sabitlenebilir.
+- Claude Messages API'nin her yanıtındaki `usage.input_tokens` ve `usage.output_tokens` değerleri `workspace\nora.sqlite3` içinde model ve çağrı zamanı ile saklanır. Yönetici paneli sistem geneli ve IP bazında son 24 saatin input/output/toplam token sayılarını gösterir; prompt ve yanıt içerikleri token kayıtlarına eklenmez.
+- Yerel sayaç yalnızca bu Nora örneğinin API yanıtlarından alınan token kullanımını gösterir; Anthropic hesabının bakiyesi, diğer istemcilerin kullanımı veya kesin fatura tutarı değildir. Kota/bakiye ve ücretlendirme için Anthropic Console'u kullanın.
 
 ## Git iş akışı
 
@@ -299,10 +319,10 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 
 ## Operatör Kurulum Kontrol Listesi
 
-1. **Google AI Studio API anahtarı**
-   - Google AI Studio'dan ücretsiz `GEMINI_API_KEY` oluşturun.
+1. **Anthropic API anahtarı**
+   - Anthropic Console'dan API anahtarı oluşturun ve paylaşmayın.
    - `kurumsal-ajan-mvp/.env.example` dosyasını `.env` olarak kopyalayın.
-   - `.env` içine `GEMINI_API_KEY`, `GAS_WEBAPP_URL` ve `GAS_SECRET_KEY` değerlerini girin.
+   - `.env` içine `ANTHROPIC_API_KEY`, `GAS_WEBAPP_URL` ve `GAS_SECRET_KEY` değerlerini girin.
 2. **Kurumsal ajan hesabı ve clasp**
    - Tarayıcıda `ajan@firmaniz.com` hesabıyla oturum açın.
    - Terminalde `npm install -g @google/clasp` komutunu çalıştırın.
@@ -327,7 +347,7 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 ## Arka plan iyileştirme ve izleme
 
 - İç analiz/arka plan işlerinin kaynak kataloğu, kanıt kaydı ve yük yönetimi ilkeleri [`directives\INTERNAL_ANALYSIS.md`](directives/INTERNAL_ANALYSIS.md) içindedir. Gizli düşünce zinciri saklanmaz; yalnızca denetlenebilir özet ve kanıtlar kaydedilir.
-- Gece 19:00'da açık geliştirme fikirleri mevcut kota-duyarlı model yönlendiricisiyle değerlendirilir ve sonuç `workspace\nora.sqlite3` içinde tutulur. Ajanın henüz sahip olmadığı yeni bir yetenek kullanıcı tarafından istendiğinde kısa bir geliştirme fikri otomatik kaydedilir; normal tek seferlik işler kaydedilmez. Kuyruk boşsa Gemini çağrısı yapılmadan oturum atlanır. Worker fikirleri değerlendirip büyük işler için plan oluşturabilir; kaynak kodu düzenlemez, komut çalıştırmaz, commit/push veya GAS dağıtımı yapmaz. Gece oturumunun çalışması için FastAPI sunucusu 19:00-07:00 aralığında açık olmalıdır.
+- Gece 19:00'da açık geliştirme fikirleri yerel çağrı/token bütçeleriyle Claude üzerinden değerlendirilir ve sonuç `workspace\nora.sqlite3` içinde tutulur. Ajanın henüz sahip olmadığı yeni bir yetenek kullanıcı tarafından istendiğinde kısa bir geliştirme fikri otomatik kaydedilir; normal tek seferlik işler kaydedilmez. Kuyruk boşsa Claude çağrısı yapılmadan oturum atlanır. Worker fikirleri değerlendirip büyük işler için plan oluşturabilir; kaynak kodu düzenlemez, komut çalıştırmaz, commit/push veya GAS dağıtımı yapmaz. Gece oturumunun çalışması için FastAPI sunucusu 19:00-07:00 aralığında açık olmalıdır.
 - Açık fikirler ve son değerlendirme raporu yerel Komuta Merkezi API'sinde `GET /api/v1/development-ideas` üzerinden görülebilir; bu rapor otomatik dağıtım izni değildir.
 - Gündüz Drive içerik izleme kapalıdır. Dosya adı araması yalnızca adları döndürür; otomatik metadata, sekme veya içerik taraması yapılmaz.
 - Sekmeler başlangıçta dört saat sonra yeniden kontrol edilir. Satır artışı aralığı 30 dakika, 1 saat veya 2 saate indirir; satır sayısı sabitken dosya değişiklik zamanı güncellenirse 2 saat uygulanır. Değişmeyen sekmelerde aralık 8/16/24 saate kadar açılır. Dosya değişiklik zamanı çalışma kitabı düzeyinde olduğundan çok sekmeli dosyalarda yaklaşık bir aktivite göstergesidir. Worker yalnızca 09:00-18:00 yerel saatlerinde çalışır. Başlık satırları ilk kontrolde ve sonra 14 günde bir okunur; başlık değişikliği ve yinelenen başlıklar SQLite'ta izlenir.

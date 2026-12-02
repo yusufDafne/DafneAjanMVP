@@ -107,7 +107,7 @@ async def _run() -> None:
         reviewer_enabled=bool(agent.api_key),
         context_index=agent.sheet_context_index,
         strategy_recommender=agent.recommend_sheet_discovery,
-        local_quota_snapshot=agent.model_router.local_capacity_snapshot,
+        local_usage_snapshot=agent.model_router.local_usage_snapshot,
         record_context_mismatch=record_context_mismatch,
     )
     drive_inventory_worker = DriveInventoryWorker(gas)
@@ -142,8 +142,8 @@ async def _run() -> None:
             **agent.sheet_context_index.discovery_metrics(),
             **sheet_result.get("discoveryMetrics", {}).get("run", {}),
         }
-        strategy_metrics["localQuota"] = (
-            agent.model_router.local_capacity_snapshot()
+        strategy_metrics["localUsage"] = (
+            agent.model_router.local_usage_snapshot()
         )
         strategy_decision_source = "local_fallback"
         strategy_error_type = None
@@ -152,7 +152,7 @@ async def _run() -> None:
             ai_review
             and bool(agent.api_key)
             and strategy_metrics.get("registeredSources", 0) > 0
-            and sheet_result.get("geminiRequests", 0)
+            and sheet_result.get("claudeRequests", 0)
             < sheet_result.get("maxAiCalls", 0)
             and sheet_result.get("estimatedTokens", 0) + strategy_estimate
             <= sheet_result.get("maxEstimatedTokens", 0)
@@ -168,7 +168,7 @@ async def _run() -> None:
                     ),
                 )
                 strategy_decision_source = "ai"
-                sheet_result["geminiRequests"] += 1
+                sheet_result["claudeRequests"] += 1
                 sheet_result["estimatedTokens"] += recommendation[
                     "estimatedTokens"
                 ]
@@ -180,7 +180,7 @@ async def _run() -> None:
                     "discoveryMetrics",
                     {},
                 ).setdefault("run", {})
-                run_metrics["geminiRequests"] = sheet_result["geminiRequests"]
+                run_metrics["claudeRequests"] = sheet_result["claudeRequests"]
                 run_metrics["estimatedTokens"] = sheet_result["estimatedTokens"]
                 run_metrics["routerEstimatedTokens"] = (
                     sheet_result["routerEstimatedTokens"]
@@ -207,7 +207,7 @@ async def _run() -> None:
                 )
             elif not agent.api_key:
                 recommendation["fallbackReason"] = (
-                    "Gemini API anahtarı yapılandırılmamış."
+                    "Anthropic API anahtarı yapılandırılmamış."
                 )
             elif strategy_metrics.get("registeredSources", 0) <= 0:
                 recommendation["fallbackReason"] = (
@@ -237,12 +237,12 @@ async def _run() -> None:
         )
         LOGGER.info(
             "Admin discovery job %s intensity=%s; next=%s (%s); "
-            "Gemini calls=%d estimated tokens=%d actual tokens=%d",
+            "Claude calls=%d estimated tokens=%d actual tokens=%d",
             sheet_result.get("jobId", "unknown"),
             ai_intensity,
             recommendation["recommendedLevel"],
             strategy_decision_source,
-            sheet_result.get("geminiRequests", 0),
+            sheet_result.get("claudeRequests", 0),
             sheet_result.get("estimatedTokens", 0),
             sheet_result.get("actualTokens", 0),
         )

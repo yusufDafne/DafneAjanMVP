@@ -635,7 +635,7 @@ class AutonomousDiscoveryAiTests(unittest.IsolatedAsyncioTestCase):
         await worker._review_source_context(job, source)
         self.assertEqual(job["aiReviewSources"], 1)
         self.assertEqual(job["aiReviewedTabs"], 1)
-        self.assertEqual(job["geminiRequests"], 1)
+        self.assertEqual(job["claudeRequests"], 1)
         self.assertNotIn("sensitive-cell-value", json.dumps(calls))
 
         await worker._review_source_context(job, source)

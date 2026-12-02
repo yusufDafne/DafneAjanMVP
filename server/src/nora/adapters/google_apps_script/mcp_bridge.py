@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import re
 import time
@@ -234,48 +235,39 @@ def _spreadsheet_resource_id(params: dict | None) -> str | None:
         return value.strip()
     return None
 
-async def list_gemini_models_impl() -> list:
-    """List Gemini models available to this API key that support generateContent."""
-    api_key = settings.gemini_api_key
+async def list_claude_models_impl() -> list:
+    """List active Claude models available to Nora's Anthropic API key."""
+    api_key = settings.anthropic_api_key
     if not api_key:
-        raise RuntimeError("GEMINI_API_KEY is not configured")
+        raise RuntimeError("ANTHROPIC_API_KEY is not configured")
 
     try:
-        from google import genai
+        from anthropic import Anthropic
     except ImportError as error:
-        raise RuntimeError("google-genai package is not installed") from error
+        raise RuntimeError("anthropic package is not installed") from error
 
-    client = genai.Client(api_key=api_key)
-    models = []
-    for model in client.models.list():
-        name = getattr(model, "name", "") or ""
-        if "gemini" not in name.lower():
-            continue
-        supported = getattr(model, "supported_actions", None)
-        if supported is None:
-            supported = getattr(model, "supported_methods", None)
-        supported_text = [str(action) for action in (supported or [])]
-        if supported_text and not any(
-            "generateContent" in action or "generate_content" in action
-            for action in supported_text
-        ):
-            continue
-        models.append({
-            "name": name,
-            "displayName": getattr(model, "display_name", "") or "",
-            "description": getattr(model, "description", "") or "",
-            "supportedActions": supported_text,
-        })
-    return models
+    client = Anthropic(api_key=api_key)
+
+    def list_models():
+        return [
+            {
+                "id": model.id,
+                "displayName": model.display_name,
+                "line": getattr(model, "line", None),
+            }
+            for model in client.models.list(limit=1000, lifecycle=["active"])
+        ]
+
+    return await asyncio.to_thread(list_models)
 
 
 if FastMCP:
     mcp = FastMCP("kurumsal-ajan-mvp")
 
     @mcp.tool()
-    async def list_gemini_models() -> list:
-        """List Gemini models available to this API key that support generateContent."""
-        return await list_gemini_models_impl()
+    async def list_claude_models() -> list:
+        """List active Claude models available to Nora's Anthropic API key."""
+        return await list_claude_models_impl()
 
     @mcp.tool()
     async def ping() -> dict:

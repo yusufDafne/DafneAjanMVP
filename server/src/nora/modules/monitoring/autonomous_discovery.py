@@ -227,7 +227,7 @@ class AutonomousSheetDiscoveryWorker:
         context_index: SheetContextIndex | None = None,
         record_context_mismatch: Callable[[dict], None] | None = None,
         strategy_recommender: Callable[..., Awaitable[dict]] | None = None,
-        local_quota_snapshot: Callable[[], dict] | None = None,
+        local_usage_snapshot: Callable[[], dict] | None = None,
     ):
         self.gas = gas_client
         self.registry = registry
@@ -243,7 +243,7 @@ class AutonomousSheetDiscoveryWorker:
         self.context_index = context_index or SheetContextIndex()
         self.record_context_mismatch = record_context_mismatch
         self.strategy_recommender = strategy_recommender
-        self.local_quota_snapshot = local_quota_snapshot
+        self.local_usage_snapshot = local_usage_snapshot
         self._stop_event = asyncio.Event()
         self._index_stop_event = asyncio.Event()
         self._activity_lock = asyncio.Lock()
@@ -273,9 +273,9 @@ class AutonomousSheetDiscoveryWorker:
         )
         if stored_strategy is None:
             strategy_metrics = self.context_index.discovery_metrics()
-            strategy_metrics["localQuota"] = (
-                self.local_quota_snapshot()
-                if self.local_quota_snapshot is not None
+            strategy_metrics["localUsage"] = (
+                self.local_usage_snapshot()
+                if self.local_usage_snapshot is not None
                 else {"source": "unavailable"}
             )
             strategy_estimated_tokens = max(
@@ -484,7 +484,7 @@ class AutonomousSheetDiscoveryWorker:
             "failedSources": 0,
             "currentSource": None,
             "gasRequests": 0,
-            "geminiRequests": 0,
+            "claudeRequests": 0,
             "estimatedTokens": 0,
             "aiReviewSources": 0,
             "aiReviewedTabs": 0,
@@ -522,7 +522,7 @@ class AutonomousSheetDiscoveryWorker:
             )
             LOGGER.info(
                 "Admin template-index job %s queued: sources=%d; "
-                "Gemini calls=0; estimated tokens=0",
+                "Claude calls=0; estimated tokens=0",
                 job_id,
                 len(sources),
             )
@@ -755,7 +755,7 @@ class AutonomousSheetDiscoveryWorker:
                         ) if job["profiledTabs"] else 0,
                         "contextChanges": job["contextChanges"],
                         "aiReviewFailures": job["aiReviewFailures"],
-                        "geminiRequests": job["geminiRequests"],
+                        "claudeRequests": job["claudeRequests"],
                         "estimatedTokens": job["estimatedTokens"],
                         "routerEstimatedTokens": job["routerEstimatedTokens"],
                         "actualTokens": job["actualTokens"],
@@ -808,7 +808,7 @@ class AutonomousSheetDiscoveryWorker:
                 "profile_columns=%d profile_rows=%d incomplete_headers=%d "
                 "hidden_tabs=%d protected_tabs=%d inaccessible_tabs=%d "
                 "context_changes=%d AI_sources=%d AI_tabs=%d "
-                "AI_failures=%d Gemini_requests=%d estimated_tokens=%d",
+                "AI_failures=%d Claude_requests=%d estimated_tokens=%d",
                 job_id,
                 job["status"],
                 job["indexedSources"],
@@ -827,7 +827,7 @@ class AutonomousSheetDiscoveryWorker:
                 job["aiReviewSources"],
                 job["aiReviewedTabs"],
                 job["aiReviewFailures"],
-                job["geminiRequests"],
+                job["claudeRequests"],
                 job["estimatedTokens"],
             )
         except Exception as error:
@@ -880,7 +880,7 @@ class AutonomousSheetDiscoveryWorker:
             "aiReviewSkippedSources": 0,
             "aiReviewFailures": 0,
             "aiReviewStatus": "queued" if enabled else "disabled",
-            "geminiRequests": 0,
+            "claudeRequests": 0,
             "estimatedTokens": 0,
             "routerEstimatedTokens": 0,
             "actualTokens": 0,
@@ -1042,7 +1042,7 @@ class AutonomousSheetDiscoveryWorker:
             serialized_size = len(json.dumps(safe_evidence, ensure_ascii=False))
             estimated_tokens = (serialized_size + 2) // 3 + 1800
             if (
-                job["geminiRequests"] >= job["maxAiCalls"]
+                job["claudeRequests"] >= job["maxAiCalls"]
                 or job["estimatedTokens"] + estimated_tokens
                 > job["maxEstimatedTokens"]
             ):
@@ -1078,7 +1078,7 @@ class AutonomousSheetDiscoveryWorker:
                     job["aiReviewStatus"] = "paused"
                     return
                 attempt += 1
-                job["geminiRequests"] += 1
+                job["claudeRequests"] += 1
                 job["estimatedTokens"] += estimated_tokens
                 try:
                     review = await self.context_reviewer(safe_evidence)
@@ -1141,7 +1141,7 @@ class AutonomousSheetDiscoveryWorker:
                     ).isoformat(timespec="seconds")
                     job["lastErrorType"] = type(error).__name__
                     LOGGER.warning(
-                        "Template-index job %s waiting for Gemini quota "
+                        "Template-index job %s waiting for Anthropic rate limit "
                         "(source=%s, attempt=%d, wait=%ds, retry_at=%s)",
                         job["jobId"],
                         source["displayName"],
@@ -1155,11 +1155,11 @@ class AutonomousSheetDiscoveryWorker:
                         and self.notify_ai_quota is not None
                     ):
                         try:
-                            await self.notify_ai_quota("service_outage", "Gemini")
+                            await self.notify_ai_quota("service_outage", "Claude")
                             job["aiQuotaNotified"] = True
                         except Exception as notify_error:
                             LOGGER.error(
-                                "Could not notify upper mind about Gemini quota "
+                                "Could not notify upper mind about Claude rate limit "
                                 "wait (%s)",
                                 type(notify_error).__name__,
                             )
@@ -1173,7 +1173,7 @@ class AutonomousSheetDiscoveryWorker:
                     job["status"] = "running"
                     job["retryAt"] = None
                     LOGGER.info(
-                        "Template-index job %s resuming Gemini review for %s",
+                        "Template-index job %s resuming Claude review for %s",
                         job["jobId"],
                         source["displayName"],
                     )
@@ -1517,7 +1517,7 @@ class AutonomousSheetDiscoveryWorker:
                     result["retryAfterSeconds"] = ai_job[
                         "aiQuotaRetryAfterSeconds"
                     ]
-                    result["retryReason"] = "gemini_rate_limit"
+                    result["retryReason"] = "claude_rate_limit"
                 return result
 
             self.registry.cache_sheet_metadata(spreadsheet_id, tabs)
@@ -1648,7 +1648,7 @@ class AutonomousSheetDiscoveryWorker:
                 result["retryAfterSeconds"] = profile_job[
                     "aiQuotaRetryAfterSeconds"
                 ]
-                result["retryReason"] = "gemini_rate_limit"
+                result["retryReason"] = "claude_rate_limit"
             return result
         except Exception as error:
             retry_delay = _index_rate_limit_delay(error, 1)
@@ -1811,7 +1811,7 @@ class AutonomousSheetDiscoveryWorker:
                     retry_after_seconds=retry_delay,
                 )
                 pause_reason = (
-                    "gemini_rate_limit" if retry_delay else "review_error"
+                    "claude_rate_limit" if retry_delay else "review_error"
                 )
                 LOGGER.warning(
                     "Discovery event review deferred (%s): retry_in=%s",

@@ -1162,7 +1162,7 @@
           'gas.gmail.email.send': 'Gmail gönderimi',
           'gas.sheets.metadata': 'Sheet metadata okuma',
           'gas.system.ping': 'GAS bağlantı kontrolü',
-          'gemini.generate_content': 'Yanıt üretimi',
+          'anthropic.messages.create': 'Claude yanıt üretimi',
           'worker.heartbeat': 'Arka plan worker kontrolü'
         };
         const statusLabels = {
@@ -1221,7 +1221,7 @@
       const workerSummary = runningServices.length
         ? `Çalışıyor: ${runningServices.join(', ')}`
         : 'Arka plan işleri çalışmıyor';
-      const aiSummary = data.geminiConfigured
+      const aiSummary = data.claudeConfigured
         ? `Hazır${data.model ? ` · ${data.model}` : ''}`
         : 'API anahtarı yapılandırılmamış';
       const maintenance = data.maintenance;
@@ -1287,18 +1287,33 @@
     function renderTokenUsage(usage) {
       const target = document.querySelector('#tokenUsage');
       target.replaceChildren();
-      const total = usage?.geminiLast24Hours || {};
+      const total = usage?.claudeLast24Hours || {};
       renderMetricTable(
         target,
         'Tüm sistem · son 24 saat',
         ['Metrik', 'Değer'],
         [
           ['Model çağrısı', total.modelCalls ?? 0],
+          ['Girdi tokenı', Number(total.inputTokens || 0).toLocaleString()],
+          ['Çıktı tokenı', Number(total.outputTokens || 0).toLocaleString()],
           ['Token toplamı', Number(total.tokens || 0).toLocaleString()],
-          ['Gerçek token', Number(total.actualTokens || 0).toLocaleString()],
-          ['Tahmin kullanılan çağrı', total.estimatedCalls ?? 0]
+          ['Usage bilgisi olmayan çağrı', total.unavailableCalls ?? 0]
         ],
-        'Henüz AI model çağrısı yok.'
+        'Henüz Claude model çağrısı yok.'
+      );
+      const modelRows = (total.byModel || []).map(model => [
+        model.model,
+        model.modelCalls,
+        Number(model.inputTokens).toLocaleString(),
+        Number(model.outputTokens).toLocaleString(),
+        Number(model.tokens).toLocaleString()
+      ]);
+      renderMetricTable(
+        target,
+        'Model bazında · son 24 saat',
+        ['Model', 'Çağrı', 'Girdi tokenı', 'Çıktı tokenı', 'Toplam token'],
+        modelRows,
+        'Bu dönemde Claude token kullanımı yok.'
       );
       const note = document.createElement('p');
       note.className = 'usage-note';
@@ -1334,17 +1349,18 @@
         present(clients.mostActive || []),
         'Henüz kayıtlı sohbet kullanımı yok.'
       );
-      const modelRows = (usage?.geminiByIpLast24Hours || []).map(item => [
+      const modelRows = (usage?.claudeByIpLast24Hours || []).map(item => [
         item.ip,
         item.modelCalls,
+        Number(item.inputTokens).toLocaleString(),
+        Number(item.outputTokens).toLocaleString(),
         Number(item.tokens).toLocaleString(),
-        Number(item.actualTokens).toLocaleString(),
-        item.estimatedCalls
+        item.unavailableCalls
       ]);
       renderMetricTable(
         target,
         'AI token kullanımı · IP başına, son 24 saat',
-        ['IP', 'Model çağrısı', 'Token toplamı', 'Gerçek token', 'Tahminli çağrı'],
+        ['IP', 'Model çağrısı', 'Girdi tokenı', 'Çıktı tokenı', 'Toplam token', 'Usage yok'],
         modelRows,
         'Bu dönemde IP ile eşleşen model çağrısı yok.'
       );
@@ -1457,18 +1473,17 @@
           `Gece profili: ${renderRecommendation(nightlyStrategy, nightlySource)}`
         );
       }
-      const quotaModels = (data.localQuota?.models || [])
+      const usageModels = (data.localUsage?.models || [])
         .slice(0, 5)
         .map(model =>
-          `${model.model}: RPM ${model.rpmRemaining}/${model.rpmLimit}, ` +
-          `TPM ${model.tpmRemaining}/${model.tpmLimit}, ` +
-          `RPD ${model.rpdRemaining}/${model.rpdLimit}`
+          `${model.model}: ${model.modelCalls} çağrı, ` +
+          `${Number(model.tokens).toLocaleString()} token`
         )
         .join('; ');
-      const quota = data.localQuota?.source === 'local_router_estimate'
-        ? `Yerel kalan kota tahmini — ${quotaModels || 'model kullanımı yok'}. ` +
-          'Google AI Studio kotasının canlı ölçümü değildir.'
-        : 'Canlı kota bilgisi mevcut değil.';
+      const quota = data.localUsage?.source === 'anthropic_local_usage'
+        ? `Claude yerel kullanımı · son 24 saat — ${usageModels || 'henüz çağrı yok'}. ` +
+          'Bakiye ve faturalama Anthropic Console’da görüntülenir.'
+        : 'Claude model kullanım ölçümü mevcut değil.';
       recommendationTarget.textContent =
         `${messages.join(' · ')}. ${quota}`;
     }
@@ -1516,7 +1531,7 @@
           `${sheetResult.contextChanges || 0} bağlam farkı, ` +
           `${sheetResult.gasRequests || 0} GAS isteği, ` +
           `${sheetResult.retryCount || 0} kota tekrarı; ` +
-          `${sheetResult.geminiRequests || 0} Gemini isteği, ` +
+          `${sheetResult.claudeRequests || 0} Claude isteği, ` +
           `${sheetResult.estimatedTokens || 0} tahmini token; ` +
           `${sheetResult.aiReviewSources || 0} kaynak AI notu, ` +
           `${sheetResult.aiReviewedTabs || 0} sekme notu, ` +

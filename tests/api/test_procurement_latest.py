@@ -3,7 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
@@ -11,32 +11,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 from nora.modules.administration.admin_registry import AdminRegistryStore
 from nora.modules.conversations.agent_engine import AgentEngine
 from nora.modules.conversations.conversation_store import ConversationStore
-
-
-class FakeGenaiTypes:
-    @staticmethod
-    def Content(**kwargs):
-        return SimpleNamespace(**kwargs)
-
-    @staticmethod
-    def Part(**kwargs):
-        return SimpleNamespace(**kwargs)
-
-    @staticmethod
-    def FunctionResponse(**kwargs):
-        return SimpleNamespace(**kwargs)
-
-    @staticmethod
-    def FunctionDeclaration(**kwargs):
-        return SimpleNamespace(**kwargs)
-
-    @staticmethod
-    def Tool(**kwargs):
-        return SimpleNamespace(**kwargs)
-
-    @staticmethod
-    def GenerateContentConfig(**kwargs):
-        return SimpleNamespace(**kwargs)
 
 
 class ProcurementLatestAgentTests(unittest.TestCase):
@@ -72,13 +46,6 @@ class ProcurementLatestAgentTests(unittest.TestCase):
                 )
             ]
         )
-        google_package = ModuleType("google")
-        google_package.__path__ = []
-        genai_module = ModuleType("google.genai")
-        genai_module.Client = Mock(return_value=object())
-        genai_module.types = FakeGenaiTypes
-        google_package.genai = genai_module
-
         with tempfile.TemporaryDirectory() as temp_dir:
             agent = AgentEngine()
             agent.api_key = "test-key"
@@ -86,14 +53,9 @@ class ProcurementLatestAgentTests(unittest.TestCase):
             agent.conversation_store = ConversationStore(
                 Path(temp_dir) / "conversation.sqlite3"
             )
-            agent._available_model_names = AsyncMock(return_value=set())
             agent._generate_content = Mock(side_effect=[tool_response, text_response])
 
             with (
-                patch.dict(
-                    sys.modules,
-                    {"google": google_package, "google.genai": genai_module},
-                ),
                 patch(
                     "nora.modules.conversations.agent_engine.resolve_recipient",
                     return_value={
@@ -162,13 +124,6 @@ class ProcurementLatestAgentTests(unittest.TestCase):
                 )
             ]
         )
-        google_package = ModuleType("google")
-        google_package.__path__ = []
-        genai_module = ModuleType("google.genai")
-        genai_module.Client = Mock(return_value=object())
-        genai_module.types = FakeGenaiTypes
-        google_package.genai = genai_module
-
         with tempfile.TemporaryDirectory() as temp_dir:
             agent = AgentEngine()
             agent.api_key = "test-key"
@@ -184,16 +139,11 @@ class ProcurementLatestAgentTests(unittest.TestCase):
             agent.conversation_store = ConversationStore(
                 Path(temp_dir) / "conversation.sqlite3"
             )
-            agent._available_model_names = AsyncMock(return_value=set())
             agent._generate_content = Mock(
                 side_effect=[tool_response, text_response]
             )
 
             with (
-                patch.dict(
-                    sys.modules,
-                    {"google": google_package, "google.genai": genai_module},
-                ),
                 patch(
                     "nora.modules.conversations.agent_engine.gas.call",
                     new_callable=AsyncMock,
@@ -236,6 +186,17 @@ class ProcurementLatestAgentTests(unittest.TestCase):
             },
         )
         self.assertIn("ST-M0098", result["answer"])
+        system_instruction = (
+            agent._generate_content.call_args_list[0].args[2].system_instruction
+        )
+        self.assertRegex(
+            system_instruction,
+            r"Sunucu yerel tarihi \(ISO\): \d{4}-\d{2}-\d{2}; dün: \d{4}-\d{2}-\d{2}",
+        )
+        self.assertIn(
+            "belirli bir gün (özellikle 'dün') istendiğinde en yeni kayıt aracını kullanma",
+            system_instruction,
+        )
 
     def test_latest_attendance_date_uses_aggregate_date_summary_tool(self):
         spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
@@ -273,13 +234,6 @@ class ProcurementLatestAgentTests(unittest.TestCase):
                 )
             ]
         )
-        google_package = ModuleType("google")
-        google_package.__path__ = []
-        genai_module = ModuleType("google.genai")
-        genai_module.Client = Mock(return_value=object())
-        genai_module.types = FakeGenaiTypes
-        google_package.genai = genai_module
-
         with tempfile.TemporaryDirectory() as temp_dir:
             agent = AgentEngine()
             agent.api_key = "test-key"
@@ -301,16 +255,11 @@ class ProcurementLatestAgentTests(unittest.TestCase):
             agent.conversation_store = ConversationStore(
                 Path(temp_dir) / "conversation.sqlite3"
             )
-            agent._available_model_names = AsyncMock(return_value=set())
             agent._generate_content = Mock(
                 side_effect=[tool_response, text_response]
             )
 
             with (
-                patch.dict(
-                    sys.modules,
-                    {"google": google_package, "google.genai": genai_module},
-                ),
                 patch(
                     "nora.modules.conversations.agent_engine.gas.call",
                     new_callable=AsyncMock,

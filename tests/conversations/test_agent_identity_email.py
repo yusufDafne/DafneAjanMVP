@@ -4,7 +4,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
@@ -35,12 +35,17 @@ class AgentIdentityEmailTests(unittest.TestCase):
         rendered = render_agent_email({
             "to": "yusufakcakaya@dafneconstruction.com",
             "subject": "Durum",
-            "body": "Merhaba <script>alert(1)</script>",
+            "body": "Merhaba <script>alert(1)</script> **Önemli**",
         })
 
         self.assertIn("cid:agentAvatar", rendered["htmlBody"])
+        self.assertNotIn("background-color:#f3f7f5", rendered["htmlBody"])
         self.assertIn("&lt;script&gt;", rendered["htmlBody"])
         self.assertNotIn("<script>", rendered["htmlBody"])
+        self.assertIn("<b>Önemli</b>", rendered["htmlBody"])
+        self.assertNotIn("**Önemli**", rendered["htmlBody"])
+        self.assertIn("Önemli", rendered["body"])
+        self.assertNotIn("**Önemli**", rendered["body"])
         self.assertEqual(rendered["senderName"], "Nora")
         self.assertTrue(rendered["inlineImageBase64"])
         self.assertIn("Nora", rendered["body"])
@@ -79,7 +84,7 @@ class AgentIdentityEmailTests(unittest.TestCase):
         self.assertIn("GAS action, allowlist, test ve deploy adımlarını", instruction)
         self.assertIn("üst aklın gece incelemesine", instruction)
 
-    def test_sheet_context_review_sends_data_reality_to_gemini(self):
+    def test_sheet_context_review_sends_data_reality_to_claude(self):
         response = SimpleNamespace(
             usage_metadata=SimpleNamespace(total_token_count=120),
             text=json.dumps({
@@ -94,17 +99,6 @@ class AgentIdentityEmailTests(unittest.TestCase):
             return_value=(response, "test-model")
         )
 
-        fake_types = SimpleNamespace(
-            Content=lambda **kwargs: SimpleNamespace(**kwargs),
-            Part=lambda **kwargs: SimpleNamespace(**kwargs),
-            GenerateContentConfig=lambda **kwargs: SimpleNamespace(**kwargs),
-        )
-        google_package = ModuleType("google")
-        google_package.__path__ = []
-        genai_module = ModuleType("google.genai")
-        genai_module.Client = Mock(return_value=object())
-        genai_module.types = fake_types
-        google_package.genai = genai_module
         evidence = {
             "displayName": "Workbook",
             "description": "",
@@ -121,11 +115,7 @@ class AgentIdentityEmailTests(unittest.TestCase):
             }],
         }
 
-        with patch.dict(
-            sys.modules,
-            {"google": google_package, "google.genai": genai_module},
-        ):
-            asyncio.run(agent.review_sheet_discovery_context(evidence))
+        asyncio.run(agent.review_sheet_discovery_context(evidence))
 
         request = agent.model_router.generate_content.call_args.kwargs
         self.assertIn(

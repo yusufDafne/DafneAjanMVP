@@ -58,7 +58,7 @@ def build_services() -> AppServices:
         reviewer_enabled=bool(agent.api_key),
         context_index=agent.sheet_context_index,
         strategy_recommender=agent.recommend_sheet_discovery,
-        local_quota_snapshot=agent.model_router.local_capacity_snapshot,
+        local_usage_snapshot=agent.model_router.local_usage_snapshot,
     )
     agent.configure_admin_controls(
         maintenance_store,

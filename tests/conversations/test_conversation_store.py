@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 
 from nora.modules.conversations.conversation_store import ConversationStore
-from nora.modules.conversations.agent_engine import build_gemini_contents, sanitize_public_answer
+from nora.modules.conversations.agent_engine import build_chat_contents, sanitize_public_answer
 
 
 class ConversationStoreTests(unittest.TestCase):
@@ -61,7 +61,7 @@ class ConversationStoreTests(unittest.TestCase):
         self.assertEqual(context[-1]["content"], "3.950 LYD.")
         self.assertEqual(context[-1]["role"], "model")
 
-    def test_gemini_request_contains_history_only_when_context_is_selected(self):
+    def test_claude_request_contains_history_only_when_context_is_selected(self):
         class FakeTypes:
             @staticmethod
             def Content(role, parts):
@@ -82,12 +82,12 @@ class ConversationStoreTests(unittest.TestCase):
         )
         greeting_context = self.store.recent_context("browser-a", "Merhaba")
 
-        followup_contents = build_gemini_contents(
+        followup_contents = build_chat_contents(
             FakeTypes,
             followup_context,
             "bunu Yusuf'a mail at",
         )
-        greeting_contents = build_gemini_contents(
+        greeting_contents = build_chat_contents(
             FakeTypes,
             greeting_context,
             "Merhaba",

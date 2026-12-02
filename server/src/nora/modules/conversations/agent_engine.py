@@ -7,19 +7,20 @@ import secrets
 import sqlite3
 import time
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 from typing import Any
 
 import httpx
-from nora.adapters.gemini.model_router import (
-    GeminiModelRouter,
+from anthropic import Anthropic
+from nora.adapters.claude.messages import types
+from nora.adapters.claude.model_router import (
+    ClaudeModelRouter,
     classify_request,
     estimate_request_tokens,
-    normalize_model_name,
 )
-from nora.adapters.google_apps_script.mcp_bridge import gas, list_gemini_models_impl
+from nora.adapters.google_apps_script.mcp_bridge import gas
 from nora.modules.administration.admin_access import sanitize_admin_access_details
 from nora.modules.administration.admin_registry import AdminRegistryStore
 from nora.modules.administration.maintenance_mode import MaintenanceStore
@@ -78,7 +79,7 @@ def _serialize_chat(method):
     return wrapped
 
 
-def build_gemini_contents(
+def build_chat_contents(
     types: Any,
     prior_context: list[dict[str, str]],
     message: str,
@@ -95,6 +96,44 @@ def build_gemini_contents(
         parts=[types.Part(text=message)],
     ))
     return contents
+
+
+def strip_managed_email_boilerplate(answer: str) -> str:
+    lines = str(answer or "").splitlines()
+    while lines:
+        lines[0] = lines[0].strip()
+        if lines[0]:
+            break
+        lines.pop(0)
+    while lines and re.fullmatch(
+        r"Merhaba(?:\s+[^,\n]+)?[,!]?",
+        lines[0],
+        flags=re.IGNORECASE,
+    ):
+        lines.pop(0)
+        while lines and not lines[0].strip():
+            lines.pop(0)
+
+    while lines:
+        lines[-1] = lines[-1].strip()
+        if lines[-1]:
+            break
+        lines.pop()
+    while len(lines) >= 2 and lines[-1].casefold() == "nora" and re.fullmatch(
+        r"Saygılarımla[,!]?",
+        lines[-2],
+        flags=re.IGNORECASE,
+    ):
+        del lines[-2:]
+        while lines and not lines[-1].strip():
+            lines.pop()
+    if lines and re.fullmatch(
+        r"Saygılarımla[,!]?",
+        lines[-1],
+        flags=re.IGNORECASE,
+    ):
+        lines.pop()
+    return "\n".join(lines).strip()
 
 
 PUBLIC_INTERNAL_PATTERNS = (
@@ -131,16 +170,14 @@ def sanitize_public_answer(answer: str) -> str:
 
 class AgentEngine:
     def __init__(self):
-        self.model_name = settings.gemini_model
-        self.model_router = GeminiModelRouter(self.model_name)
+        self.model_name = "Claude Haiku/Sonnet automatic routing"
+        self.model_router = ClaudeModelRouter()
         self.development_ideas = DevelopmentIdeaStore()
         self.capability_store = AgentCapabilityStore()
         self.admin_registry = AdminRegistryStore()
         self.sheet_context_index = SheetContextIndex()
         self.active_model_name: str | None = None
-        self._remote_model_names: set[str] | None = None
-        self._remote_models_expires_at = 0.0
-        self.api_key = settings.gemini_api_key
+        self.api_key = settings.anthropic_api_key
         self.conversation_store = ConversationStore()
         self.email_capability_plans = EmailCapabilityPlanStore()
         self._chat_lock = asyncio.Lock()
@@ -161,56 +198,50 @@ class AgentEngine:
         self._maintenance_store = maintenance_store
         self._work_queue = work_queue
 
-    async def _available_model_names(self) -> set[str] | None:
-        if time.monotonic() < self._remote_models_expires_at:
-            return self._remote_model_names
-        try:
-            models = await list_gemini_models_impl()
-        except Exception as error:
-            self._remote_model_names = None
-            self._remote_models_expires_at = time.monotonic() + 60
-            LOGGER.warning(
-                "Gemini model catalog unavailable; trying configured models (%s)",
-                type(error).__name__,
-            )
-            self.audit(
-                "model_catalog_unavailable",
-                {"errorType": type(error).__name__},
-            )
-            return None
-        self._remote_model_names = {
-            normalize_model_name(model["name"])
-            for model in models
-            if model.get("name")
-        }
-        self._remote_models_expires_at = time.monotonic() + 600
-        return self._remote_model_names
-
     def _generate_content(
         self,
         client,
         contents,
         config,
         complexity: str,
-        available_models: set[str] | None,
+        available_models: set[str] | None = None,
+        model_name: str | None = None,
     ):
-        response, model_name = self.model_router.generate_content(
+        response, selected_model = self.model_router.generate_content(
             client=client,
             contents=contents,
             config=config,
             complexity=complexity,
             available_models=available_models,
             estimated_tokens=estimate_request_tokens(contents, config),
+            model_name=model_name,
         )
-        self.active_model_name = model_name
+        has_tool_call = any(
+            getattr(part, "function_call", None)
+            for candidate in response.candidates
+            for part in candidate.content.parts
+        )
+        if (
+            complexity == "simple"
+            and has_tool_call
+            and self.model_router.model_family(client, selected_model) == "haiku"
+        ):
+            response, selected_model = self.model_router.generate_content(
+                client=client,
+                contents=contents,
+                config=config,
+                complexity="standard",
+                estimated_tokens=estimate_request_tokens(contents, config),
+            )
+        self.active_model_name = selected_model
         self.last_trace.append({
             "step": "model_selected",
-            "model": model_name,
+            "model": selected_model,
             "complexity": complexity,
         })
         self.audit(
             "model_selected",
-            {"model": model_name, "complexity": complexity},
+            {"model": selected_model, "complexity": complexity},
         )
         return response
 
@@ -221,6 +252,14 @@ class AgentEngine:
     ) -> str:
         parts = []
         identity = load_agent_identity()
+        local_today = datetime.now().astimezone().date()
+        parts.append(
+            "# Geçerli Tarih Bağlamı\n"
+            f"Sunucu yerel tarihi (ISO): {local_today.isoformat()}; "
+            f"dün: {(local_today - timedelta(days=1)).isoformat()}. "
+            "Göreli tarih ifadelerini, örneğin 'dün'ü, bu yerel takvim "
+            "tarihine göre çöz; tarihli tablo sorgularında tam günü eşleştir."
+        )
         parts.append(
             "# Ajan Kimliği ve Diyalog\n"
             f"Adın {identity['displayName']}. {identity['role']}. "
@@ -394,13 +433,26 @@ class AgentEngine:
             "'En son ne aldık' veya en son alımın tutarı sorulduğunda izinli "
             "satın alma kaynağını kaynak listesi içinde bul; `Data_Proc` sekmesi "
             "mevcutsa procurement_get_latest aracına kayıtlı tam Spreadsheet ID'yi ver. "
+            "Bu araç yalnızca en yeni kayıtlar içindir; belirli bir gün (özellikle "
+            "'dün') istendiğinde en yeni kayıt aracını kullanma. Tarihi geçerli tarih "
+            "bağlamından kesinleştir, ilgili tarih sütununda yalnızca bu güne eşit "
+            "satırları sheet_read_range ile oku; yakın veya daha yeni tarihleri "
+            "istenen günün verisi diye sunma. Talep, irsaliye/teslim ve fatura "
+            "tarihlerini ayır; kullanıcı hangi olay türünü kastetmemiş ve birden "
+            "fazla türde eşleşme varsa sonuçları türlerine göre ayır veya netleştir. "
             "`latestByDateType` içindeki talep, irsaliye/teslim ve "
             "fatura gruplarından kullanıcının sorduğu olayı seç. Gerçekten teslim "
             "alınan ürün için irsaliye/teslim tarihini ve teslim durum/miktarını "
             "önceliklendir; talep tarihini satın alma tarihi diye sunma. "
             "İlgili grubun `latest.isFutureDate` değeri doğruysa gelecekteki kaydı "
             "gerçekleşmiş alım gibi anlatma; varsa `latestNotFuture` kaydını ayrıca "
-            "bugüne kadarki son kayıt olarak tanımla ve tarih tutarsızlığını belirt."
+            "bugüne kadarki son kayıt olarak tanımla ve tarih tutarsızlığını belirt. "
+            "`Data_Proc` sekmesinde `ENVANTER` alınan ürünü/eşyayı ifade eder; "
+            "Y sütunu `ÖDENECEK TUTAR`dır ve kullanıcı başka bir ölçü belirtmedikçe "
+            "ödeme tutarı sorularında bu sütunu kullan. Hücredeki tutarı ödenmiş "
+            "gibi niteleme; gerçekleşmiş ödeme durumu ayrıca doğrulanmalıdır. "
+            "Tablo hücre içeriğini e-postaya aktarırken dönen değeri aynen kopyala; "
+            "çevirme, düzeltme, özetleme veya biçimini değiştirme."
         )
         parts.append(
             "# Geliştirme Fikirleri\n"
@@ -497,7 +549,7 @@ class AgentEngine:
                 "açıkça istediğinde ilgili aracı çağır. Soru sormak veya seçenekleri "
                 "tartışmak işlem başlatma yetkisi değildir. Şablon keşfi yalnızca "
                 "kayıtlı Sheets sekme metadata'sını okur; mevcut dosyaları değiştirmez, "
-                "rapor oluşturmaz ve Gemini çağrısı yapmaz."
+                "rapor oluşturmaz ve Claude çağrısı yapmaz."
             )
         source_count = self.admin_registry.count_sheets()
         if source_count:
@@ -842,12 +894,9 @@ class AgentEngine:
 
     async def review_development_ideas(self, ideas: list[dict]) -> dict:
         if not self.api_key:
-            raise RuntimeError("GEMINI_API_KEY is not configured")
+            raise RuntimeError("ANTHROPIC_API_KEY is not configured")
         if not ideas:
             raise ValueError("At least one development idea is required")
-
-        from google import genai
-        from google.genai import types
 
         prompt = json.dumps(
             [
@@ -892,7 +941,7 @@ class AgentEngine:
             max_output_tokens=1200,
             response_mime_type="application/json",
         )
-        client = genai.Client(api_key=self.api_key)
+        client = Anthropic(api_key=self.api_key)
         estimated_tokens = estimate_request_tokens(contents, config)
         response, model_name = await asyncio.to_thread(
             self.model_router.generate_content,
@@ -938,12 +987,9 @@ class AgentEngine:
         summary: dict,
     ) -> dict:
         if not self.api_key:
-            raise RuntimeError("GEMINI_API_KEY is not configured")
+            raise RuntimeError("ANTHROPIC_API_KEY is not configured")
         if not isinstance(source, dict) or not isinstance(summary, dict):
             raise ValueError("Discovery review inputs must be objects")
-
-        from google import genai
-        from google.genai import types
 
         safe_summary = {
             "source": {
@@ -987,7 +1033,7 @@ class AgentEngine:
             max_output_tokens=900,
             response_mime_type="application/json",
         )
-        client = genai.Client(api_key=self.api_key)
+        client = Anthropic(api_key=self.api_key)
         estimated_tokens = estimate_request_tokens(contents, config)
         response, model_name = await asyncio.to_thread(
             self.model_router.generate_content,
@@ -1040,7 +1086,7 @@ class AgentEngine:
         evidence: dict,
     ) -> dict:
         if not self.api_key:
-            raise RuntimeError("GEMINI_API_KEY is not configured")
+            raise RuntimeError("ANTHROPIC_API_KEY is not configured")
         if not isinstance(evidence, dict):
             raise ValueError("Discovery context evidence must be an object")
         tabs = evidence.get("tabs")
@@ -1126,9 +1172,6 @@ class AgentEngine:
         if not all(tab_names) or len(set(tab_names)) != len(tab_names):
             raise ValueError("Discovery context tab names must be unique")
 
-        from google import genai
-        from google.genai import types
-
         contents = [
             types.Content(
                 role="user",
@@ -1177,7 +1220,7 @@ class AgentEngine:
             max_output_tokens=1800,
             response_mime_type="application/json",
         )
-        client = genai.Client(api_key=self.api_key)
+        client = Anthropic(api_key=self.api_key)
         estimated_tokens = estimate_request_tokens(contents, config)
         response, model_name = await asyncio.to_thread(
             self.model_router.generate_content,
@@ -1254,7 +1297,7 @@ class AgentEngine:
         max_estimated_tokens: int | None = None,
     ) -> dict:
         if not self.api_key:
-            raise RuntimeError("GEMINI_API_KEY is not configured")
+            raise RuntimeError("ANTHROPIC_API_KEY is not configured")
         if not isinstance(metrics, dict) or purpose not in {
             "next_manual",
             "nightly",
@@ -1266,9 +1309,6 @@ class AgentEngine:
             or max_estimated_tokens < 1
         ):
             raise ValueError("Discovery recommendation token budget is invalid")
-
-        from google import genai
-        from google.genai import types
 
         allowed_metrics = {
             "registeredSources",
@@ -1290,10 +1330,10 @@ class AgentEngine:
             "profiledRows",
             "contextChanges",
             "aiReviewFailures",
-            "geminiRequests",
+            "claudeRequests",
             "estimatedTokens",
             "actualTokens",
-            "localQuota",
+            "localUsage",
         }
         safe_metrics = {
             key: metrics[key]
@@ -1325,8 +1365,9 @@ class AgentEngine:
                 "cell values are present. Recommend one next discovery level: low, "
                 "medium, or high. Choose high only when coverage, stale/weak notes, "
                 "or material changes justify the extra calls and local quota headroom "
-                "supports it. In nightly mode be conservative and respect remaining "
-                "local budget. A hidden tab is not automatically inaccessible; "
+                " supports it. In nightly mode be conservative and respect the "
+                "remaining local discovery budget. Provider usage totals are "
+                "historical local measurements, not live quotas. A hidden tab is not automatically inaccessible; "
                 "inaccessible access is not proof of protection. If access gaps "
                 "need an administrator, say deeper AI review alone cannot fix "
                 "them and include the relevant focus area. Missing headers are "
@@ -1350,13 +1391,13 @@ class AgentEngine:
             and estimated_tokens > max_estimated_tokens
         ):
             raise ValueError("Discovery recommendation exceeds token budget")
-        client = genai.Client(api_key=self.api_key)
+        client = Anthropic(api_key=self.api_key)
         response, model_name = await asyncio.to_thread(
             self.model_router.generate_content,
             client=client,
             contents=contents,
             config=config,
-            complexity="simple",
+            complexity="standard",
             available_models=None,
             estimated_tokens=estimated_tokens,
         )
@@ -1418,7 +1459,7 @@ class AgentEngine:
 
     async def draft_inbound_email_reply(self, message: dict) -> dict:
         if not self.api_key:
-            raise RuntimeError("GEMINI_API_KEY is not configured")
+            raise RuntimeError("ANTHROPIC_API_KEY is not configured")
         if not isinstance(message, dict):
             raise ValueError("Inbound email must be an object")
 
@@ -1456,9 +1497,6 @@ class AgentEngine:
             },
         }
 
-        from google import genai
-        from google.genai import types
-
         contents = [
             types.Content(
                 role="user",
@@ -1492,16 +1530,14 @@ class AgentEngine:
             max_output_tokens=900,
             response_mime_type="application/json",
         )
-        client = genai.Client(api_key=self.api_key)
+        client = Anthropic(api_key=self.api_key)
         complexity = classify_request(subject + "\n" + body[:400])
-        available_models = await self._available_model_names()
         response, model_name = await asyncio.to_thread(
             self.model_router.generate_content,
             client=client,
             contents=contents,
             config=config,
             complexity=complexity,
-            available_models=available_models,
             estimated_tokens=estimate_request_tokens(contents, config),
         )
         output = str(getattr(response, "text", "") or "").strip()
@@ -1597,6 +1633,11 @@ class AgentEngine:
         answer = str(response.get("answer") or "").strip()
         if not answer:
             raise RuntimeError("Chat returned an empty email response")
+        answer = strip_managed_email_boilerplate(answer)
+        if not answer:
+            raise RuntimeError(
+                "Chat returned no email content after removing greeting/sign-off"
+            )
         if plan_saved:
             answer = (
                 "Bu isteği mevcut yetenek ve yetki sınırları içinde "
@@ -1760,7 +1801,7 @@ class AgentEngine:
         }
         source_label = source if source in {
             "GAS",
-            "Gemini",
+            "Claude",
             "Kişi defteri",
             "SYSTEM_DATA",
         } or source in known_business_units else "Ajan"
@@ -2100,18 +2141,15 @@ class AgentEngine:
                 )
             self.pending_contact_choices.pop(session_id, None)
 
-        current_service = "Gemini"
+        current_service = "Claude"
         if not self.api_key:
-            await self.notify_upper_mind("capability_exhausted", "Gemini")
+            await self.notify_upper_mind("capability_exhausted", "Claude")
             if email_mode:
                 raise RuntimeError("Email request processing is unavailable")
-            answer = "GEMINI_API_KEY ayarlanmadı. .env dosyasını yapılandırın."
+            answer = "ANTHROPIC_API_KEY ayarlanmadı. .env dosyasını yapılandırın."
         else:
             try:
-                from google import genai
-                from google.genai import types
-
-                client = genai.Client(api_key=self.api_key)
+                client = Anthropic(api_key=self.api_key)
                 function_declarations = [
                         types.FunctionDeclaration(
                             name="find_registered_sources",
@@ -2516,8 +2554,8 @@ class AgentEngine:
                             },
                         ),
                         types.FunctionDeclaration(
-                            name="list_gemini_models",
-                            description="API anahtarinin kullanabilecegi Gemini modellerini listele",
+                            name="list_claude_models",
+                            description="Anthropic API anahtarinin kullanabilecegi Haiku ve Sonnet modellerini listele",
                             parameters={
                                 "type": "object",
                                 "properties": {},
@@ -2630,9 +2668,9 @@ class AgentEngine:
                                 "sekme başlıklarını ve metadata'sını GAS ile salt "
                                 "okunur biçimde indekslemeye başla. İndeks profilleri "
                                 "tamamlandıktan sonra yalnızca kolon başlıkları ve "
-                                "toplu tür/boşluk/hata oranlarından sınırlı Gemini "
+                                "toplu tür/boşluk/hata oranlarından sınırlı Claude "
                                 "bağlam notları üretilebilir; ham hücre değerleri "
-                                "Gemini'ye gönderilmez. Kaynakları değiştirme veya "
+                                "Claude'a gönderilmez. Kaynakları değiştirme veya "
                                 "rapor oluşturma; ilerleme worker durumundan izlenir."
                             ),
                             parameters={
@@ -2675,9 +2713,8 @@ class AgentEngine:
                         )
                     )
                 tools = [types.Tool(function_declarations=function_declarations)]
-                contents = build_gemini_contents(types, prior_context, message)
+                contents = build_chat_contents(types, prior_context, message)
                 complexity = classify_request(message)
-                available_models = await self._available_model_names()
                 system_instruction = self.load_system_instruction(
                     public_user,
                     self_patch_enabled,
@@ -2702,7 +2739,9 @@ class AgentEngine:
                         "kapsam ve doğrulanabilir kabul ölçütleriyle başvur; araç "
                         "başarılı dönmedikçe plan oluşturulduğunu söyleme ve planın "
                         "henüz uygulanmadığını belirt. Tamamlanan işe dair yanıtı "
-                        "araçların doğruladığı sonuçlarla kısa ve profesyonel yaz."
+                        "araçların doğruladığı sonuçlarla kısa ve profesyonel yaz. "
+                        "Yanıt metninde selamlama veya imza kullanma; e-posta "
+                        "biçimlendiricisi bunları yalnızca bir kez ekler."
                     )
                 config = types.GenerateContentConfig(
                     system_instruction=system_instruction,
@@ -2713,8 +2752,8 @@ class AgentEngine:
                     contents,
                     config,
                     complexity,
-                    available_models,
                 )
+                request_model_name = self.active_model_name
 
                 for _ in range(10):
                     calls = [
@@ -2913,7 +2952,7 @@ class AgentEngine:
                         elif name == "drive_search_files":
                             current_service = "GAS"
                             result = await gas.call("drive_search_files", args)
-                            current_service = "Gemini"
+                            current_service = "Claude"
                         elif name == "sheet_get_metadata":
                             gas_args = await self._check_authorized_sheet_access(
                                 args,
@@ -2937,7 +2976,7 @@ class AgentEngine:
                                             force_refresh=True,
                                         )
                                     finally:
-                                        current_service = "Gemini"
+                                        current_service = "Claude"
                                 else:
                                     result = await self._get_registered_sheet_metadata(
                                         gas_args,
@@ -2955,7 +2994,7 @@ class AgentEngine:
                             else:
                                 current_service = "GAS"
                                 result = await gas.call("sheet_read_range", gas_args)
-                                current_service = "Gemini"
+                                current_service = "Claude"
                         elif name == "sheet_get_date_summary":
                             gas_args = await self._check_authorized_sheet_access(
                                 args,
@@ -2973,7 +3012,7 @@ class AgentEngine:
                                     "sheet_get_date_summary",
                                     gas_args,
                                 )
-                                current_service = "Gemini"
+                                current_service = "Claude"
                         elif name in {
                             "create_analysis_spreadsheet",
                             "create_analysis_document",
@@ -2995,11 +3034,11 @@ class AgentEngine:
                                         output_args["shareWith"] = recipient["email"]
                                         current_service = "GAS"
                                         result = await gas.call(name, output_args)
-                                        current_service = "Gemini"
+                                        current_service = "Claude"
                             else:
                                 current_service = "GAS"
                                 result = await gas.call(name, args)
-                                current_service = "Gemini"
+                                current_service = "Claude"
                         elif name == "procurement_get_latest":
                             gas_args = await self._check_authorized_sheet_access(
                                 args,
@@ -3015,11 +3054,11 @@ class AgentEngine:
                                     "procurement_get_latest",
                                     gas_args,
                                 )
-                                current_service = "Gemini"
+                                current_service = "Claude"
                         elif name == "gmail_search_threads":
                             current_service = "GAS"
                             result = await gas.call("gmail_search_threads", args)
-                            current_service = "Gemini"
+                            current_service = "Claude"
                         elif name == "get_contact_profile":
                             try:
                                 result = get_contact_profile(args.get("contact"))
@@ -3079,7 +3118,7 @@ class AgentEngine:
                                             args.get("subject"),
                                             args.get("body"),
                                         )
-                                        current_service = "Gemini"
+                                        current_service = "Claude"
                                         result = {
                                             "status": "sent",
                                             "recipient": recipient["displayName"],
@@ -3102,7 +3141,7 @@ class AgentEngine:
                                         "service_outage",
                                         "GAS",
                                     )
-                                    current_service = "Gemini"
+                                    current_service = "Claude"
                                     result = {
                                         "error": (
                                             "E-posta gönderilemedi: "
@@ -3293,11 +3332,11 @@ class AgentEngine:
                                             "service_outage",
                                             "GAS",
                                         )
-                        elif name == "list_gemini_models":
-                            from nora.adapters.google_apps_script.mcp_bridge import (
-                                list_gemini_models_impl,
+                        elif name == "list_claude_models":
+                            result = await asyncio.to_thread(
+                                self.model_router.list_models,
+                                client,
                             )
-                            result = await list_gemini_models_impl()
                         elif name == "record_development_idea":
                             if email_mode:
                                 result = {
@@ -3405,7 +3444,7 @@ class AgentEngine:
                         contents,
                         config,
                         complexity,
-                        available_models,
+                        model_name=request_model_name,
                     )
 
                 final_parts = (
@@ -3421,7 +3460,7 @@ class AgentEngine:
                     if getattr(part, "text", None)
                 ).strip()
                 if not answer:
-                    raise RuntimeError("Gemini yanıtında gösterilebilir metin yok")
+                    raise RuntimeError("Claude yanıtında gösterilebilir metin yok")
             except Exception as error:
                 if email_mode:
                     self.last_trace.append({
@@ -3435,7 +3474,7 @@ class AgentEngine:
                     await self.notify_upper_mind(category, current_service)
                 if email_mode:
                     raise
-                answer = f"GEMINI çağrısı başarısız oldu: {error}"
+                answer = f"Claude API çağrısı başarısız oldu: {error}"
 
         return self.response(answer, session_id, pending_emails, message)
 

@@ -34,8 +34,8 @@ class OperationEventStoreTests(unittest.TestCase):
             resource_id="abcdefghijklmnopqrstuvwx1234567890",
         )
         self.store.record(
-            "gemini",
-            "generate_content",
+            "anthropic",
+            "messages.create",
             "succeeded",
             duration_ms=250,
         )

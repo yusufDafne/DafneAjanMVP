@@ -27,8 +27,8 @@
 - Ajan yalnızca kendi oluşturduğu `KURUMSAL_AJAN_YONETIM` dosyasındaki `AGENT_SCHEDULER` ve `AGENT_AUDIT_LOG` sekmelerine yazabilir; kullanıcıya ait mevcut dosyaları değiştiremez. İzinli kaynak Sheet'e yalnızca açıkça talep edilmiş olay trigger'ı bağlanabilir; bu, hücrelere yazma yetkisi vermez.
 - Python sunucusu durdurulamaz veya kapatılamaz.
 - `.env` okunamaz ve paylaşılmaz.
-- Gemini sohbet ajanı `gas_project/src/core_*.js` dosyalarını kendi başına değiştiremez veya dağıtamaz. Sistem sahibi/developer değişiklikleri gözden geçirip operatör onayıyla dağıtabilir.
-- Gemini'nin yeni GAS özellik önerileri `gas_project/src/dynamic/` altında izole edilir ve etkinleştirilmeden önce operatör incelemesi gerektirir.
+- Claude sohbet ajanı `gas_project/src/core_*.js` dosyalarını kendi başına değiştiremez veya dağıtamaz. Sistem sahibi/developer değişiklikleri gözden geçirip operatör onayıyla dağıtabilir.
+- Claude'un yeni GAS özellik önerileri `gas_project/src/dynamic/` altında izole edilir ve etkinleştirilmeden önce operatör incelemesi gerektirir.
 
 ## YASAKLI_EPOSTALAR
 Bu bölüm operatör tarafından düzenlenir. Varsayılan olarak dış adreslere hiçbir işlem yapılmaz.
@@ -36,7 +36,7 @@ Bu bölüm operatör tarafından düzenlenir. Varsayılan olarak dış adreslere
 ## İZİNLİ_EPOSTALAR
 - Gönderime izin verilen tek alıcı alan adı `dafneconstruction.com` şeklindedir; eşleşme tam olmalıdır.
 - `@dafneconstruction.com` dışındaki adresler ve alt alan adları reddedilir.
-- Gemini yalnızca kullanıcının açıkça istediği düz metin e-postayı gönderir; token veya ikinci onay adımı yoktur.
+- Claude yalnızca kullanıcının açıkça istediği düz metin e-postayı gönderir; token veya ikinci onay adımı yoktur.
 - CC, BCC ve ek gönderimi desteklenmez.
 - Kullanıcının sohbetten istediği yeni e-postalar, alıcı ve içerik doğrulamaları geçince doğrudan kurum içi kişiye gönderilir. Kurum içi gelen e-posta yanıtları yalnızca yukarıdaki ayrı otomatik yanıt kuralına göre gönderilebilir; kurum dışı gelen e-postalar inceleme/onay dışında otomatik gönderilemez.
 - Gündüz gözetimi 08:00-18:00 arasında, 12:00-13:00 öğle arası hariç çalışır. Scope kontrolleri 0-30 dakika rastgele aralığa yayılır; kota/yoğun döngüyü önlemek için worker turu en az 60 saniye bekler. Başlıklar en erken 14 günde bir tekrar kontrol edilir.

@@ -521,8 +521,8 @@ class AutonomousDiscoveryWorkerTests(unittest.IsolatedAsyncioTestCase):
         recommender = AsyncMock(return_value=recommendation)
         self.worker.strategy_recommender = recommender
         self.worker.reviewer_enabled = True
-        self.worker.local_quota_snapshot = lambda: {
-            "source": "local_router_estimate",
+        self.worker.local_usage_snapshot = lambda: {
+            "source": "anthropic_local_usage",
             "models": [],
         }
         with patch.object(
@@ -650,7 +650,7 @@ class AutonomousDiscoveryWorkerTests(unittest.IsolatedAsyncioTestCase):
         )["tabs"]
         self.assertEqual(job["status"], "completed")
         self.assertEqual(job["indexedSources"], 1)
-        self.assertEqual(job["geminiRequests"], 0)
+        self.assertEqual(job["claudeRequests"], 0)
         self.assertEqual(job["estimatedTokens"], 0)
         self.assertEqual(job["profiledTabs"], 1)
         self.assertEqual(job["profiledColumns"], 2)

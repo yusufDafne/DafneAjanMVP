@@ -22,7 +22,7 @@ Bu rehber yalnızca `kurumsal-ajan-mvp/` içindeki işler içindir. Kod ile belg
 - `AgentPlans/` gece keşfinin ayrı mini plan dosyaları için görünür çıktı dizinidir. Bekleyen/uygulanmamış planları commit etme. Bir plan uygulanıp doğrulandığında tam içeriğini `AgentPlans/UygulananPlanlar.md` geçmiş dosyasına ekle ve bağımsız plan dosyasını kaldır; birleşik geçmiş normal dokümantasyon gibi commit edilebilir.
 - Keşif worker'ı yerel saate göre 19:00–07:00 arasında, ayrıca admin bakım modu açıkken, yalnızca SQLite `spreadsheet_sources` allowlist'indeki kaynakları tarar. Kaynak başına değişiklik zamanı ve kullanılan aralık karşılaştırılır; değişmemiş dosya CSV olarak yeniden indirilmez.
 - Tarama sıklığı 30 dakika–48 saat aralığında uyarlanır; gecelik 20 kaynak, çevrim başına 3 kaynak, 10 AI isteği ve 50.000 tahmini token üst sınırı vardır.
-- Snapshot'lar ham hücre değerlerini değil satır hash'lerini ve aggregate sayımları saklar. Gemini'ye ham satırlar gönderilmez; şema başlıkları güvenilmeyen girdi sayılır. Özel rapor yalnızca katalogdaki kolon önkoşulları doğrulanınca çağrılır.
+- Snapshot'lar ham hücre değerlerini değil satır hash'lerini ve aggregate sayımları saklar. Claude'a ham satırlar gönderilmez; şema başlıkları güvenilmeyen girdi sayılır. Özel rapor yalnızca katalogdaki kolon önkoşulları doğrulanınca çağrılır.
 - Gece worker'ı öneri ve bildirim üretebilir ancak kaynak kodu değiştirmez, kod/komut çalıştırmaz veya commit/push/deploy yapmaz. Admin bakım modundaki self-patch yalnızca onaylı SQLite davranış/playbook kayıtlarıdır; kaynak kodu otomatik değiştirme yetkisi değildir.
 
 | İş | Önce bak | Kritik sınır |

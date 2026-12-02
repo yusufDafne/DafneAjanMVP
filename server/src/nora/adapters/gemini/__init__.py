@@ -1,1 +1,0 @@
-"""Gemini model provider adapter."""

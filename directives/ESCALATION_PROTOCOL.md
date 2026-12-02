@@ -5,8 +5,8 @@
 Kritik olaylarda kişi defterindeki Yusuf Akçakaya'ya otomatik e-posta bildirimi gönder:
 
 - Aynı teknik hata bir saat içinde ikinci kez oluşursa.
-- Gemini kota/API/araç kapasitesi sınırına ulaşırsa.
-- GAS veya Gemini servisine erişim başarısız olursa.
+- Claude API/araç kapasitesi sınırına ulaşırsa.
+- GAS veya Claude servisine erişim başarısız olursa.
 - E-posta işlemi kişi defteri veya alıcı güvenlik politikası nedeniyle engellenirse.
 - Kullanıcı açıkça izinli bir Sheet için olay bildirimi kurduğunda tetikleyici hata verirse. Bildirim başlık metni, satır içeriği veya ham tablo verisi içermez.
 - Gece geliştirme değerlendirmesi tamamlanırsa yalnızca oturumun tamamlandığını ve sonucu Komuta Merkezi'nde inceleme çağrısını bildiren kısa e-posta gönderilir.

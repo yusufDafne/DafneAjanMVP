@@ -37,7 +37,7 @@ class DevelopmentBacklogTests(unittest.TestCase):
                 "2026-11-27",
                 "COMPLETED",
                 "Öncelik: başlık indeksinin kaynak değişiminde yenilenmesini test et.",
-                "gemini-3.5-flash-lite",
+                "claude-sonnet-5-5",
                 [selected["id"]],
             )
 
@@ -56,7 +56,7 @@ class DevelopmentBacklogTests(unittest.TestCase):
 
 
 class NightlyImprovementWorkerTests(unittest.IsolatedAsyncioTestCase):
-    async def test_nightly_review_uses_quota_router_for_complex_work(self):
+    async def test_nightly_review_uses_sonnet_router_for_complex_work(self):
         agent = AgentEngine()
         agent.api_key = "test-key"
         agent.audit = Mock()
@@ -66,16 +66,15 @@ class NightlyImprovementWorkerTests(unittest.IsolatedAsyncioTestCase):
                     '{"status":"COMPLETED","report":"Öncelik: başlık değişimini test et.",'
                     '"agenticPlan":null}'
                 )),
-                "gemini-4-hydrogen",
+                "claude-sonnet-5-5",
             )
         )
         agent.model_router.generate_content = generate
         ideas = [{"title": "Header index", "description": "Review schema cache."}]
 
-        with patch("google.genai.Client", return_value=Mock()):
-            result = await agent.review_development_ideas(ideas)
+        result = await agent.review_development_ideas(ideas)
 
-        self.assertEqual(result["model"], "gemini-4-hydrogen")
+        self.assertEqual(result["model"], "claude-sonnet-5-5")
         self.assertEqual(generate.call_args.kwargs["complexity"], "complex")
         self.assertEqual(generate.call_args.kwargs["estimated_tokens"] > 0, True)
         instruction = generate.call_args.kwargs["config"].system_instruction
@@ -104,7 +103,7 @@ class NightlyImprovementWorkerTests(unittest.IsolatedAsyncioTestCase):
             reviewer = AsyncMock(
                 return_value={
                     "report": "Öncelik: başlık indeksini testlerle doğrula.",
-                    "model": "gemini-3.5-flash-lite",
+                    "model": "claude-sonnet-5-5",
                 }
             )
             worker = NightlyImprovementWorker(store, reviewer)
@@ -122,7 +121,7 @@ class NightlyImprovementWorkerTests(unittest.IsolatedAsyncioTestCase):
             reviewer = AsyncMock(return_value={
                 "status": "COMPLETED",
                 "report": "Önemli çalışma daha sonra operatörle yapılmalı.",
-                "model": "gemini-4-hydrogen",
+                "model": "claude-sonnet-5-5",
                 "agenticPlan": {
                     "title": "Güvenli indeks yenileme",
                     "rationale": "Başlık değişiminde eski indeksin kullanılması risklidir.",

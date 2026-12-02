@@ -3,7 +3,7 @@ import hashlib
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from nora.adapters.gemini.model_router import client_ip_context
+from nora.platform.auth.request_context import client_ip_context
 from nora.api.dependencies import (
     client_ip_from_request,
     get_services,

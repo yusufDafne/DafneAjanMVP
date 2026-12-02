@@ -56,9 +56,19 @@ DEFAULT_CAPABILITIES = (
             "instead of fetching full metadata on every question. Do not transfer "
             "this mapping to a different source without evidence. If the mapping is "
             "missing, do not fetch metadata during normal analysis; state that the "
-            "source needs explicit discovery/refresh. For a latest-date question "
-            "never infer the "
-            "maximum from sample rows or row order. Use the locally persisted "
+            "source needs explicit discovery/refresh. For monthly overtime totals "
+            "in Mesai_Puantaj, use the date headers to identify only the columns "
+            "within the requested month, read those columns for all employee rows, "
+            "and sum numeric overtime-hour values per employee; do not rank by the "
+            "number of non-empty cells. Treat blank cells as zero, and distinguish "
+            "employees with no recorded hours from employees with positive totals. "
+            "If a user corrects or disputes a prior employee/result, revisit the "
+            "original request, reread the relevant month's values, recompute totals "
+            "for all employees, and provide the corrected ranking/result rather "
+            "than only confirming the named employee's data. State the month, "
+            "summation measure, and winning total; report ties when present. "
+            "For a latest-date question never infer the maximum from sample rows "
+            "or row order. Use the locally persisted "
             "matrixLayout, or the administrator-confirmed matrix layout above, "
             "without making a metadata tool call; pass its dateHeaderStartColumn to "
             "sheet_get_date_summary with mode=date_headers, headerRow=1 and "
@@ -68,6 +78,34 @@ DEFAULT_CAPABILITIES = (
             "counts only; never request employee row values for a maximum-date "
             "query. If the only matching registered source is explicitly marked "
             "test/template, state that scope and do not call it production data."
+        ),
+    ),
+    (
+        "procurement-date-and-column-semantics",
+        "Procurement date and column semantics",
+        "procurement",
+        (
+            "Use only for an active registered purchasing source, and apply these "
+            "column meanings only to its Data_Proc tab. The ENVANTER column "
+            "identifies the item/product acquired. Column Y, headed "
+            "ÖDENECEK TUTAR, is the default amount to use when the user asks "
+            "for a payment amount, unless "
+            "they specify a different measure. Refer to it by its actual header; "
+            "do not claim a payment was completed unless the table separately "
+            "confirms payment status. For a named date, including relative dates "
+            "such as yesterday, resolve one exact calendar date from the current "
+            "date context and filter Data_Proc rows by the relevant date column. "
+            "Use sheet_read_range to read only the relevant date column, identify "
+            "exact matches, then read the requested fields for those rows. "
+            "procurement_get_latest returns the latest available records "
+            "and must not substitute for a requested date; never return a nearest "
+            "or later date as a match. If the request does not identify which event "
+            "date (request, delivery, or invoice) matters and more than one applies, "
+            "separate the matches by date type or ask a concise clarification. If "
+            "there are no exact-date matches, say so. When quoting a cell value in "
+            "an email, preserve the returned cell content exactly; do not translate, "
+            "paraphrase, autocorrect, or normalize its spelling, case, or punctuation. "
+            "Do not generalize this source-specific mapping to other workbooks."
         ),
     ),
 )

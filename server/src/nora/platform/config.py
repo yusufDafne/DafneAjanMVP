@@ -28,10 +28,10 @@ class Settings:
     gas_project_dir: Path
     gas_webapp_url: str
     gas_secret_key: str
-    gemini_api_key: str
-    gemini_model: str
-    gemini_enabled_models: str
-    gemini_model_quotas_json: str
+    anthropic_api_key: str
+    anthropic_haiku_model: str
+    anthropic_sonnet_model: str
+    anthropic_max_tokens: int
     clasp_deploy_token: str
 
 
@@ -50,10 +50,10 @@ def load_settings() -> Settings:
         gas_project_dir=PROJECT_ROOT / "gas_project",
         gas_webapp_url=os.getenv("GAS_WEBAPP_URL", ""),
         gas_secret_key=os.getenv("GAS_SECRET_KEY", ""),
-        gemini_api_key=os.getenv("GEMINI_API_KEY", ""),
-        gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
-        gemini_enabled_models=os.getenv("GEMINI_ENABLED_MODELS", ""),
-        gemini_model_quotas_json=os.getenv("GEMINI_MODEL_QUOTAS_JSON", ""),
+        anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", ""),
+        anthropic_haiku_model=os.getenv("ANTHROPIC_HAIKU_MODEL", ""),
+        anthropic_sonnet_model=os.getenv("ANTHROPIC_SONNET_MODEL", ""),
+        anthropic_max_tokens=max(1, int(os.getenv("ANTHROPIC_MAX_TOKENS", "4096"))),
         clasp_deploy_token=os.getenv("CLASP_DEPLOY_TOKEN", ""),
     )
 

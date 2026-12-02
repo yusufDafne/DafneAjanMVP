@@ -34,7 +34,7 @@ class AdminAccessTests(unittest.TestCase):
             "/api/v1/development-reviews",
             "/api/v1/agentic-plans",
             "/api/v1/maintenance",
-            "/api/v1/gemini/models",
+            "/api/v1/claude/models",
             "/api/v1/directives",
             "/api/v1/escalations",
             "/api/v1/gmail/drafts",
@@ -212,7 +212,7 @@ class AdminAccessTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["gas"]["ok"])
         self.assertIn("usage", response.json())
-        self.assertIn("geminiLast24Hours", response.json()["usage"])
+        self.assertIn("claudeLast24Hours", response.json()["usage"])
         self.assertIn("chatByIp", response.json()["usage"])
         self.assertEqual(
             [item["ip"] for item in response.json()["usage"]["chatByIp"]["recent"]],
@@ -241,7 +241,7 @@ class AdminAccessTests(unittest.TestCase):
         self.assertEqual(status.status_code, 200)
         self.assertIn("discoveryMetrics", status.json())
         self.assertIn("nextManualStrategy", status.json())
-        self.assertIn("localQuota", status.json())
+        self.assertIn("localUsage", status.json())
 
     def test_admin_can_read_inbound_mail_request_history(self):
         client = self.client_for("192.168.1.54")

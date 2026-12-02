@@ -46,6 +46,10 @@ class AgentCapabilityStoreTests(unittest.TestCase):
         self.assertIn("general-tabular-analysis", [item["id"] for item in first])
         self.assertIn("payroll-test-review", [item["id"] for item in first])
         self.assertIn("attendance-date-header-analysis", [item["id"] for item in first])
+        self.assertIn(
+            "procurement-date-and-column-semantics",
+            [item["id"] for item in first],
+        )
 
         self.store.set_status("payroll-test-review", "DISABLED")
         second_store = AgentCapabilityStore(self.db_path)
@@ -120,9 +124,14 @@ class AgentCapabilityStoreTests(unittest.TestCase):
         self.assertIn("Etkin ve Yönetici Onaylı Yetenekler", prompt)
         self.assertIn("Payroll and overtime test review", prompt)
         self.assertIn("Attendance date-header and latest-date analysis", prompt)
+        self.assertIn("Procurement date and column semantics", prompt)
+        self.assertIn("read only the relevant date column", prompt)
+        self.assertIn("Column Y, headed ÖDENECEK TUTAR", prompt)
         self.assertIn("IdariKadro ve Mesai_Puantaj", prompt)
         self.assertIn("matrixLayout.dateHeaderStartColumn", prompt)
         self.assertIn("sheet_get_date_summary", prompt)
+        self.assertIn("sum numeric overtime-hour values per employee", prompt)
+        self.assertIn("recompute totals for all employees", prompt)
         self.assertIn("find_registered_sources", prompt)
         self.assertIn(
             "kullanıcı sorusu başına GAS metadata çağrısı yapmaz",

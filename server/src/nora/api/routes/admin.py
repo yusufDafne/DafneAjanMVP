@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from nora.adapters.google_apps_script.clasp_manager import deploy_with_approval
 from nora.adapters.google_apps_script.mcp_bridge import (
     gas,
-    list_gemini_models_impl,
+    list_claude_models_impl,
 )
 from nora.api.dependencies import get_services, require_admin
 from nora.api.schemas.requests import (
@@ -119,10 +119,9 @@ async def status(services: AppServices = Depends(get_services)):
         )
     return {
         "gas": ping,
-        "geminiConfigured": bool(settings.gemini_api_key),
+        "claudeConfigured": bool(settings.anthropic_api_key),
         "model": services.agent.active_model_name or services.agent.model_name,
-        "preferredModel": services.agent.model_name,
-        "enabledModels": services.agent.model_router.enabled_models,
+        "enabledModels": ["Haiku", "Sonnet"],
         "reminders": {
             "scheduler": "local",
             "workerRunning": services.reminder_store.is_worker_running(),
@@ -160,8 +159,8 @@ async def status(services: AppServices = Depends(get_services)):
         },
         "maintenance": services.maintenance_store.status(),
         "usage": {
-            "geminiLast24Hours": services.agent.model_router.usage_summary(),
-            "geminiByIpLast24Hours": (
+            "claudeLast24Hours": services.agent.model_router.usage_summary(),
+            "claudeByIpLast24Hours": (
                 services.agent.model_router.usage_by_client_ip()
             ),
             "chatByIp": client_usage,
@@ -217,7 +216,7 @@ async def sheet_discovery_status(services: AppServices = Depends(get_services)):
         "latestJob": services.work_queue.latest("sheet_template_index"),
         "nextManualStrategy": context_index.get_discovery_strategy("manual"),
         "latestNightlyStrategy": context_index.get_discovery_strategy("nightly"),
-        "localQuota": services.agent.model_router.local_capacity_snapshot(),
+        "localUsage": services.agent.model_router.local_usage_snapshot(),
     }
 
 
@@ -478,17 +477,17 @@ async def disable_admin_capability(
     return {"capability": capability}
 
 
-@router.get("/gemini/models", dependencies=[Depends(require_admin)])
-async def gemini_models(services: AppServices = Depends(get_services)):
-    if not settings.gemini_api_key:
-        return JSONResponse({"error": "GEMINI_API_KEY ayarlanmadı"}, status_code=400)
+@router.get("/claude/models", dependencies=[Depends(require_admin)])
+async def claude_models(services: AppServices = Depends(get_services)):
+    if not settings.anthropic_api_key:
+        return JSONResponse({"error": "ANTHROPIC_API_KEY ayarlanmadı"}, status_code=400)
     try:
-        models = await list_gemini_models_impl()
+        models = await list_claude_models_impl()
         return {
-            "models": services.agent.model_router.describe_models(models),
+            "models": models,
             "usageScope": (
-                "Yerel sayaç yalnızca bu ajan örneğinin kullanımlarını ölçer; "
-                "harici API kullanımları gerçek kota hatasında anlaşılır."
+                "Yerel sayaç Anthropic yanıtlarının token kullanımını izler; "
+                "hesap bakiyesi ve faturalama Anthropic Console'da görüntülenir."
             ),
         }
     except Exception as error:

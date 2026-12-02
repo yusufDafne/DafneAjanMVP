@@ -52,7 +52,7 @@ server/
         observability/         # Yapılandırılmış log, metric ve tracing
       adapters/
         google_apps_script/    # GAS HTTP client ve sözleşme eşlemesi
-        gemini/                # Model sağlayıcı adapter'ı ve kota
+        claude/                # Anthropic adapter'ı, model yönlendirme ve token kullanımı
         windows/                # Yerel servis/scheduler entegrasyonları gerekirse
       web/                     # Statik arayüz ve template'ler
   migrations/                  # Üretim öncesi ilk şema ve sonraki geçişler
@@ -69,7 +69,7 @@ doğrudan erişmez; gereken iş akışları açık application service veya tan�
 port/event sözleşmeleri üzerinden kurulur. API katmanı doğrulama ve HTTP
 eşlemesinden, adapter'lar dış servis protokollerinden sorumludur. `bootstrap.py`
 somut implementasyonları bağlar. Bağımlılık yönü dış katmanlardan içe doğrudur;
-domain kuralları FastAPI, SQLite, GAS veya Gemini SDK'sına bağımlı olmaz.
+domain kuralları FastAPI, SQLite, GAS veya Anthropic SDK'sına bağımlı olmaz.
 
 ### Veri ve iş yürütme
 
@@ -200,7 +200,7 @@ yalnızca ilgili ürün izni ve operatör onayıyla yapılır.
 4. **Çekirdek çalışma yolu:** API'den iş kaydı oluşturma, policy ile planlama,
    durable queue, worker execution, doğrulama ve sonuç teslimini uçtan uca kur.
    Etkileşimli sohbet ve arka plan işleri ayrı öncelik/capacity sınıfları kullanır.
-5. **Adapter'lar ve yetenekler:** Var olan GAS/Gemini çağrılarını yeni typed
+5. **Adapter'lar ve yetenekler:** Var olan GAS/Claude çağrılarını typed
    adapter sözleşmesine geçir. Önce read-only, sınırlı operasyonlar; sonra açık
    onay gerektiren yazma/oluşturma ve bildirim kabiliyetleri.
 6. **GAS kaynak düzeni:** Tek script içinde tek modül kümesini taşı ve test et;
