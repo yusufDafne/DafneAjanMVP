@@ -51,6 +51,10 @@ async def operation_history(
         alias="status",
         pattern="^(started|succeeded|failed|stopped)$",
     ),
+    mode: str | None = Query(default=None, pattern="^(day|nightly|legacy_unknown|background)$"),
+    run_id: str | None = Query(default=None, alias="runId"),
+    component: str | None = Query(default=None),
+    date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     services: AppServices = Depends(get_services),
 ):
     operation_store = OperationEventStore()
@@ -78,6 +82,10 @@ async def operation_history(
             limit=limit,
             since_seconds=since_seconds,
             status=status_filter,
+            mode=mode,
+            run_id=run_id,
+            component=component,
+            date=date,
         ),
         "workerHeartbeat": {
             "status": (
@@ -284,6 +292,102 @@ async def agentic_plans():
         {"name": path.name, "content": path.read_text(encoding="utf-8")}
         for path in sorted(folder.glob("*.md"), reverse=True)[:10]
     ]
+
+
+@router.get("/review-plan-feed", dependencies=[Depends(require_admin)])
+async def review_plan_feed(services: AppServices = Depends(get_services)):
+    items = []
+    for review in services.agent.development_ideas.review_history(limit=10):
+        run_date = review.get("run_date")
+        items.append(
+            {
+                "type": "review",
+                "typeLabel": "Gece fikir değerlendirmesi",
+                "source": "Geliştirme fikirleri",
+                "status": review.get("status", "UNKNOWN"),
+                "date": run_date,
+                "title": f"Gece değerlendirmesi — {run_date or 'tarih belirtilmedi'}",
+                "model": review.get("model_name"),
+                "ideaCount": review.get("idea_count", 0),
+                "ideas": review.get("ideas", []),
+                "content": review.get("report", ""),
+            }
+        )
+
+    plan_directories = (
+        (
+            WORKSPACE_DIR / "agentic_plans",
+            "plan",
+            "Gece değerlendirmesi",
+            "Gece agentic planı",
+        ),
+        (
+            settings.project_root / "AgentPlans",
+            "plan",
+            "Sheet keşfi / veri kalitesi",
+            "Sheet bulgusu planı",
+        ),
+    )
+    for folder, item_type, default_source, type_label in plan_directories:
+        if not folder.is_dir():
+            continue
+        paths = sorted(folder.glob("*.md"), key=lambda path: path.name, reverse=True)
+        if folder.name == "AgentPlans":
+            archive = folder / "UygulananPlanlar.md"
+            paths = [path for path in paths if path != archive][:10]
+            if archive.is_file():
+                archive_content = archive.read_text(encoding="utf-8")
+                items.append(
+                    {
+                        "type": "archive",
+                        "typeLabel": "Uygulanmış plan geçmişi",
+                        "source": "Sheet keşfi / doğrulanmış geçmiş",
+                        "status": "ARCHIVE",
+                        "date": None,
+                        "title": "UygulananPlanlar.md",
+                        "content": archive_content,
+                    }
+                )
+        else:
+            paths = paths[:10]
+
+        for path in paths:
+            content = path.read_text(encoding="utf-8")
+            title = next(
+                (line[2:].strip() for line in content.splitlines() if line.startswith("# ")),
+                path.stem,
+            )
+            date_match = re.search(
+                r"^\*\*Tarih:\*\*\s*(\d{4}-\d{2}-\d{2})\s*$",
+                content,
+                flags=re.MULTILINE,
+            )
+            source_match = re.search(
+                r"^\*\*Kaynak:\*\*\s*(.+?)\s*$",
+                content,
+                flags=re.MULTILINE,
+            )
+            items.append(
+                {
+                    "type": item_type,
+                    "typeLabel": type_label,
+                    "source": source_match.group(1) if source_match else default_source,
+                    "status": "PENDING_REVIEW",
+                    "date": date_match.group(1) if date_match else None,
+                    "title": title,
+                    "content": content,
+                }
+            )
+
+    items.sort(
+        key=lambda item: (
+            item.get("date") or "",
+            item["type"] != "archive",
+            item.get("title") or "",
+        ),
+        reverse=True,
+    )
+    return {"items": items}
 
 
 @router.get("/admin/plans", dependencies=[Depends(require_admin)])

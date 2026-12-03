@@ -93,10 +93,24 @@ class DevelopmentIdeaStore:
                         report TEXT NOT NULL,
                         model_name TEXT,
                         idea_count INTEGER NOT NULL,
-                        completed_at REAL NOT NULL
+                        completed_at REAL NOT NULL,
+                        attempt_count INTEGER NOT NULL DEFAULT 0,
+                        provider TEXT,
+                        error_type TEXT,
+                        terminal_at REAL
                     )
                     """
                 )
+                for statement in (
+                    "ALTER TABLE nightly_reviews ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE nightly_reviews ADD COLUMN provider TEXT",
+                    "ALTER TABLE nightly_reviews ADD COLUMN error_type TEXT",
+                    "ALTER TABLE nightly_reviews ADD COLUMN terminal_at REAL",
+                ):
+                    try:
+                        connection.execute(statement)
+                    except sqlite3.OperationalError:
+                        pass
                 connection.execute(
                     """
                     CREATE TABLE IF NOT EXISTS nightly_review_ideas (
@@ -178,6 +192,10 @@ class DevelopmentIdeaStore:
         report: str,
         model_name: str | None = None,
         idea_ids: list[str] | None = None,
+        attempt_count: int = 0,
+        provider: str | None = None,
+        error_type: str | None = None,
+        terminal: bool = False,
     ) -> None:
         if status not in {"COMPLETED", "SKIPPED", "FAILED"}:
             raise ValueError("Invalid nightly review status")
@@ -191,14 +209,19 @@ class DevelopmentIdeaStore:
                 connection.execute(
                     """
                     INSERT INTO nightly_reviews
-                        (run_date, status, report, model_name, idea_count, completed_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                        (run_date, status, report, model_name, idea_count, completed_at,
+                         attempt_count, provider, error_type, terminal_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(run_date) DO UPDATE SET
                         status = excluded.status,
                         report = excluded.report,
                         model_name = excluded.model_name,
                         idea_count = excluded.idea_count,
-                        completed_at = excluded.completed_at
+                        completed_at = excluded.completed_at,
+                        attempt_count = excluded.attempt_count,
+                        provider = excluded.provider,
+                        error_type = excluded.error_type,
+                        terminal_at = excluded.terminal_at
                     """,
                     (
                         run_date,
@@ -207,6 +230,10 @@ class DevelopmentIdeaStore:
                         model_name,
                         len(selected_ids),
                         now,
+                        max(0, int(attempt_count)),
+                        provider,
+                        error_type,
+                        now if terminal else None,
                     ),
                 )
                 connection.execute(
@@ -239,7 +266,8 @@ class DevelopmentIdeaStore:
             connection.row_factory = sqlite3.Row
             row = connection.execute(
                 """
-                SELECT run_date, status, report, model_name, idea_count, completed_at
+                SELECT run_date, status, report, model_name, idea_count, completed_at,
+                       attempt_count, provider, error_type, terminal_at
                 FROM nightly_reviews WHERE run_date = ?
                 """,
                 (run_date,),
@@ -251,7 +279,8 @@ class DevelopmentIdeaStore:
             connection.row_factory = sqlite3.Row
             row = connection.execute(
                 """
-                SELECT run_date, status, report, model_name, idea_count, completed_at
+                SELECT run_date, status, report, model_name, idea_count, completed_at,
+                       attempt_count, provider, error_type, terminal_at
                 FROM nightly_reviews ORDER BY run_date DESC LIMIT 1
                 """
             ).fetchone()
@@ -263,7 +292,8 @@ class DevelopmentIdeaStore:
             connection.row_factory = sqlite3.Row
             reviews = connection.execute(
                 """
-                SELECT run_date, status, report, model_name, idea_count, completed_at
+                SELECT run_date, status, report, model_name, idea_count, completed_at,
+                       attempt_count, provider, error_type, terminal_at
                 FROM nightly_reviews
                 ORDER BY completed_at DESC, run_date DESC
                 LIMIT ?

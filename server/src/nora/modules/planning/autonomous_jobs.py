@@ -1,18 +1,23 @@
 import asyncio
 import logging
 import re
+import time
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Awaitable, Callable
 
 from nora.modules.planning.development_backlog import DevelopmentIdeaStore
 from nora.platform.config import WORKSPACE_DIR
+from nora.platform.operation_log import OPERATION_CONTEXT, OperationEventStore
 
 
 LOGGER = logging.getLogger(__name__)
 NIGHTLY_REVIEW_HOUR = 19
 NIGHTLY_REVIEW_MINUTE = 0
 NIGHT_MODE_END_HOUR = 7
+NIGHTLY_MAX_ATTEMPTS = 2
+NIGHTLY_RETRY_DELAY_SECONDS = 60
 
 
 class NightlyImprovementWorker:
@@ -24,6 +29,7 @@ class NightlyImprovementWorker:
         plans_dir: Path | None = None,
         review_dir: Path | None = None,
         nightly_maintenance: Callable[[], Awaitable[dict]] | None = None,
+        operation_store: OperationEventStore | None = None,
     ):
         self.idea_store = idea_store
         self.reviewer = reviewer
@@ -31,6 +37,7 @@ class NightlyImprovementWorker:
         self.plans_dir = plans_dir or WORKSPACE_DIR / "agentic_plans"
         self.review_dir = review_dir or WORKSPACE_DIR / "agentic_reviews"
         self.nightly_maintenance = nightly_maintenance
+        self.operation_store = operation_store
         self._stop_event = asyncio.Event()
         self._last_nightly_maintenance_date: str | None = None
         self.running = False
@@ -43,7 +50,20 @@ class NightlyImprovementWorker:
             date_key = _night_session_date(current).isoformat()
         maintenance_result = await self._run_nightly_maintenance(date_key)
         existing = self.idea_store.review_for_date(date_key)
-        if existing and existing["status"] in {"COMPLETED", "SKIPPED", "FAILED"}:
+        if existing and existing["status"] in {"COMPLETED", "SKIPPED"}:
+            return {
+                "status": "already_reviewed",
+                "runDate": date_key,
+                "nightlyMaintenance": maintenance_result,
+            }
+        if (
+            existing
+            and existing["status"] == "FAILED"
+            and (
+                existing.get("terminal_at")
+                or int(existing.get("attempt_count") or 0) >= NIGHTLY_MAX_ATTEMPTS
+            )
+        ):
             return {
                 "status": "already_reviewed",
                 "runDate": date_key,
@@ -73,104 +93,152 @@ class NightlyImprovementWorker:
                 "nightlyMaintenance": maintenance_result,
             }
 
-        try:
-            result = await self.reviewer(ideas)
-            report = str(result.get("report", "")).strip()
-            model_name = result.get("model")
-            if not report:
-                raise RuntimeError("Nightly reviewer returned an empty report")
-            status = result.get("status", "COMPLETED")
-            if status not in {"COMPLETED", "SKIPPED"}:
-                raise ValueError("Nightly reviewer returned an invalid status")
-            plan_path = None
-            if status == "COMPLETED" and result.get("agenticPlan") is not None:
-                plan_path = self._write_agentic_plan(
-                    result["agenticPlan"],
-                    date_key,
+        run_id = f"nightly-{uuid.uuid4().hex}"
+        started_attempts = int(existing.get("attempt_count") or 0) if existing else 0
+        operation_store = self.operation_store or OperationEventStore()
+
+        for attempt in range(started_attempts + 1, NIGHTLY_MAX_ATTEMPTS + 1):
+            started_at = time.time()
+            operation_store.record(
+                "nightly_review", "development_ideas", "started",
+                mode="nightly", run_id=run_id, attempt_no=attempt,
+            )
+            context_token = OPERATION_CONTEXT.set((run_id, "nightly"))
+            try:
+                result = await self.reviewer(ideas)
+                report = str(result.get("report", "")).strip()
+                model_name = result.get("model")
+                if not report:
+                    raise RuntimeError("Nightly reviewer returned an empty report")
+                status = result.get("status", "COMPLETED")
+                if status not in {"COMPLETED", "SKIPPED"}:
+                    raise ValueError("Nightly reviewer returned an invalid status")
+                provider = (
+                    "gemini" if str(model_name or "").startswith("gemini-")
+                    else "anthropic" if model_name else None
                 )
-            self.idea_store.record_review(
-                date_key,
-                status,
-                report,
-                model_name,
-                [idea["id"] for idea in ideas] if status == "COMPLETED" else [],
-            )
-            review_path = self._write_review_packet(
-                date_key,
-                status,
-                ideas,
-                report,
-                model_name,
-                plan_path,
-            )
-            notification = None
-            if status == "COMPLETED" and self.notify_completion:
-                try:
-                    notification = await self.notify_completion(
-                        "nightly_review_complete",
-                        "Ajan",
-                        details=self._notification_details(
-                            date_key,
-                            status,
-                            report,
-                            review_path,
-                            plan_path,
-                        ),
+                plan_path = None
+                if status == "COMPLETED" and result.get("agenticPlan") is not None:
+                    plan_path = self._write_agentic_plan(
+                        result["agenticPlan"],
+                        date_key,
                     )
-                except Exception:
-                    LOGGER.exception("Nightly completion notification failed")
-            return {
-                "status": status.lower(),
-                "runDate": date_key,
-                "ideaCount": len(ideas) if status == "COMPLETED" else 0,
-                "model": model_name,
-                "agenticPlan": str(plan_path) if plan_path else None,
-                "reviewReport": str(review_path),
-                "notification": notification,
-                "nightlyMaintenance": maintenance_result,
-            }
-        except Exception as error:
-            LOGGER.exception("Nightly improvement review failed")
-            failure_report = (
-                f"Değerlendirme tamamlanamadı: {type(error).__name__}"
-            )
-            self.idea_store.record_review(
-                date_key,
-                "FAILED",
-                failure_report,
-                idea_ids=[idea["id"] for idea in ideas],
-            )
-            review_path = self._write_review_packet(
-                date_key,
-                "FAILED",
-                ideas,
-                failure_report,
-                None,
-                None,
-            )
-            notification = None
-            if self.notify_completion:
-                try:
-                    notification = await self.notify_completion(
-                        "nightly_review_failed",
-                        "Ajan",
-                        details=self._notification_details(
-                            date_key,
-                            "FAILED",
-                            failure_report,
-                            review_path,
-                            None,
-                        ),
-                    )
-                except Exception:
-                    LOGGER.exception("Nightly failure notification failed")
-            return {
-                "status": "failed",
-                "runDate": date_key,
-                "reviewReport": str(review_path) if review_path else None,
-                "notification": notification,
-                "nightlyMaintenance": maintenance_result,
-            }
+                self.idea_store.record_review(
+                    date_key,
+                    status,
+                    report,
+                    model_name,
+                    [idea["id"] for idea in ideas] if status == "COMPLETED" else [],
+                    attempt_count=attempt,
+                    provider=provider,
+                    terminal=True,
+                )
+                review_path = self._write_review_packet(
+                    date_key, status, ideas, report, model_name, plan_path
+                )
+                notification = None
+                notification_status = "not_requested"
+                if status == "COMPLETED" and self.notify_completion:
+                    try:
+                        notification = await self.notify_completion(
+                            "nightly_review_complete",
+                            "Ajan",
+                            details=self._notification_details(
+                                date_key, status, report, review_path, plan_path
+                            ),
+                        )
+                        notification_status = "sent"
+                    except Exception:
+                        notification_status = "failed"
+                        LOGGER.exception("Nightly completion notification failed")
+                operation_store.record(
+                    "nightly_review", "development_ideas", "succeeded",
+                    duration_ms=max(0, int((time.time() - started_at) * 1000)),
+                    mode="nightly", run_id=run_id, attempt_no=attempt,
+                    provider=provider, model_name=model_name,
+                    retry_decision="none",
+                    notification_status=notification_status,
+                    resource_id=f"nightly-review-{date_key}",
+                )
+                return {
+                    "status": status.lower(),
+                    "runDate": date_key,
+                    "ideaCount": len(ideas) if status == "COMPLETED" else 0,
+                    "model": model_name,
+                    "provider": provider,
+                    "agenticPlan": str(plan_path) if plan_path else None,
+                    "reviewReport": str(review_path),
+                    "notification": notification,
+                    "nightlyMaintenance": maintenance_result,
+                }
+            except Exception as error:
+                LOGGER.exception("Nightly improvement review failed")
+                error_type = type(error).__name__
+                transient = _is_transient_nightly_error(error)
+                retry_decision = (
+                    "retry" if transient and attempt < NIGHTLY_MAX_ATTEMPTS
+                    else "none"
+                )
+                terminal = retry_decision == "none"
+                failure_report = f"Değerlendirme tamamlanamadı: {error_type}"
+                self.idea_store.record_review(
+                    date_key,
+                    "FAILED",
+                    failure_report,
+                    idea_ids=[idea["id"] for idea in ideas],
+                    attempt_count=attempt,
+                    error_type=error_type,
+                    terminal=terminal,
+                )
+                operation_store.record(
+                    "nightly_review", "development_ideas", "failed",
+                    duration_ms=max(0, int((time.time() - started_at) * 1000)),
+                    error_type=error_type,
+                    mode="nightly", run_id=run_id, attempt_no=attempt,
+                    retry_decision=retry_decision,
+                    resource_id=f"nightly-review-{date_key}",
+                )
+                if retry_decision == "retry":
+                    await asyncio.sleep(NIGHTLY_RETRY_DELAY_SECONDS)
+                    continue
+
+                review_path = self._write_review_packet(
+                    date_key, "FAILED", ideas, failure_report, None, None
+                )
+                notification = None
+                notification_status = "not_requested"
+                if self.notify_completion:
+                    try:
+                        notification = await self.notify_completion(
+                            "nightly_review_failed",
+                            "Ajan",
+                            details=self._notification_details(
+                                date_key, "FAILED", failure_report, review_path, None
+                            ),
+                        )
+                        notification_status = "sent"
+                    except Exception:
+                        notification_status = "failed"
+                        LOGGER.exception("Nightly failure notification failed")
+                operation_store.record(
+                    "nightly_review", "failure_notification",
+                    "succeeded" if notification_status == "sent" else "failed",
+                    mode="nightly", run_id=run_id, attempt_no=attempt,
+                    retry_decision="none",
+                    notification_status=notification_status,
+                    resource_id=f"nightly-review-{date_key}",
+                )
+                return {
+                    "status": "failed",
+                    "runDate": date_key,
+                    "attemptCount": attempt,
+                    "errorType": error_type,
+                    "reviewReport": str(review_path) if review_path else None,
+                    "notification": notification,
+                    "nightlyMaintenance": maintenance_result,
+                }
+            finally:
+                OPERATION_CONTEXT.reset(context_token)
 
     async def _run_nightly_maintenance(self, run_date: str) -> dict | None:
         if (
@@ -290,7 +358,13 @@ class NightlyImprovementWorker:
                 if _is_night_mode(current):
                     session_date = _night_session_date(current).isoformat()
                     existing = self.idea_store.review_for_date(session_date)
-                    if not existing:
+                    retryable = (
+                        existing
+                        and existing["status"] == "FAILED"
+                        and not existing.get("terminal_at")
+                        and int(existing.get("attempt_count") or 0) < NIGHTLY_MAX_ATTEMPTS
+                    )
+                    if not existing or retryable:
                         try:
                             await self.run_once(session_date)
                         except Exception:
@@ -326,6 +400,25 @@ class NightlyImprovementWorker:
 
 def _is_night_mode(current: datetime) -> bool:
     return current.hour >= NIGHTLY_REVIEW_HOUR or current.hour < NIGHT_MODE_END_HOUR
+
+
+def _is_transient_nightly_error(error: Exception) -> bool:
+    name = type(error).__name__.casefold()
+    if any(
+        marker in name
+        for marker in (
+            "timeout",
+            "transport",
+            "connection",
+            "network",
+            "temporar",
+        )
+    ):
+        return True
+    code = getattr(error, "code", None)
+    status = getattr(error, "status_code", None) or getattr(error, "status", None)
+    normalized = code if isinstance(code, int) else status
+    return normalized in {408, 429, 500, 502, 503, 504}
 
 
 def _night_session_date(current: datetime):

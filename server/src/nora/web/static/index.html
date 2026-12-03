@@ -444,7 +444,7 @@
     .usage-table th, .usage-table td { padding:7px 8px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
     .usage-table th { color:var(--secondary); white-space:nowrap; }
     .usage-note { color:var(--muted); font-size:12px; }
-    #developmentReviews { display:grid; gap:10px; }
+    #reviewPlanFeed { display:grid; gap:10px; }
     .review-entry {
       overflow:hidden;
       border:1px solid var(--line);
@@ -478,6 +478,8 @@
     }
     .review-status[data-status="failed"] { color:#f0a49a; border-color:rgba(240,164,154,.4); }
     .review-status[data-status="skipped"] { color:var(--tertiary); border-color:rgba(217,181,109,.4); }
+    .review-status[data-status="pending_review"] { color:var(--tertiary); border-color:rgba(217,181,109,.4); }
+    .review-status[data-status="archive"] { color:var(--secondary); border-color:rgba(169,219,199,.4); }
     .review-body { display:grid; gap:12px; padding:0 12px 14px; }
     .review-section { padding-top:10px; border-top:1px solid var(--line); }
     .review-section-title {
@@ -615,6 +617,25 @@
       </div>
       <div class="card">
         <h3>Sistem içi hareketler (son 100)</h3>
+        <div class="operation-filters">
+          <select id="operationModeFilter" aria-label="Çalışma modu">
+            <option value="">Tüm modlar</option>
+            <option value="day">Mesai içi</option>
+            <option value="nightly">Gece</option>
+            <option value="background">Arka plan</option>
+            <option value="legacy_unknown">Geçmiş</option>
+          </select>
+          <input id="operationRunFilter" type="text" placeholder="İş kimliği" />
+          <input id="operationComponentFilter" type="text" placeholder="Bileşen" />
+          <select id="operationStatusFilter" aria-label="İşlem durumu">
+            <option value="">Tüm durumlar</option>
+            <option value="started">Başladı</option>
+            <option value="succeeded">Tamamlandı</option>
+            <option value="failed">Başarısız</option>
+            <option value="stopped">Durduruldu</option>
+          </select>
+          <input id="operationDateFilter" type="date" aria-label="Tarih" />
+        </div>
         <div id="operationActivityFeed" class="operation-feed" aria-live="polite">
           Sistem hareketleri yükleniyor...
         </div>
@@ -733,13 +754,6 @@
         <div id="escalations">Aktif yardım paketi yok.</div>
       </div>
       <div class="card">
-        <h3>Gece Geliştirme Planları</h3>
-        <details class="management-disclosure list-disclosure">
-          <summary>Plan listesini göster <span id="agenticPlanCount"></span></summary>
-          <div id="agenticPlans" class="management-list">Plan yükleniyor...</div>
-        </details>
-      </div>
-      <div class="card">
         <h3>Nora'yı Besle</h3>
         <p>Bu kayıtlar kalıcıdır. Atanan planlar yönetici sohbetine bağlam olur; otomatik kod değişikliği veya dağıtım başlatmaz.</p>
         <details class="management-disclosure">
@@ -817,8 +831,14 @@
         </details>
       </div>
       <div class="card">
-        <h3>Üst Akıl İnceleme Raporları</h3>
-        <div id="developmentReviews">Raporlar yükleniyor...</div>
+        <h3>İncelemeler ve Öneri Planları</h3>
+        <p class="usage-note">
+          Gece geliştirme fikri değerlendirmeleri, e-posta/yetenek açığı planları ve
+          Sheet keşfi bulguları kaynak ve durumlarıyla birlikte gösterilir.
+          Değerlendirmenin tamamlanması planın uygulandığı anlamına gelmez; öneriler
+          operatör incelemesi gerektirir. Uygulanmış Sheet planları geçmişte ayrıca listelenir.
+        </p>
+        <div id="reviewPlanFeed" aria-live="polite">İnceleme ve planlar yükleniyor...</div>
       </div>
       </div>
     </aside>
@@ -909,8 +929,7 @@
         renderMailScanStatus(data.morningMail);
         refreshScheduledMailDrafts();
         refreshMailRequestHistory();
-        refreshAgenticPlans();
-        refreshDevelopmentReviews();
+        refreshReviewPlanFeed();
         refreshMaintenanceControls();
       } catch (error) {
         summary.textContent = `Sistem durumu alınamadı: ${error.message}`;
@@ -1366,7 +1385,18 @@
         const error = event.errorType
           ? ` · ${event.errorType}${event.errorCode ? ` (${event.errorCode})` : ''}`
           : '';
-        details.textContent = `${label}: ${status}${duration}${error}`;
+        const mode = event.mode ? ` · mod ${event.mode}` : '';
+        const attempt = Number.isInteger(event.attemptNo)
+          ? ` · deneme ${event.attemptNo}`
+          : '';
+        const provider = event.provider
+          ? ` · ${event.provider}${event.model ? `/${event.model}` : ''}`
+          : '';
+        const retry = event.retryDecision ? ` · tekrar ${event.retryDecision}` : '';
+        const notification = event.notificationStatus
+          ? ` · bildirim ${event.notificationStatus}`
+          : '';
+        details.textContent = `${label}: ${status}${duration}${error}${mode}${attempt}${provider}${retry}${notification}`;
         row.append(timestamp, details);
         target.appendChild(row);
       }
@@ -1379,8 +1409,19 @@
       if (!IS_ADMIN || !target || operationActivityLoading) return;
       operationActivityLoading = true;
       try {
+        const mode = document.querySelector('#operationModeFilter')?.value || '';
+        const runId = document.querySelector('#operationRunFilter')?.value.trim() || '';
+        const component = document.querySelector('#operationComponentFilter')?.value.trim() || '';
+        const status = document.querySelector('#operationStatusFilter')?.value || '';
+        const date = document.querySelector('#operationDateFilter')?.value || '';
+        const params = new URLSearchParams({ hours: '24', limit: '100' });
+        if (mode) params.set('mode', mode);
+        if (runId) params.set('runId', runId);
+        if (component) params.set('component', component);
+        if (status) params.set('status', status);
+        if (date) params.set('date', date);
         const data = await adminRequest(
-          '/api/v1/admin/operations?hours=24&limit=100'
+          `/api/v1/admin/operations?${params.toString()}`
         );
         if (!Array.isArray(data.events)) {
           throw new Error('Sistem hareketi listesi bulunamadı.');
@@ -1391,13 +1432,18 @@
           ? ` · sonraki deneme ${new Date(queue.nextRetryAt * 1000).toLocaleTimeString()}`
           : '';
         const staleCount = data.inboundMailProcessing?.staleCount || 0;
+        const retention = data.summary?.retention || {};
+        const oldestEvent = Number(retention.oldestOccurredAt);
+        const retentionText = Number.isFinite(oldestEvent)
+          ? ` · işlem günlüğü ${retention.eventCount || 0}/${retention.maxEvents || 200000}, en eski ${new Date(oldestEvent * 1000).toLocaleDateString()}`
+          : '';
         queueSummary.textContent =
           `Kuyruk: ${counts.QUEUED || 0} sırada · ` +
           `${counts.PROCESSING || 0} işleniyor · ` +
           `${queue.retryingRequestCount || 0} yeniden denenecek · ` +
           `${counts.DEFERRED || 0} ertelendi · ` +
           `${staleCount} takılmış · ` +
-          `worker ${queue.workerRunning ? 'çalışıyor' : 'beklemede'}${nextRetry}`;
+          `worker ${queue.workerRunning ? 'çalışıyor' : 'beklemede'}${nextRetry}${retentionText}`;
         renderOperationActivity(data.events);
       } catch (error) {
         target.textContent = `Sistem hareketleri alınamadı: ${error.message}`;
@@ -1975,7 +2021,7 @@
       }
     }
 
-    function createDevelopmentReviewCard(review, index) {
+    function createReviewPlanCard(item, index) {
       const card = document.createElement('details');
       card.className = 'review-entry';
       card.open = index === 0;
@@ -1984,26 +2030,33 @@
       const heading = document.createElement('span');
       heading.className = 'review-heading';
       const title = document.createElement('strong');
-      title.textContent = review.run_date || 'Tarih belirtilmedi';
+      title.textContent = item.title || 'Başlıksız kayıt';
       const metadata = document.createElement('small');
-      metadata.textContent =
-        `${review.model_name || 'Model bilgisi yok'} · ${review.idea_count ?? 0} fikir`;
+      metadata.textContent = [
+        item.typeLabel,
+        item.source,
+        item.date || 'Tarih belirtilmedi',
+        item.model ? `Model: ${item.model}` : null,
+        Number.isInteger(item.ideaCount) ? `${item.ideaCount} fikir` : null
+      ].filter(Boolean).join(' · ');
       heading.append(title, metadata);
 
       const status = document.createElement('span');
       status.className = 'review-status';
-      status.dataset.status = String(review.status || 'unknown').toLowerCase();
+      status.dataset.status = String(item.status || 'unknown').toLowerCase();
       status.textContent = ({
-        COMPLETED: 'Tamamlandı',
-        SKIPPED: 'Atlandı',
-        FAILED: 'Başarısız'
-      })[review.status] || review.status || 'Bilinmiyor';
+        COMPLETED: 'Değerlendirme tamamlandı',
+        SKIPPED: 'Değerlendirme atlandı',
+        FAILED: 'Değerlendirme başarısız',
+        PENDING_REVIEW: 'İnsan incelemesi bekliyor',
+        ARCHIVE: 'Uygulandı ve doğrulandı'
+      })[item.status] || item.status || 'Bilinmiyor';
       summary.append(heading, status);
       card.appendChild(summary);
 
       const body = document.createElement('div');
       body.className = 'review-body';
-      if (Array.isArray(review.ideas) && review.ideas.length) {
+      if (Array.isArray(item.ideas) && item.ideas.length) {
         const ideasSection = document.createElement('section');
         ideasSection.className = 'review-section';
         const ideasTitle = document.createElement('h4');
@@ -2011,7 +2064,7 @@
         ideasTitle.textContent = 'İncelenen fikirler';
         const ideas = document.createElement('ul');
         ideas.className = 'review-ideas';
-        for (const idea of review.ideas) {
+        for (const idea of item.ideas) {
           const item = document.createElement('li');
           item.textContent = idea.title || 'Başlıksız fikir';
           ideas.appendChild(item);
@@ -2024,32 +2077,45 @@
       reportSection.className = 'review-section';
       const reportTitle = document.createElement('h4');
       reportTitle.className = 'review-section-title';
-      reportTitle.textContent = 'Değerlendirme';
+      reportTitle.textContent = item.type === 'review'
+        ? 'Değerlendirme raporu'
+        : item.type === 'archive'
+          ? 'Doğrulanmış plan geçmişi'
+          : 'Plan içeriği';
       const report = document.createElement('div');
       report.className = 'review-markdown';
-      renderReviewMarkdown(report, review.report || 'Rapor içeriği yok.');
+      renderReviewMarkdown(
+        report,
+        item.content || (item.type === 'review' ? 'Rapor içeriği yok.' : 'Plan içeriği yok.')
+      );
       reportSection.append(reportTitle, report);
       body.appendChild(reportSection);
+      if (item.type === 'plan') {
+        const note = document.createElement('p');
+        note.className = 'usage-note';
+        note.textContent = 'Bu öneri kendi başına uygulama, commit veya dağıtım onayı değildir.';
+        body.appendChild(note);
+      }
       card.appendChild(body);
       return card;
     }
 
-    async function refreshDevelopmentReviews() {
-      const target = document.querySelector('#developmentReviews');
+    async function refreshReviewPlanFeed() {
+      const target = document.querySelector('#reviewPlanFeed');
       try {
-        const response = await fetch('/api/v1/development-reviews');
+        const response = await fetch('/api/v1/review-plan-feed');
         const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || 'Raporlar alınamadı.');
+        if (!response.ok) throw new Error(data.detail || 'İnceleme ve planlar alınamadı.');
         target.textContent = '';
-        if (Array.isArray(data.reviews) && data.reviews.length) {
-          data.reviews.forEach((review, index) => {
-            target.appendChild(createDevelopmentReviewCard(review, index));
+        if (Array.isArray(data.items) && data.items.length) {
+          data.items.forEach((item, index) => {
+            target.appendChild(createReviewPlanCard(item, index));
           });
         } else {
-          target.textContent = 'Henüz değerlendirme raporu yok.';
+          target.textContent = 'Henüz inceleme veya plan kaydı yok.';
         }
       } catch (error) {
-        target.textContent = `Raporlar alınamadı: ${error.message}`;
+        target.textContent = `İnceleme ve planlar alınamadı: ${error.message}`;
       }
     }
 
@@ -2059,22 +2125,6 @@
       const data = await response.json();
       document.querySelector('#escalations').textContent =
         data.length ? data.map(item => item.content).join('\n\n---\n\n') : 'Aktif yardım paketi yok.';
-    }
-
-    async function refreshAgenticPlans() {
-      const target = document.querySelector('#agenticPlans');
-      try {
-        const response = await fetch('/api/v1/agentic-plans');
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || 'Planlar alınamadı.');
-        document.querySelector('#agenticPlanCount').textContent =
-          `(${data.length})`;
-        target.textContent = data.length
-          ? data.map(item => `${item.name}\n${item.content}`).join('\n\n---\n\n')
-          : 'İncelenecek agentic plan yok.';
-      } catch (error) {
-        target.textContent = `Planlar alınamadı: ${error.message}`;
-      }
     }
 
     async function refreshScheduledMailDrafts() {
@@ -2857,6 +2907,18 @@
       refreshSheetDiscoveryJobStatus();
       refreshSheetDiscoveryOverview();
       refreshOperationActivity();
+      for (const filterId of [
+        'operationModeFilter',
+        'operationRunFilter',
+        'operationComponentFilter',
+        'operationStatusFilter',
+        'operationDateFilter',
+      ]) {
+        document.querySelector(`#${filterId}`)?.addEventListener(
+          'change',
+          refreshOperationActivity,
+        );
+      }
       refreshAiApiRequests();
       window.setInterval(() => {
         if (!document.hidden) refreshOperationActivity();

@@ -32,10 +32,13 @@ with `python -m nora.worker`.
   `NORA_DATABASE_PATH`). Do not create module-specific `*.sqlite3` files.
   Legacy files were consolidated on 2026-11-30; any future data movement needs
   an explicit migration and verification before deleting its source.
-- `workspace/agentic_reviews/` and `workspace/agentic_plans/` are active
-  nightly-worker outputs. `workspace/escalations/` is an active ticket queue
-  written by the GAS bridge and read by the admin API; do not remove these
-  directories just because they are empty.
+- `workspace/agentic_reviews/` holds nightly development-idea evaluation
+  reports. `workspace/agentic_plans/` holds proposals from nightly reviews and
+  capability-gap flows; these are not execution approvals. The admin
+  `/api/v1/review-plan-feed` presents them alongside Sheet-discovery plans with
+  explicit source and status labels. `workspace/escalations/` is an active
+  ticket queue written by the GAS bridge and read by the admin API; do not
+  remove these directories just because they are empty.
 - Admin routes use `nora.api.dependencies.require_admin`, which checks the
   transport peer IP and never trusts forwarded headers.
 - Keep personal content, secrets, and raw external-service errors out of logs.
@@ -70,10 +73,12 @@ with `python -m nora.worker`.
   source/tab/selected-column context reviews only; raw cell values are never sent. Admin runs
   can disable AI review, and nightly review runs only when a profile changes or
   a stored note reaches its review date. AI notes are fingerprinted, bounded,
-  and treated as untrusted hints. Pending mini plans are written to the
+  and treated as untrusted hints. Sheet-discovery mini plans are written to the
   repository-root `AgentPlans/`; leave those individual files visible and
-  untracked. After a plan is implemented and verified, append its full contents
-  to `AgentPlans/UygulananPlanlar.md`, then remove the individual file. The
+  untracked. The admin `/api/v1/review-plan-feed` also exposes these pending
+  plans and the applied history file with source/status labels. After a plan is
+  implemented and verified, append its full contents to
+  `AgentPlans/UygulananPlanlar.md`, then remove the individual file. The
   combined history is eligible for normal commits. The discovery worker does
   not modify source code.
 

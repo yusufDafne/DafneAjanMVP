@@ -33,6 +33,7 @@ class AdminAccessTests(unittest.TestCase):
             "/api/v1/development-ideas",
             "/api/v1/development-reviews",
             "/api/v1/agentic-plans",
+            "/api/v1/review-plan-feed",
             "/api/v1/maintenance",
             "/api/v1/claude/models",
             "/api/v1/directives",
@@ -50,6 +51,70 @@ class AdminAccessTests(unittest.TestCase):
         ):
             with self.subTest(endpoint=endpoint):
                 self.assertEqual(client.get(endpoint).status_code, 403)
+
+    def test_admin_review_plan_feed_labels_sources_and_status(self):
+        client = self.client_for("192.168.1.54")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workspace = root / "workspace"
+            workspace_plans = workspace / "agentic_plans"
+            sheet_plans = root / "AgentPlans"
+            workspace_plans.mkdir(parents=True)
+            sheet_plans.mkdir()
+            (workspace_plans / "2026-12-03-email-gap-plan.md").write_text(
+                "# Access gap\n\n**Tarih:** 2026-12-03\n"
+                "**Kaynak:** Kurum içi gelen e-posta\n",
+                encoding="utf-8",
+            )
+            (sheet_plans / "sheet-finding.md").write_text(
+                "# Sheet structure\n\n**Tarih:** 2026-12-02\n",
+                encoding="utf-8",
+            )
+            (sheet_plans / "UygulananPlanlar.md").write_text(
+                "# Verified history\n\nImplemented plan.\n",
+                encoding="utf-8",
+            )
+            review = {
+                "run_date": "2026-12-01",
+                "status": "COMPLETED",
+                "report": "Review report",
+                "model_name": "test-model",
+                "idea_count": 1,
+                "ideas": [{"title": "Idea"}],
+            }
+            with (
+                patch.object(admin_routes, "WORKSPACE_DIR", workspace),
+                patch.object(
+                    admin_routes,
+                    "settings",
+                    SimpleNamespace(project_root=root),
+                ),
+                patch.object(
+                    self.services.agent.development_ideas,
+                    "review_history",
+                    return_value=[review],
+                ),
+            ):
+                response = client.get("/api/v1/review-plan-feed")
+
+        self.assertEqual(response.status_code, 200)
+        items = response.json()["items"]
+        self.assertEqual(len(items), 4)
+        by_title = {item["title"]: item for item in items}
+        self.assertEqual(
+            by_title["Gece değerlendirmesi — 2026-12-01"]["type"],
+            "review",
+        )
+        self.assertEqual(
+            by_title["Access gap"]["source"],
+            "Kurum içi gelen e-posta",
+        )
+        self.assertEqual(by_title["Access gap"]["status"], "PENDING_REVIEW")
+        self.assertEqual(
+            by_title["Sheet structure"]["source"],
+            "Sheet keşfi / veri kalitesi",
+        )
+        self.assertEqual(by_title["UygulananPlanlar.md"]["status"], "ARCHIVE")
 
     def test_non_admin_cannot_change_system_configuration_or_send_scheduled_drafts(self):
         client = self.client_for("192.168.1.55")

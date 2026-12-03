@@ -178,3 +178,83 @@ Bu dosya tamamlanıp doğrulanmış mini planların içeriklerini geçmiş olara
 - **Durum:** Uygulandı
 
 > Sonraki politika güncellemesi: uygulanmış planların bu birleşik geçmiş dosyasında tutulmasına ve bu dosyanın commit edilmesine izin verilir. Bekleyen/uygulanmamış bağımsız plan dosyaları commit dışı kalır.
+
+## 26 — Tekil İşlem ve Denetim Kaydı
+
+# Tekil İşlem ve Denetim Kaydı
+
+**Tarih:** 2026-12-03
+
+**Karar:** Agentic ve diğer Nora işlemlerinin kalıcı, sorgulanabilir denetim kaydı SQLite `operation_events` tablosunda tutulur. `audit_logs.jsonl` yeni birincil kayıt sistemi değildir; geçiş için kaynak olarak korunur ve SQLite'tan ayrıca üretilen dışa aktarımlar dışında kullanılmaz.
+
+## Gerekçe
+
+- SQLite; mod, iş kimliği, tarih, bileşen, durum, sağlayıcı/model, deneme, süre, hata ve bildirim sonucunu filtreli sorgulama ve tarih bazlı saklama için uygun tutar.
+- JSONL dosyaları tekrar oynatma ve merkezi zaman çizelgesi için parçalanmış olay biçimine dönüşebilir; atomik yazma, SQLite kadar kolay saklama, indeksleme ve idempotent aktarım sağlamaz.
+- Birden fazla çalışan işlem, JSONL dosyasına yarışmadan yazabilir fakat dosya artar, rotasyon ve silinmiş kayıtların izlenmesi ek işlem gerektirir.
+- Prompt, model çıktısı, e-posta gövdesi, API anahtarı ve ham kişisel veri operasyon kaydına dahil edilmemeli. Mevcut `audit_logs.jsonl` içindeki hassas alanlar aktarılmadan önce redakte edilmelidir.
+
+## Karar
+
+1. `operation_events` tekil denetim kaydı kaynağıdır.
+2. `audit_logs.jsonl` eski kayıtların geçiş kaynağı olarak korunur; yeni olaylar buraya yazılmaz.
+3. Yeni agentic çalışmalarda her olayın:
+   - `mode`,
+   - `run_id`,
+   - `attempt_no`,
+   - `component`,
+   - `operation`,
+   - `status`,
+   - `provider`,
+   - `model_name`,
+   - `duration_ms`,
+   - `error_type`/`error_code`,
+   - `retry_decision`,
+   - `notification_status`,
+   - UTC/sistem zamanı,
+   - güvenli kaynak kimliği
+
+   alanlarını taşıyan kayıt oluşturulsun.
+4. JSONL formatında yalnızca sınırlı dışa aktarma yapılacaksa kayıtlar SQLite'tan üretilsin; dosya ayrı bir gerçek kaynak olmasın.
+
+## Kapsam
+
+- `AgentEngine.audit()` çağrılarının yeni ortak olay kaydıyla uyumlu şekilde kaydedilmesi.
+- Operasyon, e-posta, sohbet, hatırlatma, bakım, gece değerlendirmesi ve arka plan işleri için event adı/iş türü sözleşmesi.
+- Mevcut `audit_logs.jsonl` kayıtlarının en iyi çabayla ve idempotent biçimde SQLite'a aktarılması.
+- Kaynak türü ve kararlı kaynak kimliğiyle tekrar aktarımda çoğaltmayı önleme.
+- Ham veya hassas alanların aktarılmaması; yalnızca güvenli metadata ve redakte edilmiş özet.
+- Geçmiş gece kayıtlarını `legacy_unknown` modunda ve boş `run_id` ile işaretleme.
+- 90 gün saklama hedefi, 200.000 olay tavanı ve gerçek en eski kayıt tarihini görünür tutma.
+- Yönetici panelinde mod, iş kimliği, bileşen, işlem, tarih ve durum filtrelerinin ortak kullanılması.
+- Tek bildirim sonucu ve bildirim denemelerinin ayrı/güvenli kayıtlarla izlenmesi.
+
+## Geçiş yaklaşımı
+
+1. Ortak şema migrasyonu uygulanır ve AgentEngine audit olayları SQLite'a yazılır.
+2. Mevcut JSONL kayıtlarının son 90 güne ait uygun metadata'sı aktarılır; `source_key` ve aktarım işareti tekrar aktarımı önler.
+3. E-posta, prompt ve ham kişisel veri taşınmadığı; olay sayısı, zaman ve durumların uyduğu testlerle ve aktarım özetiyle doğrulanır.
+4. Aktarım doğrulanana kadar JSONL kaynak dosyası değiştirilmez/silinmez.
+5. Yeni kayıtlar JSONL'e yazılmaz; dosya yalnızca eski kaynak kaydı olarak korunur.
+6. Gerekli bir JSONL dışa aktarımı SQLite olaylarından üretilir.
+
+## Kabul ölçütleri
+
+- Tüm yeni agentic işler SQLite'ta tek, filtrelenebilir işlem zaman çizelgesinde görünür.
+- Aynı işin adımları `run_id` ile ilişkilidir; gece denemeleri `attempt_no` ile ayrılır.
+- Aynı JSONL kaydı birden fazla aktarımda çoğalmaz.
+- E-posta gövdesi, prompt, model çıktısı, API anahtarı veya ham kişisel veri operasyon kaydına yazılmaz.
+- Geçmiş dosyadaki belirsiz mod ve iş kimliği tahmin edilmez; `legacy_unknown` / boş kimlik kullanılır.
+- Geçmiş JSONL veya haftalık kayıtlar aktarılmadan silinmez.
+- Yönetici paneli mod, iş kimliği, bileşen, tarih ve duruma göre sorgulama yapabilir.
+- Gece değerlendirmesi başarısızsa yalnızca hata meta verisi ve tek terminal bildirimi kaydedilir.
+- Hedefli testler JSONL aktarımı, redaksiyon, idempotency, saklama ve filtreleri doğrular.
+
+## Uygulanmayanlar
+
+- Bu plan mevcut JSONL dosyasını otomatik silmez.
+- Ham sohbet mesajları, e-posta gövdeleri veya model çıktıları SQLite'a taşınmaz.
+- Eski çalışma kayıtları geriye dönük değiştirilmez.
+- Tarih veya kullanıcı tarafından operatör eylemi olmadan aynı gece başarısız çalışması yeniden başlatılmaz.
+
+**Durum:** Uygulandı ve hedefli Python testleriyle doğrulandı. DB migrasyonu uygulama başlangıcında otomatik çalışır; mevcut yerel DB'de güvenli aktarım da doğrulanmıştır. Legacy JSONL kaynağı silinmedi.

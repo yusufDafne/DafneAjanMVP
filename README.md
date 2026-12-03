@@ -237,15 +237,21 @@ alır; yönetici cihazı (`192.168.1.54`) sohbeti ve yönetim panelini kullanmay
 devam edebilir. Planlı pencereler başlamadan önce iptal edilebilir.
 
 `GET /api/v1/maintenance/status` herkese yalnızca etkinlik ve mesajı verir; bakım
-ayarları, pencereler ve üst akıl değerlendirme geçmişi yönetici IP'siyle
-sınırlandırılmıştır. Gece değerlendirmeleri `workspace\agentic_reviews\` içine
-özet/plan içeren yerel inceleme paketi yazar; yönetici panelinde ve
-`GET /api/v1/development-reviews` üzerinden görülebilir. Kaynak kodu harici modele
-gönderilmez; mevcut worker kod değiştirmez, komut çalıştırmaz veya commit/push/
-deploy yapmaz.
-`workspace\agentic_plans\` sınırlı agentic planlar için, `workspace\escalations\`
-ise GAS köprüsünün oluşturduğu ticket'lar ve admin API listesi için kullanılır;
-bu dizinler boş olsalar da uygulama tarafından kullanılır.
+ayarları, inceleme ve plan geçmişi yönetici IP'siyle sınırlandırılmıştır.
+Yönetici panelindeki **İncelemeler ve Öneri Planları** görünümü kaynakları tek
+listede birleştirir; `GET /api/v1/review-plan-feed` aynı salt-okunur veriyi sunar:
+
+- `workspace\agentic_reviews\`: gece geliştirme fikirlerinin değerlendirme
+  raporları; değerlendirme durumu planın uygulanma durumu değildir.
+- `workspace\agentic_plans\`: gece değerlendirmesi veya e-posta/yetenek açığı
+  akışlarından çıkan, insan incelemesi bekleyen plan önerileri.
+- Proje kökündeki `AgentPlans\`: Sheet keşfinin ürettiği veri/şema bulgusu planları.
+  Bekleyen dosyalar ile `UygulananPlanlar.md` doğrulanmış geçmişi gösterilir.
+
+Öneriler kendiliğinden uygulanmaz. Gece worker'ı kaynak kodu harici modele
+göndermez, komut çalıştırmaz veya commit/push/deploy yapmaz.
+`workspace\escalations\` GAS köprüsünün oluşturduğu ticket'lar ve admin API
+listesi için kullanılır; bu dizinler boş olsalar da uygulama tarafından kullanılır.
 
 Yönetici sistem paneli son kullanan IP'leri, en sık sohbet eden IP'leri ve IP
 başına girdi/çıktı karakter sayılarını gösterir; mesaj metni tutulmaz. Claude
@@ -257,14 +263,20 @@ IP başına gerçek AI token eşlemesi yalnızca yeni çağrılarda yapılır; �
 kaydedilmiş model çağrılarında IP bilgisi bulunmadığından bunlar yalnızca sistem
 toplamına dahildir.
 
-Operasyon teşhisi için Nora, GAS/Claude çağrılarını, arka plan işleri ve
-gelen e-posta işleme durumlarını ortak SQLite veritabanındaki `operation_events`
-tablosuna kaydeder. Kayıtlar istek/yanıt gövdelerini, promptları, e-posta
-içeriğini veya ham servis hata mesajlarını içermez; 90 günlük saklama ve
-200.000 olay sınırı uygulanır. Yönetici, olay geçmişi, hata özeti, worker
-heartbeat'i ve takılmış e-posta sayısını `GET /api/v1/admin/operations`
-üzerinden inceleyebilir. Yeni kayıtlar geçmişe dönük veri oluşturmaz; özellik
-yalnızca devreye alındıktan sonraki işlemleri izler.
+Operasyon ve audit kayıtlarının tek kaynağı ortak SQLite veritabanındaki
+`operation_events` tablosudur. Nora, GAS/AI çağrılarını, sohbet ve araç
+adımlarını, gece/arka plan işlerini ve posta işleme durumlarını bu günlüğe
+yazar. Eski `workspace/audit_logs.jsonl` dosyasındaki son 90 güne ait uygun
+olaylar ilk açılışta güvenli metadata olarak idempotent biçimde içe aktarılır;
+dosya değiştirilmez ve yeni olaylar artık bu JSONL dosyasına yazılmaz.
+Kayıtlar istek/yanıt gövdelerini, promptları, e-posta içeriğini veya ham servis
+hata mesajlarını içermez; 90 günlük saklama ve 200.000 olay sınırı uygulanır.
+Yönetici, olay geçmişi, hata özeti, worker heartbeat'i ve takılmış e-posta
+sayısını `GET /api/v1/admin/operations` üzerinden inceleyebilir.
+Olaylar mod, iş kimliği, bileşen, işlem, tarih, sağlayıcı/model, deneme numarası,
+tekrar kararı ve bildirim sonucuna göre filtrelenebilir. Geçmiş gece
+kayıtları yalnızca güvenli metadata özetleri ve kararlı kaynak anahtarıyla
+bir kez `legacy_unknown` moduna aktarılır; ham rapor içeriği taşınmaz.
 Komuta Merkezi, sistem özetinin hemen altında son 24 saat AI kullanımını ve
 token kullanımı kaydedilmiş son 50 AI API çağrısını gösterir. Çağrı listesi
 tam genişlikte her çağrı için saat/tarih, model ve girdi/çıktı/toplam token
@@ -319,7 +331,7 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 - Veri kalitesi bildirimi kişi defterindeki doğrulanmış unvan, birim ve çalışma alanlarıyla yönlendirilebilir; eşleşme yoksa daha genel yönetici bildirimi kullanılır. Satır/hücre içeriği otomatik e-postaya eklenmez.
 - Gece geliştirme incelemesi 19:00'da çalışır; büyük işler için agentic oturum planı oluşturup Yusuf'u bilgilendirebilir, ancak kendi kendine kod değiştirmez, commit/push ya da GAS dağıtımı yapmaz.
 - Yönetici, panelden kalıcı manuel bakım modu açabilir veya başlangıç/bitiş zamanlı bakım planlayabilir. Bakımda normal sohbet istekleri mesaj içeren `503` yanıtı alır; yönetici erişimi korunur. Durum/pencere kayıtları `workspace\nora.sqlite3` içinde tutulur.
-- Her gece değerlendirmesi (açık fikir olmasa veya model başarısız olsa bile) `workspace\agentic_reviews\` altına inceleme paketi bırakır. Üst akıl bildirimleri yalnızca sınırlı özet ve yerel dosya adını içerir; admin paneli son değerlendirme geçmişini gösterir. Bu akış kaynak dosyaları modele göndermez ve kod çalıştırmaz.
+- Her gece değerlendirmesi (açık fikir olmasa veya model başarısız olsa bile) `workspace\agentic_reviews\` altına rapor bırakır. İnceleme ve öneri planları admin panelinde kaynak/durum etiketleriyle birlikte görünür; raporun tamamlanması planın uygulanması demek değildir. Kaynak kodu modele gönderilmez ve otomatik kod değişikliği yapılmaz.
 - Ajanın değiştirilebilir adı ve varsayılan diyalog profili `workspace\agent_profile.json` içindedir. E-posta şablonu Nora'nın sakin ve açık üslubuna uygun, sade yeşil tonlu bir kart ve PNG/CID avatar kullanır. Gövde içindeki `**kalın metin**` HTML e-postada güvenli `<b>` biçimlendirmesine dönüştürülür; düz metin alternatifinde yıldızlar gösterilmez.
 - Alıcılar `workspace\nora.sqlite3` yerel kişi defterinde tutulur. Başlangıç kaydı `Yusuf Akçakaya` olarak eklenir; kişi adı veya e-posta adresi defterde doğrulanmadan gönderim yapılmaz. Kayıt bulunmazsa adres tahmin edilmez; aynı ada birden fazla kişi eşleşirse kullanıcıdan numaralı seçim istenir.
 - Yönetici panelindeki **Nora'yı Besle** alanı kalıcı plan ataması, geliştirme fikri, Sheet kaydı, analiz yeteneği yönetimi ve toplu kurum içi kişi ekleme sağlar. Planlar yalnızca yönetici sohbetlerine bağlam olarak eklenir; kendiliğinden kod değiştirme veya dağıtım başlatmaz. Sheet kaydı için tam Spreadsheet ID ve açıklama yeterlidir; isteğe bağlı iş birimi ve dosya sahibi bilgisi de saklanabilir. GAS Web App'i dağıtan Google hesabı yalnızca o ID'yi açıp erişimi, dosya adını ve sekme metadata'sını doğrular; içerik kayıt sırasında okunmaz. Aktif kaynaklar sohbet analizlerinde salt okunur kullanılabilir. Kayıtlar `workspace\nora.sqlite3` içinde tutulur.
@@ -384,7 +396,7 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 ## Arka plan iyileştirme ve izleme
 
 - İç analiz/arka plan işlerinin kaynak kataloğu, kanıt kaydı ve yük yönetimi ilkeleri [`directives\INTERNAL_ANALYSIS.md`](directives/INTERNAL_ANALYSIS.md) içindedir. Gizli düşünce zinciri saklanmaz; yalnızca denetlenebilir özet ve kanıtlar kaydedilir.
-- Gece 19:00'da açık geliştirme fikirleri yerel çağrı/token bütçeleriyle Claude üzerinden değerlendirilir ve sonuç `workspace\nora.sqlite3` içinde tutulur. Ajanın henüz sahip olmadığı yeni bir yetenek kullanıcı tarafından istendiğinde kısa bir geliştirme fikri otomatik kaydedilir; normal tek seferlik işler kaydedilmez. Kuyruk boşsa Claude çağrısı yapılmadan oturum atlanır. Worker fikirleri değerlendirip büyük işler için plan oluşturabilir; kaynak kodu düzenlemez, komut çalıştırmaz, commit/push veya GAS dağıtımı yapmaz. Gece oturumunun çalışması için FastAPI sunucusu 19:00-07:00 aralığında açık olmalıdır.
+- Gece 19:00'da açık geliştirme fikirleri yönetici panelinde etkin olan yapılandırılmış sağlayıcı/model üzerinden değerlendirilir. Kapalı Claude veya Gemini otomatik etkinleştirilmez ve kullanılmaz. Geçici servis/ağ hatalarında en fazla iki toplam deneme yapılır ve ikinci denemeden önce 60 saniye beklenir; kimlik doğrulama, kota, kapalı/eksik sağlayıcı ve kalıcı doğrulama hataları tekrarlanmaz. Sonuç ve tek terminal bildirimi `workspace\nora.sqlite3` içinde tutulur. Worker fikirleri değerlendirip büyük işler için plan oluşturabilir; kaynak kodu düzenlemez, komut çalıştırmaz, commit/push veya GAS dağıtımı yapmaz. Gece oturumunun çalışması için FastAPI sunucusu 19:00-07:00 aralığında açık olmalıdır.
 - Açık fikirler ve son değerlendirme raporu yerel Komuta Merkezi API'sinde `GET /api/v1/development-ideas` üzerinden görülebilir; bu rapor otomatik dağıtım izni değildir.
 - Gündüz Drive içerik izleme kapalıdır. Dosya adı araması yalnızca adları döndürür; otomatik metadata, sekme veya içerik taraması yapılmaz.
 - Sekmeler başlangıçta dört saat sonra yeniden kontrol edilir. Satır artışı aralığı 30 dakika, 1 saat veya 2 saate indirir; satır sayısı sabitken dosya değişiklik zamanı güncellenirse 2 saat uygulanır. Değişmeyen sekmelerde aralık 8/16/24 saate kadar açılır. Dosya değişiklik zamanı çalışma kitabı düzeyinde olduğundan çok sekmeli dosyalarda yaklaşık bir aktivite göstergesidir. Worker yalnızca 09:00-18:00 yerel saatlerinde çalışır. Başlık satırları ilk kontrolde ve sonra 14 günde bir okunur; başlık değişikliği ve yinelenen başlıklar SQLite'ta izlenir.

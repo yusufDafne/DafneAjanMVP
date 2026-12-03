@@ -76,6 +76,7 @@ def build_services() -> AppServices:
             agent.review_development_ideas,
             agent.notify_upper_mind,
             nightly_maintenance=agent.run_nightly_maintenance,
+            operation_store=agent.operation_store,
         ),
         sheet_discovery_worker=sheet_discovery_worker,
         data_quality_monitor=ProactiveDataQualityMonitor(

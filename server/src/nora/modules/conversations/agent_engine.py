@@ -43,6 +43,7 @@ from nora.modules.work.sheet_event_alerts import (
     register_sheet_row_alert,
 )
 from nora.platform.config import DIRECTIVES_DIR, PROJECT_ROOT, WORKSPACE_DIR, settings
+from nora.platform.operation_log import OPERATION_CONTEXT, OperationEventStore
 from nora.platform.queue.work_queue import WorkQueue
 
 
@@ -74,7 +75,66 @@ def _serialize_chat(method):
     @wraps(method)
     async def wrapped(self, *args, **kwargs):
         async with self._chat_lock:
-            return await method(self, *args, **kwargs)
+            session_id = kwargs.get("session_id")
+            if session_id is None and len(args) > 1:
+                session_id = args[1]
+            session_id = str(session_id or secrets.token_urlsafe(24))
+            run_id = "chat-" + hashlib.sha256(
+                session_id.encode("utf-8")
+            ).hexdigest()[:32]
+            email_mode = bool(kwargs.get("email_mode", False))
+            mode = "background" if email_mode else "day"
+            token = OPERATION_CONTEXT.set((
+                run_id,
+                mode,
+            ))
+            started_at = time.time()
+            operation_store = getattr(self, "operation_store", None)
+            if operation_store is not None:
+                operation_store.record(
+                    "agent",
+                    "chat",
+                    "started",
+                    mode=mode,
+                    run_id=run_id,
+                )
+            try:
+                if len(args) > 1 and not args[1]:
+                    args = (*args[:1], session_id, *args[2:])
+                elif not kwargs.get("session_id") and len(args) <= 1:
+                    kwargs["session_id"] = session_id
+                result = await method(self, *args, **kwargs)
+                model_name = self.active_model_name
+                if operation_store is not None:
+                    operation_store.record(
+                        "agent",
+                        "chat",
+                        "succeeded",
+                        duration_ms=max(0, int((time.time() - started_at) * 1000)),
+                        mode=mode,
+                        run_id=run_id,
+                        provider=(
+                            self.model_router.model_provider(model_name)
+                            if model_name
+                            else None
+                        ),
+                        model_name=model_name,
+                    )
+                return result
+            except Exception as error:
+                if operation_store is not None:
+                    operation_store.record(
+                        "agent",
+                        "chat",
+                        "failed",
+                        duration_ms=max(0, int((time.time() - started_at) * 1000)),
+                        error_type=type(error).__name__,
+                        mode=mode,
+                        run_id=run_id,
+                    )
+                raise
+            finally:
+                OPERATION_CONTEXT.reset(token)
 
     return wrapped
 
@@ -172,6 +232,7 @@ class AgentEngine:
     def __init__(self):
         self.model_name = "Claude Haiku/Sonnet with optional Gemini routing"
         self.model_router = AIModelRouter()
+        self.operation_store = OperationEventStore()
         self.development_ideas = DevelopmentIdeaStore()
         self.capability_store = AgentCapabilityStore()
         self.admin_registry = AdminRegistryStore()
@@ -909,7 +970,7 @@ class AgentEngine:
             )
 
     async def review_development_ideas(self, ideas: list[dict]) -> dict:
-        self.model_router.ensure_claude_available()
+        self.model_router.ensure_ai_available()
         if not ideas:
             raise ValueError("At least one development idea is required")
 
@@ -1679,13 +1740,10 @@ class AgentEngine:
         }
 
     def audit(self, kind: str, data):
-        record = {
-            "time": datetime.now(timezone.utc).isoformat(),
-            "kind": kind,
-            "data": data,
-        }
-        with open(WORKSPACE_DIR / "audit_logs.jsonl", "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        self.operation_store.record_audit(
+            kind,
+            data if isinstance(data, dict) else None,
+        )
 
     async def send_user_requested_email(
         self,

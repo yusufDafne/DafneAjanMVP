@@ -1,13 +1,17 @@
 import asyncio
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 
 from nora.modules.mail.scheduled_mail import ScheduledMailStore
 from nora.platform.operation_log import OperationEventStore
+from nora.platform import operation_log
+from nora.platform.operation_log import OPERATION_CONTEXT
 from nora.platform.database.connection import database_connection
 from nora.platform.queue.work_queue import WorkQueue
 from nora.platform.queue.worker import WorkWorker
@@ -47,7 +51,10 @@ class OperationEventStoreTests(unittest.TestCase):
         failed = next(item for item in recent if item["status"] == "failed")
         self.assertEqual(failed["errorType"], "ReadTimeout")
         self.assertEqual(failed["resourceId"], "abcdefghijklmnopqrstuvwx1234567890")
+        self.assertEqual(failed["mode"], "day")
+        self.assertEqual(failed["runId"], "request-123")
         self.assertEqual(summary["failed"], 1)
+        self.assertEqual(summary["retention"]["eventCount"], 2)
         self.assertEqual(
             next(
                 item for item in summary["byOperation"]
@@ -73,6 +80,93 @@ class OperationEventStoreTests(unittest.TestCase):
                 "failed",
                 correlation_id="sender@example.com",
             )
+
+    def test_agentic_audit_uses_central_schema_and_redacts_content(self):
+        context_token = OPERATION_CONTEXT.set(("chat-0123456789abcdef", "day"))
+        try:
+            self.store.record_audit(
+                "model_selected",
+                {
+                    "model": "gemini-3.8-flash",
+                    "complexity": "complex",
+                    "ideaCount": 2,
+                    "message": "private prompt content",
+                    "to": "person@example.com",
+                },
+            )
+            self.store.record_audit(
+                "critical_notification_failed",
+                {"error": "RuntimeError: sensitive error details"},
+            )
+        finally:
+            OPERATION_CONTEXT.reset(context_token)
+
+        events = self.store.recent()
+        event = next(item for item in events if item["operation"] == "model_selected")
+        self.assertEqual(event["mode"], "day")
+        self.assertEqual(event["runId"], "chat-0123456789abcdef")
+        self.assertEqual(event["provider"], "gemini")
+        self.assertEqual(event["model"], "gemini-3.8-flash")
+        filtered = self.store.recent(
+            mode="day",
+            run_id="chat-0123456789abcdef",
+        )
+        self.assertEqual(
+            {event["operation"] for event in filtered},
+            {"model_selected", "critical_notification_failed"},
+        )
+        self.assertEqual(
+            event["metadata"],
+            {"model": "gemini-3.8-flash", "complexity": "complex", "ideaCount": 2},
+        )
+        self.assertNotIn("private prompt content", str(event))
+        self.assertNotIn("person@example.com", str(event))
+        failed = next(
+            item for item in events
+            if item["operation"] == "critical_notification_failed"
+        )
+        self.assertEqual(failed["errorType"], "RuntimeError")
+        self.assertEqual(failed["notificationStatus"], "failed")
+        self.assertNotIn("sensitive error details", str(failed))
+
+    def test_imports_legacy_jsonl_once_with_redacted_metadata(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            db_path = root / "nora.sqlite3"
+            workspace = root / "workspace"
+            workspace.mkdir()
+            audit_path = workspace / "audit_logs.jsonl"
+            audit_path.write_text(
+                json.dumps({
+                    "time": "2026-12-01T10:00:00+00:00",
+                    "kind": "model_selected",
+                    "data": {
+                        "model": "claude-sonnet-5-5",
+                        "message": "private prompt",
+                        "to": "person@example.com",
+                    },
+                }) + "\n",
+                encoding="utf-8",
+            )
+            with (
+                patch.object(operation_log, "DATABASE_PATH", db_path),
+                patch.object(operation_log, "WORKSPACE_DIR", workspace),
+            ):
+                OperationEventStore(db_path)
+                OperationEventStore(db_path)
+                with database_connection(db_path) as connection:
+                    rows = connection.execute(
+                        """
+                        SELECT mode, run_id, provider, model_name, metadata_json
+                        FROM operation_events WHERE source_key LIKE 'legacy-audit-%'
+                        """
+                    ).fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["mode"], "legacy_unknown")
+            self.assertIsNone(rows[0]["run_id"])
+            self.assertEqual(rows[0]["provider"], "anthropic")
+            self.assertNotIn("private prompt", rows[0]["metadata_json"])
+            self.assertNotIn("person@example.com", rows[0]["metadata_json"])
 
     def test_background_work_records_lifecycle_without_payload(self):
         queue = WorkQueue(self.db_path)
