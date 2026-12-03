@@ -32,11 +32,13 @@ with `python -m nora.worker`.
   `NORA_DATABASE_PATH`). Do not create module-specific `*.sqlite3` files.
   Legacy files were consolidated on 2026-11-30; any future data movement needs
   an explicit migration and verification before deleting its source.
-- `workspace/agentic_reviews/` holds nightly development-idea evaluation
-  reports. `workspace/agentic_plans/` holds proposals from nightly reviews and
-  capability-gap flows; these are not execution approvals. The admin
-  `/api/v1/review-plan-feed` presents them alongside Sheet-discovery plans with
-  explicit source and status labels. `workspace/escalations/` is an active
+- `workspace/agentic_reviews/` is the sole source of truth for development ideas.
+  Store one idea per `YYYY-MM-DD-NN-review.md`; increment the sequence within
+  each local day and keep the idea status and evaluation in that same file. Do
+  not persist idea records or review reports in SQLite. The admin
+  `/api/v1/review-plan-feed` reads those files alongside proposals in
+  `workspace/agentic_plans/` and Sheet-discovery plans. Plans are not execution
+  approvals. `workspace/escalations/` is an active
   ticket queue written by the GAS bridge and read by the admin API; do not
   remove these directories just because they are empty.
 - Admin routes use `nora.api.dependencies.require_admin`, which checks the

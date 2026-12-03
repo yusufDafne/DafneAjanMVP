@@ -14,6 +14,8 @@ DEFAULT_MAINTENANCE_MESSAGE = (
     "Nora şu anda bakımda. Lütfen daha sonra tekrar deneyin."
 )
 MAX_MAINTENANCE_MESSAGE_LENGTH = 500
+OFF_HOURS_START_HOUR = 19
+OFF_HOURS_END_HOUR = 7
 
 
 class MaintenanceStore:
@@ -55,16 +57,47 @@ class MaintenanceStore:
         clean_message = self._clean_message(message)
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             with connection:
+                setting_rows = (
+                    ("manual_enabled", "1" if enabled else "0"),
+                    ("manual_message", clean_message),
+                )
+                if not enabled:
+                    setting_rows += (
+                        ("discovery_manual_enabled", "0"),
+                        ("idea_manual_enabled", "0"),
+                    )
                 connection.executemany(
                     """
                     INSERT INTO maintenance_settings (key, value)
                     VALUES (?, ?)
                     ON CONFLICT(key) DO UPDATE SET value = excluded.value
                     """,
-                    (
-                        ("manual_enabled", "1" if enabled else "0"),
-                        ("manual_message", clean_message),
-                    ),
+                    setting_rows,
+                )
+        return self.status()
+
+    def set_mode(self, mode: str, enabled: bool) -> dict:
+        if mode not in {"discovery", "idea"}:
+            raise ValueError("Operational mode must be discovery or idea")
+        if not isinstance(enabled, bool):
+            raise ValueError("Operational mode enabled must be a boolean")
+
+        status = self.status()
+        if enabled and not status["active"]:
+            raise ValueError(
+                "Discovery and idea modes can be enabled manually only while maintenance is active"
+            )
+
+        key = f"{mode}_manual_enabled"
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                connection.execute(
+                    """
+                    INSERT INTO maintenance_settings (key, value)
+                    VALUES (?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    (key, "1" if enabled else "0"),
                 )
         return self.status()
 
@@ -105,7 +138,20 @@ class MaintenanceStore:
                     """,
                     (now, window_id),
                 )
-        return cursor.rowcount == 1
+                cancelled = cursor.rowcount == 1
+                if cancelled:
+                    connection.executemany(
+                        """
+                        INSERT INTO maintenance_settings (key, value)
+                        VALUES (?, '0')
+                        ON CONFLICT(key) DO UPDATE SET value = '0'
+                        """,
+                        (
+                            ("discovery_manual_enabled",),
+                            ("idea_manual_enabled",),
+                        ),
+                    )
+        return cancelled
 
     def status(self, now: float | None = None) -> dict:
         current = time.time() if now is None else float(now)
@@ -158,6 +204,24 @@ class MaintenanceStore:
             starts_at = None
             ends_at = None
 
+        manual_discovery_enabled = settings.get(
+            "discovery_manual_enabled"
+        ) == "1"
+        manual_idea_enabled = settings.get("idea_manual_enabled") == "1"
+        current_datetime = datetime.fromtimestamp(current).astimezone()
+        off_hours = (
+            current_datetime.hour >= OFF_HOURS_START_HOUR
+            or current_datetime.hour < OFF_HOURS_END_HOUR
+        )
+        discovery_enabled = (
+            off_hours
+            or (active and manual_discovery_enabled)
+        )
+        idea_enabled = (
+            off_hours
+            or (active and manual_idea_enabled)
+        )
+
         windows = [
             {
                 "id": row["id"],
@@ -180,6 +244,11 @@ class MaintenanceStore:
             "endsAt": ends_at,
             "manualEnabled": manual_enabled,
             "manualMessage": manual_message,
+            "offHours": off_hours,
+            "manualDiscoveryEnabled": manual_discovery_enabled,
+            "manualIdeaEnabled": manual_idea_enabled,
+            "discoveryEnabled": discovery_enabled,
+            "ideaEnabled": idea_enabled,
             "windows": windows,
         }
 

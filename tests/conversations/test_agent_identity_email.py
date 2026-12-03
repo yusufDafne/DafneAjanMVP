@@ -31,7 +31,7 @@ class AgentIdentityEmailTests(unittest.TestCase):
             ).is_file()
         )
 
-    def test_outlook_mail_template_escapes_body_and_embeds_cid_avatar(self):
+    def test_mail_template_escapes_body_and_embeds_cid_avatar(self):
         rendered = render_agent_email({
             "to": "yusufakcakaya@dafneconstruction.com",
             "subject": "Durum",
@@ -39,10 +39,10 @@ class AgentIdentityEmailTests(unittest.TestCase):
         })
 
         self.assertIn("cid:agentAvatar", rendered["htmlBody"])
-        self.assertNotIn("background-color:#f3f7f5", rendered["htmlBody"])
+        self.assertIn("background-color:#f2f6f4", rendered["htmlBody"])
         self.assertIn("&lt;script&gt;", rendered["htmlBody"])
         self.assertNotIn("<script>", rendered["htmlBody"])
-        self.assertIn("<b>Önemli</b>", rendered["htmlBody"])
+        self.assertIn("<strong>Önemli</strong>", rendered["htmlBody"])
         self.assertNotIn("**Önemli**", rendered["htmlBody"])
         self.assertIn("Önemli", rendered["body"])
         self.assertNotIn("**Önemli**", rendered["body"])
@@ -62,6 +62,31 @@ class AgentIdentityEmailTests(unittest.TestCase):
             base64.b64decode(rendered["inlineImageBase64"]),
             avatar.read_bytes(),
         )
+
+    def test_markdown_headings_and_lists_are_rendered_as_safe_html(self):
+        rendered = render_agent_email({
+            "to": "yusufakcakaya@dafneconstruction.com",
+            "subject": "Durum",
+            "body": (
+                "## Güncel durum\n\n"
+                "İlk **önemli** bilgi.\n"
+                "- Birinci madde\n"
+                "- <script>alert(1)</script>\n\n"
+                "[Ayrıntılar](https://example.com/report)"
+            ),
+        })
+
+        self.assertIn("<h2 ", rendered["htmlBody"])
+        self.assertIn("<strong>önemli</strong>", rendered["htmlBody"])
+        self.assertIn("<ul ", rendered["htmlBody"])
+        self.assertIn("<li ", rendered["htmlBody"])
+        self.assertIn("&lt;script&gt;", rendered["htmlBody"])
+        self.assertNotIn("<script>", rendered["htmlBody"])
+        self.assertIn('href="https://example.com/report"', rendered["htmlBody"])
+        self.assertNotIn("## Güncel durum", rendered["htmlBody"])
+        self.assertIn("Güncel durum", rendered["body"])
+        self.assertNotIn("##", rendered["body"])
+        self.assertNotIn("**", rendered["body"])
 
     def test_system_instruction_keeps_personalization_subtle_and_does_not_assume_identity(self):
         with patch(

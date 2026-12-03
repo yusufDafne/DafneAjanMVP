@@ -349,6 +349,19 @@ class DriveInventoryStore:
             return {"status": "idle"}
         return self.summary(row[0])
 
+    def latest_completed_summary(self) -> dict:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            row = connection.execute(
+                """
+                SELECT run_id FROM drive_inventory_runs
+                WHERE status IN ('COMPLETED', 'COMPLETED_WITH_GAPS')
+                ORDER BY started_at DESC LIMIT 1
+                """
+            ).fetchone()
+        if row is None:
+            return {"status": "idle"}
+        return self.summary(row[0])
+
 
 class DriveInventoryWorker:
     def __init__(

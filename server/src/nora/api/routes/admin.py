@@ -297,20 +297,29 @@ async def agentic_plans():
 @router.get("/review-plan-feed", dependencies=[Depends(require_admin)])
 async def review_plan_feed(services: AppServices = Depends(get_services)):
     items = []
-    for review in services.agent.development_ideas.review_history(limit=10):
-        run_date = review.get("run_date")
+    for idea in services.agent.development_ideas.review_history(limit=30):
+        run_date = idea.get("run_date")
+        idea_details = (idea.get("ideas") or [{}])[0]
+        content = f"## Fikir\n\n{idea.get('description', '')}"
+        if idea.get("review_status"):
+            content += (
+                "\n\n## Son değerlendirme\n\n"
+                f"{idea.get('report', '')}"
+            )
         items.append(
             {
                 "type": "review",
-                "typeLabel": "Gece fikir değerlendirmesi",
-                "source": "Geliştirme fikirleri",
-                "status": review.get("status", "UNKNOWN"),
+                "typeLabel": "Geliştirme fikri",
+                "source": idea.get("source", "development-idea"),
+                "status": idea.get("idea_status", "UNKNOWN"),
                 "date": run_date,
-                "title": f"Gece değerlendirmesi — {run_date or 'tarih belirtilmedi'}",
-                "model": review.get("model_name"),
-                "ideaCount": review.get("idea_count", 0),
-                "ideas": review.get("ideas", []),
-                "content": review.get("report", ""),
+                "title": idea_details.get("title", "Başlıksız fikir"),
+                "model": idea.get("model_name"),
+                "ideaModel": idea.get("idea_model"),
+                "ideaCount": 1,
+                "ideas": idea.get("ideas", []),
+                "content": content,
+                "filename": idea.get("filename"),
             }
         )
 

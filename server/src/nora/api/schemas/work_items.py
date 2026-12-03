@@ -6,6 +6,11 @@ from pydantic import BaseModel
 
 class DevelopmentReviewRequest(BaseModel):
     run_date: date | None = None
+    force: bool = False
+
+
+class IdeaGenerationRequest(BaseModel):
+    run_date: date | None = None
 
 
 class WorkItemStatusResponse(BaseModel):

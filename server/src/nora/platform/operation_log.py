@@ -32,7 +32,6 @@ class OperationEventStore:
         self.db_path = Path(db_path)
         migrate_database(self.db_path)
         self._writes_since_prune = 0
-        self._import_legacy_nightly_reviews()
         if self.db_path.resolve() == Path(DATABASE_PATH).resolve():
             self._import_legacy_audit_log()
 
@@ -271,79 +270,6 @@ class OperationEventStore:
             for row in rows
         ]
 
-    def _import_legacy_nightly_reviews(self) -> None:
-        with database_connection(self.db_path) as connection:
-            import_key = "legacy_nightly_reviews_v1"
-            imported = connection.execute(
-                "SELECT 1 FROM operation_imports WHERE import_key = ?",
-                (import_key,),
-            ).fetchone()
-            if imported:
-                return
-            table = connection.execute(
-                """
-                SELECT 1 FROM sqlite_master
-                WHERE type = 'table' AND name = 'nightly_reviews'
-                """
-            ).fetchone()
-            if table is None:
-                return
-            rows = connection.execute(
-                """
-                SELECT run_date, status, model_name, completed_at
-                FROM nightly_reviews
-                """
-            ).fetchall()
-            imported_count = 0
-            for row in rows:
-                run_date = str(row["run_date"])
-                source_key = f"legacy-nightly-{run_date}"
-                if len(source_key) > 80:
-                    continue
-                provider = (
-                    "gemini" if str(row["model_name"] or "").startswith("gemini-")
-                    else "anthropic" if row["model_name"] else None
-                )
-                event_status = {
-                    "COMPLETED": "succeeded",
-                    "SKIPPED": "succeeded",
-                    "FAILED": "failed",
-                }.get(str(row["status"]), "stopped")
-                event_id = hashlib.sha256(source_key.encode("utf-8")).hexdigest()
-                connection.execute(
-                    """
-                    INSERT OR IGNORE INTO operation_events (
-                        event_id, occurred_at, component, operation, status,
-                        error_type, correlation_id, resource_id, mode, run_id,
-                        provider, model_name, retry_decision, source_key
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        event_id,
-                        float(row["completed_at"] or time.time()),
-                        "nightly_review",
-                        "development_ideas",
-                        event_status,
-                        "LegacyNightlyFailure" if event_status == "failed" else None,
-                        None,
-                        f"nightly-review-{run_date}",
-                        "legacy_unknown",
-                        None,
-                        provider,
-                        row["model_name"],
-                        "not_available",
-                        source_key,
-                    ),
-                )
-                imported_count += 1
-            connection.execute(
-                """
-                INSERT OR IGNORE INTO operation_imports (
-                    import_key, completed_at, imported_count
-                ) VALUES (?, ?, ?)
-                """,
-                (import_key, time.time(), imported_count),
-            )
     def record_audit(
         self,
         kind: str,

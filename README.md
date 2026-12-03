@@ -236,13 +236,30 @@ korunur. Normal kullanıcılar bakım sırasında sohbet yanıtı olarak bakım 
 alır; yönetici cihazı (`192.168.1.54`) sohbeti ve yönetim panelini kullanmaya
 devam edebilir. Planlı pencereler başlamadan önce iptal edilebilir.
 
+Admin kartında bakım modundan ayrı **Keşif modu** ve **Fikir modu** anahtarları
+bulunur. Keşif modu kayıtlı Sheet kaynaklarını mevcut verileriyle değerlendirir;
+Fikir modu açık geliştirme fikirlerini inceler ve sınırlı plan önerileri üretir.
+**İncelemeler ve Öneri Planları** kartındaki **Şimdi fikir üret** düğmesi,
+gün içi saatten ve bakım durumundan bağımsız olarak yönetici isteğiyle yeni bir
+fikir değerlendirmesi kuyruğa ekler. Kart en son işin kuyruk/çalışıyor/başarılı/
+başarısız durumunu sunucudaki kalıcı iş kaydından gösterir; sayfa yenilense de
+durum izlenir ve aktif iş varken ikinci bir iş kuyruğa alınmaz. İş başarısız
+olduğunda karttan yeniden tetiklenebilir.
+İki otomatik mod yalnızca mesai dışında doğal olarak, veya çalışma saatinde açık
+bakım/planlı bakım bağlamında ilgili elle anahtar kullanılarak çalışabilir.
+Bakım kapatıldığında çalışma saatindeki elle modlar kapanır; gerçekten 19:00–07:00
+mesai dışı aralığında ise doğal keşif ve fikir çalışma davranışı devam eder.
+Mesai dışı zincirde önce keşif döngüsü tamamlanır, sonra fikir işlemleri başlar.
+
 `GET /api/v1/maintenance/status` herkese yalnızca etkinlik ve mesajı verir; bakım
 ayarları, inceleme ve plan geçmişi yönetici IP'siyle sınırlandırılmıştır.
 Yönetici panelindeki **İncelemeler ve Öneri Planları** görünümü kaynakları tek
 listede birleştirir; `GET /api/v1/review-plan-feed` aynı salt-okunur veriyi sunar:
 
-- `workspace\agentic_reviews\`: gece geliştirme fikirlerinin değerlendirme
-  raporları; değerlendirme durumu planın uygulanma durumu değildir.
+- `workspace\agentic_reviews\`: fikirlerin tek kayıt kaynağıdır. Her fikir için
+  `YYYY-MM-DD-NN-review.md` adı kullanılır; `NN` o gün üretilen fikirler için
+  `00`'dan başlayıp artar. Fikir, değerlendirme ve durum aynı Markdown
+  dosyasında tutulur; bu kayıtlar SQLite'a yazılmaz.
 - `workspace\agentic_plans\`: gece değerlendirmesi veya e-posta/yetenek açığı
   akışlarından çıkan, insan incelemesi bekleyen plan önerileri.
 - Proje kökündeki `AgentPlans\`: Sheet keşfinin ürettiği veri/şema bulgusu planları.
@@ -329,9 +346,9 @@ Betik `gas_project\deploy.ps1` konumundan doğrudan da çalıştırılabilir. Su
 - Admin panelindeki **Gelen posta kontrolü ve inceleme** alanı üstte yer alır. İnceleme bekleyen kurum içi iletiler admin tarafından görüntülenebilir; uygun durumda göndericiye doğrudan yanıtlanabilir veya ileti yoksayılabilir. Güvenlik açısından doğrulanamayan alıcılar otomatik yanıta dahil edilmez. Sistem özeti ve kompakt bakım kontrolü posta kartının altında yan yana gösterilir.
 - Kritik sistem uyarıları, `directives\ESCALATION_PROTOCOL.md` içindeki tetikleyicilerde yalnızca kişi defterindeki Yusuf Akçakaya'ya otomatik gönderilir; mesajda kullanıcı içeriği veya ham hata logları bulunmaz.
 - Veri kalitesi bildirimi kişi defterindeki doğrulanmış unvan, birim ve çalışma alanlarıyla yönlendirilebilir; eşleşme yoksa daha genel yönetici bildirimi kullanılır. Satır/hücre içeriği otomatik e-postaya eklenmez.
-- Gece geliştirme incelemesi 19:00'da çalışır; büyük işler için agentic oturum planı oluşturup Yusuf'u bilgilendirebilir, ancak kendi kendine kod değiştirmez, commit/push ya da GAS dağıtımı yapmaz.
+- Mesai dışı keşif/fikir davranışı varsayılan olarak 19:00–07:00 aralığında çalışır. Keşif mevcut kaynakları değerlendirdikten sonra fikir incelemesi başlar; öneriler Yusuf'u bilgilendirebilir, ancak kendi kendine kod değiştirmez, commit/push veya GAS dağıtımı yapmaz.
 - Yönetici, panelden kalıcı manuel bakım modu açabilir veya başlangıç/bitiş zamanlı bakım planlayabilir. Bakımda normal sohbet istekleri mesaj içeren `503` yanıtı alır; yönetici erişimi korunur. Durum/pencere kayıtları `workspace\nora.sqlite3` içinde tutulur.
-- Her gece değerlendirmesi (açık fikir olmasa veya model başarısız olsa bile) `workspace\agentic_reviews\` altına rapor bırakır. İnceleme ve öneri planları admin panelinde kaynak/durum etiketleriyle birlikte görünür; raporun tamamlanması planın uygulanması demek değildir. Kaynak kodu modele gönderilmez ve otomatik kod değişikliği yapılmaz.
+- Yönetici panelindeki **Şimdi fikir üret** en son önbelleğe alınmış Sheet/Drive keşiflerinin güvenli kategori ve toplu metrik özetini kullanarak tek bir yapılandırılmış fikir üretir; ham hücre içeriği, dosya adı ve kaynak kimliği modele gönderilmez. Model çıktısı doğrulanmış JSON şemasıyla kontrol edilir. Fikir, seçilen gerçek model kimliğiyle tekil Markdown dosyasına kaydedilir; aynı gün sonraki fikirler sıra numarasını artırır. Gece worker'ı açık fikirleri değerlendirir ve sonucu ilgili fikir dosyasına yazar; dosyalarda fikir ve durum tek kaynak olarak kalır. Planlar admin panelinde ayrıca gösterilir; değerlendirme veya plan önerisi uygulama onayı değildir. Kaynak kodu modele gönderilmez ve otomatik kod değişikliği yapılmaz.
 - Ajanın değiştirilebilir adı ve varsayılan diyalog profili `workspace\agent_profile.json` içindedir. E-posta şablonu Nora'nın sakin ve açık üslubuna uygun, sade yeşil tonlu bir kart ve PNG/CID avatar kullanır. Gövde içindeki `**kalın metin**` HTML e-postada güvenli `<b>` biçimlendirmesine dönüştürülür; düz metin alternatifinde yıldızlar gösterilmez.
 - Alıcılar `workspace\nora.sqlite3` yerel kişi defterinde tutulur. Başlangıç kaydı `Yusuf Akçakaya` olarak eklenir; kişi adı veya e-posta adresi defterde doğrulanmadan gönderim yapılmaz. Kayıt bulunmazsa adres tahmin edilmez; aynı ada birden fazla kişi eşleşirse kullanıcıdan numaralı seçim istenir.
 - Yönetici panelindeki **Nora'yı Besle** alanı kalıcı plan ataması, geliştirme fikri, Sheet kaydı, analiz yeteneği yönetimi ve toplu kurum içi kişi ekleme sağlar. Planlar yalnızca yönetici sohbetlerine bağlam olarak eklenir; kendiliğinden kod değiştirme veya dağıtım başlatmaz. Sheet kaydı için tam Spreadsheet ID ve açıklama yeterlidir; isteğe bağlı iş birimi ve dosya sahibi bilgisi de saklanabilir. GAS Web App'i dağıtan Google hesabı yalnızca o ID'yi açıp erişimi, dosya adını ve sekme metadata'sını doğrular; içerik kayıt sırasında okunmaz. Aktif kaynaklar sohbet analizlerinde salt okunur kullanılabilir. Kayıtlar `workspace\nora.sqlite3` içinde tutulur.

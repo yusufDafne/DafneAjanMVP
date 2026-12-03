@@ -643,7 +643,12 @@
       <div class="card maintenance-card">
         <h3>Bakım modu</h3>
         <p id="maintenanceState">Bakım durumu yükleniyor...</p>
-        <button id="toggleMaintenance" type="button">Bakım modunu aç</button>
+        <div class="maintenance-controls">
+          <button id="toggleMaintenance" type="button">Bakım modunu aç</button>
+          <button id="toggleDiscoveryMode" type="button" disabled>Keşif modunu aç</button>
+          <button id="toggleIdeaMode" type="button" disabled>Fikir modunu aç</button>
+          <p id="operationalModeState" class="usage-note">Mod durumları yükleniyor...</p>
+        </div>
         <details class="management-disclosure">
           <summary>Bakım ayarları ve zamanlama</summary>
           <div class="maintenance-controls">
@@ -838,6 +843,10 @@
           Değerlendirmenin tamamlanması planın uygulandığı anlamına gelmez; öneriler
           operatör incelemesi gerektirir. Uygulanmış Sheet planları geçmişte ayrıca listelenir.
         </p>
+        <div class="maintenance-controls">
+          <button id="generateIdeasNow" type="button">Şimdi fikir üret</button>
+          <p id="generateIdeasState" class="usage-note" role="status" aria-live="polite"></p>
+        </div>
         <div id="reviewPlanFeed" aria-live="polite">İnceleme ve planlar yükleniyor...</div>
       </div>
       </div>
@@ -854,6 +863,7 @@
     let pendingResponseIndicator = false;
     let userScrolledUp = false;
     let sheetIndexStatusPoll = null;
+    let ideaReviewStatusPoll = null;
 
     function isNearMessageBottom() {
       return messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
@@ -1474,6 +1484,8 @@
         ['Yapay zekâ', aiSummary],
         ['Arka plan işleri', workerSummary],
         ['Bakım modu', maintenance?.active ? 'Açık' : 'Kapalı'],
+        ['Keşif modu', maintenance?.discoveryEnabled ? 'Açık' : 'Kapalı'],
+        ['Fikir modu', maintenance?.ideaEnabled ? 'Açık' : 'Kapalı'],
         ['Son güncelleme', new Date().toLocaleTimeString()]
       ];
       const target = document.querySelector('#system');
@@ -1930,6 +1942,20 @@
         document.querySelector('#maintenanceMessage').value = data.manualMessage;
         document.querySelector('#toggleMaintenance').textContent =
           data.manualEnabled ? 'Bakımı bitir' : 'Bakım modunu aç';
+        const discoveryButton = document.querySelector('#toggleDiscoveryMode');
+        const ideaButton = document.querySelector('#toggleIdeaMode');
+        discoveryButton.disabled = !data.active;
+        ideaButton.disabled = !data.active;
+        discoveryButton.textContent = data.manualDiscoveryEnabled
+          ? 'Keşif modunu kapat'
+          : 'Keşif modunu aç';
+        ideaButton.textContent = data.manualIdeaEnabled
+          ? 'Fikir modunu kapat'
+          : 'Fikir modunu aç';
+        document.querySelector('#operationalModeState').textContent =
+          `Mesai dışı: ${data.offHours ? 'etkin' : 'kapalı'} · ` +
+          `Keşif: ${data.discoveryEnabled ? 'etkin' : 'kapalı'} · ` +
+          `Fikir: ${data.ideaEnabled ? 'etkin' : 'kapalı'}`;
 
         const windows = document.querySelector('#maintenanceWindows');
         windows.replaceChildren();
@@ -2037,6 +2063,7 @@
         item.source,
         item.date || 'Tarih belirtilmedi',
         item.model ? `Model: ${item.model}` : null,
+        item.ideaModel ? `Fikir modeli: ${item.ideaModel}` : null,
         Number.isInteger(item.ideaCount) ? `${item.ideaCount} fikir` : null
       ].filter(Boolean).join(' · ');
       heading.append(title, metadata);
@@ -2116,6 +2143,81 @@
         }
       } catch (error) {
         target.textContent = `İnceleme ve planlar alınamadı: ${error.message}`;
+      }
+    }
+
+    function renderIdeaReviewStatus(item) {
+      const state = document.querySelector('#generateIdeasState');
+      const button = document.querySelector('#generateIdeasNow');
+      if (!item) {
+        state.textContent = 'Henüz fikir üretme işi başlatılmadı.';
+        button.disabled = false;
+        return false;
+      }
+
+      const resultStatus = item.result?.status;
+      const active = ['queued', 'running', 'waiting_approval'].includes(item.status);
+      const failed = item.status === 'failed' || resultStatus === 'failed';
+      const time = item.updatedAt
+        ? new Date(item.updatedAt * 1000).toLocaleString()
+        : '';
+      const attempts = `${item.attempts || 0}/${item.maxAttempts || 0}`;
+      if (active) {
+        const label = item.status === 'running'
+          ? 'Fikir üretimi sürüyor'
+          : 'Fikir üretimi kuyrukta bekliyor';
+        state.textContent = `${label} · deneme ${attempts}${time ? ` · ${time}` : ''}`;
+      } else if (failed) {
+        const errorType = item.result?.error_type || item.errorCode;
+        state.textContent =
+          `Fikir üretimi başarısız${errorType ? ` (${errorType})` : ''}` +
+          `${time ? ` · ${time}` : ''}. İsterseniz yeniden deneyebilirsiniz.`;
+      } else if (resultStatus === 'skipped') {
+        state.textContent =
+          `Fikir üretimi atlandı: açık fikir bulunamadı.${time ? ` · ${time}` : ''}`;
+      } else if (resultStatus === 'already_reviewed') {
+        state.textContent =
+          `Yeni API değerlendirmesi yapılmadı; bugün için önceki günlük kayıt var.` +
+          `${time ? ` · ${time}` : ''} İsterseniz yeniden deneyebilirsiniz.`;
+      } else if (resultStatus === 'generated') {
+        const filename = item.result?.filename || item.result?.idea_id;
+        state.textContent =
+          `Yeni fikir kaydedildi${filename ? `: ${filename}` : ''}` +
+          `${time ? ` · ${time}` : ''}.`;
+        void refreshReviewPlanFeed();
+        void refreshAdminIdeas();
+      } else if (item.status === 'completed') {
+        state.textContent =
+          `Fikir üretme işi tamamlandı${time ? ` · ${time}` : ''}.`;
+      } else {
+        state.textContent =
+          `Fikir üretimi durumu: ${item.status}${time ? ` · ${time}` : ''}`;
+      }
+      button.disabled = active;
+      return active;
+    }
+
+    async function refreshIdeaReviewStatus() {
+      const button = document.querySelector('#generateIdeasNow');
+      try {
+        const response = await fetch('/api/v1/admin/work-items/idea-generation/latest');
+        const item = await response.json();
+        if (!response.ok) {
+          throw new Error(item.detail || 'Fikir üretimi durumu alınamadı.');
+        }
+        if (!item) {
+          renderIdeaReviewStatus(null);
+          return;
+        }
+        const active = renderIdeaReviewStatus(item);
+        if (ideaReviewStatusPoll) clearTimeout(ideaReviewStatusPoll);
+        if (active) {
+          ideaReviewStatusPoll = setTimeout(refreshIdeaReviewStatus, 2500);
+        }
+      } catch (error) {
+        document.querySelector('#generateIdeasState').textContent =
+          `Fikir üretimi durumu alınamadı: ${error.message}`;
+        button.disabled = false;
       }
     }
 
@@ -2593,6 +2695,33 @@
         }
       });
       document.querySelector('#refreshSystem').addEventListener('click', refreshStatus);
+      document.querySelector('#generateIdeasNow').addEventListener(
+        'click',
+        async event => {
+          const button = event.currentTarget;
+          const state = document.querySelector('#generateIdeasState');
+          button.disabled = true;
+          state.textContent = 'Fikir üretimi kuyruğa ekleniyor...';
+          try {
+            const response = await fetch(
+              '/api/v1/admin/work-items/idea-generation',
+              {
+                method: 'POST',
+                headers: {'Content-Type':'application/json'},
+                body: JSON.stringify({})
+              }
+            );
+            const data = await response.json();
+            if (!response.ok) {
+              throw new Error(data.detail || 'Fikir üretimi başlatılamadı.');
+            }
+            await refreshIdeaReviewStatus();
+          } catch (error) {
+            state.textContent = `Fikir üretimi başlatılamadı: ${error.message}`;
+            button.disabled = false;
+          }
+        }
+      );
       document.querySelector('#saveAIProviderSettings').addEventListener(
         'click',
         saveAIProviderSettings
@@ -2705,6 +2834,40 @@
           state.textContent = `Bakım modu değiştirilemedi: ${error.message}`;
         }
       });
+      for (const mode of ['discovery', 'idea']) {
+        const buttonId = mode === 'discovery'
+          ? 'toggleDiscoveryMode'
+          : 'toggleIdeaMode';
+        document.querySelector(`#${buttonId}`).addEventListener('click', async () => {
+          const state = document.querySelector('#maintenanceState');
+          try {
+            const currentResponse = await fetch('/api/v1/maintenance');
+            const current = await currentResponse.json();
+            if (!currentResponse.ok) {
+              throw new Error(current.detail || 'Mod durumu alınamadı.');
+            }
+            const key = mode === 'discovery'
+              ? 'manualDiscoveryEnabled'
+              : 'manualIdeaEnabled';
+            const response = await fetch('/api/v1/maintenance/mode', {
+              method: 'PUT',
+              headers: {'Content-Type':'application/json'},
+              body: JSON.stringify({
+                mode,
+                enabled: !current[key]
+              })
+            });
+            const data = await response.json();
+            if (!response.ok) {
+              throw new Error(data.detail || 'Mod durumu değiştirilemedi.');
+            }
+            await refreshMaintenanceControls();
+            await refreshPublicMaintenanceStatus();
+          } catch (error) {
+            state.textContent = `Mod durumu değiştirilemedi: ${error.message}`;
+          }
+        });
+      }
 
       document.querySelector('#maintenanceScheduleForm').addEventListener(
         'submit',
@@ -2901,6 +3064,7 @@
 
     if (IS_ADMIN) {
       refreshStatus();
+      refreshIdeaReviewStatus();
       refreshAIProviderSettings();
       refreshEscalations();
       refreshAdminManagement();

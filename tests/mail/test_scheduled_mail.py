@@ -1644,7 +1644,7 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
                 root / "mail.sqlite3",
                 root / "contacts.sqlite3",
             )
-            idea_store = DevelopmentIdeaStore(root / "ideas.sqlite3")
+            idea_store = DevelopmentIdeaStore(root / "agentic_reviews")
             store.record_inbox_messages([{
                 "messageId": "msg-ext",
                 "from": "Partner <partner@example.com>",
@@ -1683,7 +1683,7 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
             )
 
             self.assertEqual(result["draftCount"], 1)
-            self.assertEqual(idea_store.open_count(), 8)
+            self.assertEqual(idea_store.open_count(), 1)
             self.assertEqual(len(store.list_pending_drafts()), 1)
             self.assertTrue(store.status()["externalReviewCount"] >= 0)
 

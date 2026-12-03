@@ -52,7 +52,23 @@ class WorkQueueTests(unittest.TestCase):
 
         self.assertEqual(result["id"], latest.id)
         self.assertEqual(result["result"], {"status": "completed"})
+        self.assertEqual(result["attempts"], 1)
+        self.assertEqual(result["maxAttempts"], 3)
         self.assertGreaterEqual(result["createdAt"], older.created_at)
+
+    def test_latest_active_prefers_active_job_over_a_newer_completed_job(self):
+        older = self.queue.enqueue("idea_generation", {})
+        self.assertEqual(self.queue.claim_next("worker-a").id, older.id)
+        newer = self.queue.enqueue("idea_generation", {})
+        claimed_newer = self.queue.claim_next("worker-b")
+        self.assertEqual(claimed_newer.id, newer.id)
+        self.queue.complete(newer.id, "worker-b", {"status": "generated"})
+
+        self.assertEqual(self.queue.latest("idea_generation")["id"], newer.id)
+        self.assertEqual(
+            self.queue.latest_active("idea_generation")["id"],
+            older.id,
+        )
 
     def test_approval_cancel_and_running_cancel_request(self):
         awaiting = self.queue.enqueue("review", {}, requires_approval=True)

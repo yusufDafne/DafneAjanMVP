@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from nora.api.dependencies import get_services, require_admin
 from nora.api.schemas.requests import (
     ManualMaintenanceRequest,
+    OperationalModeRequest,
     ScheduledMaintenanceRequest,
 )
 from nora.api.services import AppServices
@@ -41,6 +42,20 @@ async def set_manual_maintenance(
             )
         services.morning_mail_worker.notify_schedule_changed()
         return status
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.put("/maintenance/mode", dependencies=[Depends(require_admin)])
+async def set_operational_mode(
+    request: OperationalModeRequest,
+    services: AppServices = Depends(get_services),
+):
+    try:
+        return services.maintenance_store.set_mode(
+            request.mode,
+            request.enabled,
+        )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 

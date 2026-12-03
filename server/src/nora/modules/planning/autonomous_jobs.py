@@ -1,9 +1,11 @@
 import asyncio
 import logging
+import math
 import re
 import time
 import uuid
-from datetime import datetime, timedelta
+from collections import Counter
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -18,6 +20,261 @@ NIGHTLY_REVIEW_MINUTE = 0
 NIGHT_MODE_END_HOUR = 7
 NIGHTLY_MAX_ATTEMPTS = 2
 NIGHTLY_RETRY_DELAY_SECONDS = 60
+IDEA_DISCOVERY_METRICS = (
+    "registeredSources",
+    "sourcesWithProfiles",
+    "knownTabs",
+    "profiledTabs",
+    "accessibleTabs",
+    "inaccessibleTabs",
+    "hiddenTabs",
+    "protectedTabs",
+    "headersCompleteTabs",
+    "incompleteHeaderTabs",
+    "profileCoveragePercent",
+    "headerCompletenessPercent",
+    "accessCoveragePercent",
+    "currentAiNotes",
+    "dueAiNotes",
+)
+
+
+def build_idea_discovery_context(
+    sheet_findings: list[dict],
+    profile_findings: list[dict],
+    metrics: dict,
+    drive_summary: dict | None = None,
+) -> dict:
+    sheet_categories = {"data_quality", "schema_change", "tab_removed", "other"}
+    severities = {"info", "warning", "critical"}
+    profile_categories = {"profile_mismatch", "other"}
+
+    def aggregate(
+        findings: list[dict],
+        allowed_categories: set[str],
+        *,
+        with_severity: bool,
+    ) -> tuple[int, Counter, Counter]:
+        if not isinstance(findings, list):
+            raise ValueError("Discovery findings must be a list")
+        categories = Counter()
+        category_severities = Counter()
+        total = 0
+        for finding in findings[:100]:
+            if not isinstance(finding, dict):
+                raise ValueError("Discovery finding must be an object")
+            if finding.get("status") != "OPEN":
+                continue
+            raw_category = finding.get("category")
+            category = (
+                raw_category
+                if isinstance(raw_category, str)
+                and raw_category in allowed_categories
+                else "other"
+            )
+            categories[category] += 1
+            total += 1
+            if with_severity:
+                raw_severity = finding.get("severity")
+                severity = (
+                    raw_severity
+                    if isinstance(raw_severity, str)
+                    and raw_severity in severities
+                    else "info"
+                )
+                category_severities[(category, severity)] += 1
+        return total, categories, category_severities
+
+    sheet_count, sheet_categories_count, sheet_category_severity = aggregate(
+        sheet_findings,
+        sheet_categories,
+        with_severity=True,
+    )
+    profile_count, profile_categories_count, _ = aggregate(
+        profile_findings,
+        profile_categories,
+        with_severity=False,
+    )
+    safe_metrics = {}
+    if not isinstance(metrics, dict):
+        raise ValueError("Discovery metrics must be an object")
+    for key in IDEA_DISCOVERY_METRICS:
+        value = metrics.get(key)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or isinstance(value, float) and not math.isfinite(value)
+        ):
+            continue
+        if key.endswith("Percent"):
+            safe_metrics[key] = max(0, min(100, round(value)))
+        else:
+            safe_metrics[key] = max(0, int(value))
+
+    signals = [
+        {
+            "id": f"sheet:{category}:{severity}",
+            "count": count,
+        }
+        for (category, severity), count in sorted(sheet_category_severity.items())
+        if count
+    ]
+    signals.extend(
+        {
+            "id": f"profile:{category}",
+            "count": count,
+        }
+        for category, count in sorted(profile_categories_count.items())
+        if count
+    )
+    drive_inventory = {"status": "unavailable"}
+    if isinstance(drive_summary, dict):
+        status = drive_summary.get("status")
+        if isinstance(status, str) and status in {
+            "COMPLETED",
+            "COMPLETED_WITH_GAPS",
+        }:
+            drive_inventory = {
+                "status": status,
+                "filesSeen": _safe_count(drive_summary.get("filesSeen")),
+                "pagesScanned": _safe_count(drive_summary.get("pagesScanned")),
+                "sharedDrives": _safe_count(drive_summary.get("sharedDrives")),
+                "incompleteScopes": _safe_count(
+                    drive_summary.get("incompleteScopes")
+                ),
+            }
+            if drive_inventory["incompleteScopes"] > 0:
+                signals.append(
+                    {
+                        "id": "drive:inventory_gaps",
+                        "count": drive_inventory["incompleteScopes"],
+                    }
+                )
+        elif isinstance(status, str) and status in {"RUNNING", "FAILED"}:
+            drive_inventory = {"status": status.lower()}
+    return {
+        "sheetFindings": {
+            "openCount": sheet_count,
+            "byCategory": dict(sorted(sheet_categories_count.items())),
+        },
+        "profileFindings": {
+            "openCount": profile_count,
+            "byCategory": dict(sorted(profile_categories_count.items())),
+        },
+        "signals": signals,
+        "availableDiscoverySignals": [signal["id"] for signal in signals],
+        "metrics": safe_metrics,
+        "driveInventory": drive_inventory,
+        "containsSourceContent": False,
+    }
+
+
+def _safe_count(value: object) -> int:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or isinstance(value, float) and not math.isfinite(value)
+    ):
+        return 0
+    return max(0, min(1_000_000_000, int(value)))
+
+
+def _safe_existing_title(title: object) -> bool:
+    if not isinstance(title, str) or not title.strip() or len(title) > 200:
+        return False
+    return not (
+        re.search(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", title)
+        or re.search(r"https?://\S+", title, re.IGNORECASE)
+        or re.search(r"\b\d{8,}\b", title)
+    )
+
+
+def _generated_idea_description(candidate: dict) -> str:
+    signals = candidate["discoverySignals"]
+    signal_text = (
+        "\n".join(f"- `{signal}`" for signal in signals)
+        if signals
+        else "Güncel keşifte kullanılabilir bulgu yok; öneri Nora'nın genel rolüne dayanıyor."
+    )
+    criteria = "\n".join(
+        f"- {criterion}" for criterion in candidate["acceptanceCriteria"]
+    )
+    description = "\n\n".join(
+        (
+            candidate["description"].strip(),
+            f"## Gerekçe\n\n{candidate['rationale'].strip()}",
+            f"## Keşif dayanağı\n\n{signal_text}",
+            f"## Beklenen fayda\n\n{candidate['expectedBenefit'].strip()}",
+            f"## Sınırlı kapsam\n\n{candidate['boundedScope'].strip()}",
+            f"## Kabul kriterleri\n\n{criteria}",
+        )
+    )
+    if len(description) > 4000:
+        raise ValueError("Generated idea details exceed the Markdown size limit")
+    return description
+
+
+class DevelopmentIdeaGenerationWorker:
+    def __init__(
+        self,
+        idea_store: DevelopmentIdeaStore,
+        generator: Callable[[list[str], dict], Awaitable[dict]],
+        discovery_context_provider: Callable[[], dict] | None = None,
+    ):
+        self.idea_store = idea_store
+        self.generator = generator
+        self.discovery_context_provider = discovery_context_provider
+
+    async def run_once(self, run_date: str | None = None) -> dict:
+        date_key = run_date or date.today().isoformat()
+        existing_titles = [
+            idea["title"]
+            for idea in self.idea_store.all_ideas(limit=500)
+            if idea.get("source") == "ai-generated"
+            and _safe_existing_title(idea.get("title"))
+        ]
+        existing_titles = existing_titles[:100]
+        discovery_context = (
+            self.discovery_context_provider()
+            if self.discovery_context_provider is not None
+            else build_idea_discovery_context([], [], {})
+        )
+        for _attempt in range(2):
+            candidate = await self.generator(existing_titles, discovery_context)
+            if not isinstance(candidate, dict):
+                raise RuntimeError("Idea generator did not return an object")
+            candidate_title = candidate.get("title")
+            if not isinstance(candidate_title, str) or not candidate_title.strip():
+                raise RuntimeError("Idea generator returned an empty title")
+            normalized_title = " ".join(candidate_title.split()).casefold()
+            if any(
+                normalized_title == " ".join(title.split()).casefold()
+                for title in existing_titles
+            ):
+                existing_titles.append(candidate_title)
+                continue
+            model_name = candidate.get("model")
+            if not isinstance(model_name, str) or not model_name.strip():
+                raise RuntimeError("Idea generator did not return the selected model")
+            idea = self.idea_store.add_idea(
+                candidate_title,
+                _generated_idea_description(candidate),
+                source="ai-generated",
+                created_on=date_key,
+                model_name=model_name,
+            )
+            if idea["created"]:
+                return {
+                    "status": "generated",
+                    "run_date": date_key,
+                    "idea_id": idea["id"],
+                    "filename": idea["filename"],
+                    "model": candidate.get("model"),
+                }
+            existing_titles.append(candidate["title"])
+        raise RuntimeError(
+            "Idea generator returned duplicates instead of a new Markdown idea"
+        )
 
 
 class NightlyImprovementWorker:
@@ -27,22 +284,30 @@ class NightlyImprovementWorker:
         reviewer: Callable[[list[dict]], Awaitable[dict]],
         notify_completion: Callable[..., Awaitable[dict]] | None = None,
         plans_dir: Path | None = None,
-        review_dir: Path | None = None,
         nightly_maintenance: Callable[[], Awaitable[dict]] | None = None,
         operation_store: OperationEventStore | None = None,
+        idea_mode_active: Callable[[], bool] | None = None,
+        discovery_completed: Callable[[str], bool] | None = None,
     ):
         self.idea_store = idea_store
         self.reviewer = reviewer
         self.notify_completion = notify_completion
         self.plans_dir = plans_dir or WORKSPACE_DIR / "agentic_plans"
-        self.review_dir = review_dir or WORKSPACE_DIR / "agentic_reviews"
         self.nightly_maintenance = nightly_maintenance
         self.operation_store = operation_store
+        self.idea_mode_active = idea_mode_active or (lambda: _is_night_mode(datetime.now().astimezone()))
+        self.discovery_completed = discovery_completed or (lambda _date: True)
         self._stop_event = asyncio.Event()
         self._last_nightly_maintenance_date: str | None = None
+        self._empty_backlog_dates: set[str] = set()
         self.running = False
 
-    async def run_once(self, run_date: str | None = None) -> dict:
+    async def run_once(
+        self,
+        run_date: str | None = None,
+        *,
+        force: bool = False,
+    ) -> dict:
         current = datetime.now().astimezone()
         if run_date:
             date_key = run_date
@@ -50,14 +315,15 @@ class NightlyImprovementWorker:
             date_key = _night_session_date(current).isoformat()
         maintenance_result = await self._run_nightly_maintenance(date_key)
         existing = self.idea_store.review_for_date(date_key)
-        if existing and existing["status"] in {"COMPLETED", "SKIPPED"}:
+        if not force and existing and existing["status"] in {"COMPLETED", "SKIPPED"}:
             return {
                 "status": "already_reviewed",
                 "runDate": date_key,
                 "nightlyMaintenance": maintenance_result,
             }
         if (
-            existing
+            not force
+            and existing
             and existing["status"] == "FAILED"
             and (
                 existing.get("terminal_at")
@@ -72,29 +338,21 @@ class NightlyImprovementWorker:
 
         ideas = self.idea_store.open_ideas()
         if not ideas:
-            report = "İncelenecek açık geliştirme fikri bulunmadığı için bu oturum atlandı."
-            self.idea_store.record_review(
-                date_key,
-                "SKIPPED",
-                report,
-            )
-            review_path = self._write_review_packet(
-                date_key,
-                "SKIPPED",
-                [],
-                report,
-                None,
-                None,
-            )
+            self._empty_backlog_dates.add(date_key)
             return {
                 "status": "skipped",
                 "runDate": date_key,
-                "reviewReport": str(review_path) if review_path else None,
+                "ideaCount": 0,
                 "nightlyMaintenance": maintenance_result,
             }
+        self._empty_backlog_dates.discard(date_key)
 
         run_id = f"nightly-{uuid.uuid4().hex}"
-        started_attempts = int(existing.get("attempt_count") or 0) if existing else 0
+        started_attempts = (
+            int(existing.get("attempt_count") or 0)
+            if existing and not force
+            else 0
+        )
         operation_store = self.operation_store or OperationEventStore()
 
         for attempt in range(started_attempts + 1, NIGHTLY_MAX_ATTEMPTS + 1):
@@ -133,9 +391,10 @@ class NightlyImprovementWorker:
                     provider=provider,
                     terminal=True,
                 )
-                review_path = self._write_review_packet(
-                    date_key, status, ideas, report, model_name, plan_path
-                )
+                review_files = [
+                    idea["filename"]
+                    for idea in ideas
+                ]
                 notification = None
                 notification_status = "not_requested"
                 if status == "COMPLETED" and self.notify_completion:
@@ -144,7 +403,7 @@ class NightlyImprovementWorker:
                             "nightly_review_complete",
                             "Ajan",
                             details=self._notification_details(
-                                date_key, status, report, review_path, plan_path
+                                date_key, status, report, review_files, plan_path
                             ),
                         )
                         notification_status = "sent"
@@ -167,7 +426,7 @@ class NightlyImprovementWorker:
                     "model": model_name,
                     "provider": provider,
                     "agenticPlan": str(plan_path) if plan_path else None,
-                    "reviewReport": str(review_path),
+                    "reviewFiles": review_files,
                     "notification": notification,
                     "nightlyMaintenance": maintenance_result,
                 }
@@ -202,9 +461,10 @@ class NightlyImprovementWorker:
                     await asyncio.sleep(NIGHTLY_RETRY_DELAY_SECONDS)
                     continue
 
-                review_path = self._write_review_packet(
-                    date_key, "FAILED", ideas, failure_report, None, None
-                )
+                review_files = [
+                    idea["filename"]
+                    for idea in ideas
+                ]
                 notification = None
                 notification_status = "not_requested"
                 if self.notify_completion:
@@ -213,7 +473,7 @@ class NightlyImprovementWorker:
                             "nightly_review_failed",
                             "Ajan",
                             details=self._notification_details(
-                                date_key, "FAILED", failure_report, review_path, None
+                                date_key, "FAILED", failure_report, review_files, None
                             ),
                         )
                         notification_status = "sent"
@@ -233,7 +493,7 @@ class NightlyImprovementWorker:
                     "runDate": date_key,
                     "attemptCount": attempt,
                     "errorType": error_type,
-                    "reviewReport": str(review_path) if review_path else None,
+                    "reviewFiles": review_files,
                     "notification": notification,
                     "nightlyMaintenance": maintenance_result,
                 }
@@ -256,61 +516,20 @@ class NightlyImprovementWorker:
                 "errorType": type(error).__name__,
             }
 
-    def _write_review_packet(
-        self,
-        run_date: str,
-        status: str,
-        ideas: list[dict],
-        report: str,
-        model_name: str | None,
-        plan_path: Path | None,
-    ) -> Path | None:
-        ideas_text = (
-            "".join(
-                f"- {idea['title']} (`{idea['source']}`)\n"
-                for idea in ideas
-            )
-            or "- Açık fikir yok.\n"
-        )
-        plan_text = f"`{plan_path.name}`" if plan_path else "Plan oluşturulmadı."
-        content = (
-            f"# Geliştirme değerlendirmesi — {run_date}\n\n"
-            f"- Durum: **{status}**\n"
-            f"- Model: {model_name or 'kullanılamadı'}\n"
-            f"- Agentic plan: {plan_text}\n\n"
-            "## İncelenen fikirler\n"
-            f"{ideas_text}\n"
-            "## Değerlendirme\n"
-            f"{report.strip()[:8000]}\n\n"
-            "## İnceleme sınırı\n"
-            "Bu kayıt ve varsa plan üst akıl incelemesi içindir. Bu worker "
-            "kaynak kodunu değiştirmez, komut çalıştırmaz, commit/push veya "
-            "GAS dağıtımı yapmaz.\n"
-        )
-        try:
-            self.review_dir.mkdir(parents=True, exist_ok=True)
-            path = self.review_dir / f"{run_date}-review.md"
-            temporary_path = path.with_suffix(".md.tmp")
-            temporary_path.write_text(content, encoding="utf-8")
-            temporary_path.replace(path)
-            return path
-        except OSError:
-            LOGGER.exception("Could not write nightly review packet")
-            return None
-
     @staticmethod
     def _notification_details(
         run_date: str,
         status: str,
         report: str,
-        review_path: Path | None,
+        review_files: list[str],
         plan_path: Path | None,
     ) -> str:
         return (
             f"Tarih: {run_date}\n"
             f"Durum: {status}\n"
             f"Özet: {report.strip()[:900]}\n"
-            f"İnceleme dosyası: {review_path.name if review_path else 'yazılamadı'}\n"
+            "İnceleme dosyaları: "
+            f"{', '.join(review_files) if review_files else 'yok'}\n"
             f"Agentic plan: {plan_path.name if plan_path else 'yok'}\n"
             "Kaynak kod değişikliği, commit, push veya deploy yapılmadı."
         )
@@ -355,8 +574,17 @@ class NightlyImprovementWorker:
             while not self._stop_event.is_set():
                 delay = self._seconds_until_next_run()
                 current = datetime.now().astimezone()
-                if _is_night_mode(current):
+                if bool(self.idea_mode_active()):
                     session_date = _night_session_date(current).isoformat()
+                    if not self.discovery_completed(session_date):
+                        try:
+                            await asyncio.wait_for(
+                                self._stop_event.wait(),
+                                timeout=30,
+                            )
+                        except asyncio.TimeoutError:
+                            pass
+                        continue
                     existing = self.idea_store.review_for_date(session_date)
                     retryable = (
                         existing
@@ -364,12 +592,16 @@ class NightlyImprovementWorker:
                         and not existing.get("terminal_at")
                         and int(existing.get("attempt_count") or 0) < NIGHTLY_MAX_ATTEMPTS
                     )
+                    has_open_ideas = self.idea_store.open_count() > 0
+                    if has_open_ideas:
+                        self._empty_backlog_dates.discard(session_date)
                     if not existing or retryable:
-                        try:
-                            await self.run_once(session_date)
-                        except Exception:
-                            LOGGER.exception("Nightly improvement worker failed")
-                        continue
+                        if session_date not in self._empty_backlog_dates:
+                            try:
+                                await self.run_once(session_date)
+                            except Exception:
+                                LOGGER.exception("Nightly improvement worker failed")
+                            continue
                     await self._run_nightly_maintenance(session_date)
                 try:
                     await asyncio.wait_for(self._stop_event.wait(), timeout=delay)

@@ -45,6 +45,7 @@ class AdminAccessTests(unittest.TestCase):
             "/api/v1/admin/sheets",
             "/api/v1/admin/contacts",
             "/api/v1/admin/operations",
+            "/api/v1/admin/work-items/development-review/latest",
             "/api/v1/admin/claude/recent-calls",
             "/api/v1/admin/ai/recent-calls",
             "/api/v1/admin/ai-providers",
@@ -79,8 +80,14 @@ class AdminAccessTests(unittest.TestCase):
                 "status": "COMPLETED",
                 "report": "Review report",
                 "model_name": "test-model",
+                "idea_model": "gemini-3.1-flash-lite",
                 "idea_count": 1,
-                "ideas": [{"title": "Idea"}],
+                "ideas": [{"id": "2026-12-01-00-review", "title": "Idea"}],
+                "source": "ai-generated",
+                "idea_status": "OPEN",
+                "description": "A generated technical idea.",
+                "review_status": "COMPLETED",
+                "filename": "2026-12-01-00-review.md",
             }
             with (
                 patch.object(admin_routes, "WORKSPACE_DIR", workspace),
@@ -102,9 +109,15 @@ class AdminAccessTests(unittest.TestCase):
         self.assertEqual(len(items), 4)
         by_title = {item["title"]: item for item in items}
         self.assertEqual(
-            by_title["Gece değerlendirmesi — 2026-12-01"]["type"],
+            by_title["Idea"]["type"],
             "review",
         )
+        self.assertEqual(by_title["Idea"]["status"], "OPEN")
+        self.assertEqual(
+            by_title["Idea"]["ideaModel"],
+            "gemini-3.1-flash-lite",
+        )
+        self.assertIn("A generated technical idea.", by_title["Idea"]["content"])
         self.assertEqual(
             by_title["Access gap"]["source"],
             "Kurum içi gelen e-posta",
@@ -581,7 +594,7 @@ class AdminAccessTests(unittest.TestCase):
             root = Path(temporary)
             admin_registry = AdminRegistryStore(root / "admin.sqlite3")
             capabilities = AgentCapabilityStore(root / "admin.sqlite3")
-            ideas = DevelopmentIdeaStore(root / "ideas.sqlite3")
+            ideas = DevelopmentIdeaStore(root / "agentic_reviews")
             contacts_db = root / "contacts.sqlite3"
             with (
                 patch.object(self.services.agent, "admin_registry", admin_registry),

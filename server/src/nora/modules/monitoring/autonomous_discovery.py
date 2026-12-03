@@ -222,6 +222,7 @@ class AutonomousSheetDiscoveryWorker:
         notify_ai_quota: Callable[..., Awaitable[dict]] | None = None,
         *,
         maintenance_active: Callable[[], bool] | None = None,
+        discovery_mode_active: Callable[[], bool] | None = None,
         reviewer_enabled: bool | Callable[[], bool] = True,
         plans_dir: Path | None = None,
         context_index: SheetContextIndex | None = None,
@@ -238,6 +239,9 @@ class AutonomousSheetDiscoveryWorker:
         self.context_reviewer = context_reviewer
         self.notify_ai_quota = notify_ai_quota
         self.maintenance_active = maintenance_active or (lambda: False)
+        self.discovery_mode_active = discovery_mode_active or (
+            lambda: _is_night_mode(datetime.now().astimezone())
+        )
         self.reviewer_enabled = reviewer_enabled
         self.plans_dir = plans_dir or PLAN_DIRECTORY
         self.context_index = context_index or SheetContextIndex()
@@ -251,6 +255,7 @@ class AutonomousSheetDiscoveryWorker:
         self._template_index_job: dict | None = None
         self.running = False
         self.last_cycle: dict | None = None
+        self.completed_run_dates: set[str] = set()
 
     def _reviewer_is_enabled(self) -> bool:
         if callable(self.reviewer_enabled):
@@ -431,6 +436,7 @@ class AutonomousSheetDiscoveryWorker:
             "usage": self.store.nightly_usage(date_key),
         }
         self.last_cycle = result
+        self.completed_run_dates.add(date_key)
         LOGGER.info(
             "Autonomous discovery cycle complete: scanned=%d changed=%d "
             "failed=%d context_tabs=%d context_changes=%d reviewed=%d; "
@@ -1997,7 +2003,7 @@ class AutonomousSheetDiscoveryWorker:
         try:
             while not self._stop_event.is_set():
                 current = datetime.now().astimezone()
-                if _is_night_mode(current):
+                if bool(self.discovery_mode_active()):
                     try:
                         result = await self.run_once()
                     except Exception as error:
@@ -2039,9 +2045,13 @@ class AutonomousSheetDiscoveryWorker:
         if task is not None and task is not asyncio.current_task():
             await asyncio.gather(task, return_exceptions=True)
 
+    def discovery_completed(self, run_date: str) -> bool:
+        return run_date in self.completed_run_dates
+
     def status(self) -> dict:
         return {
             "workerRunning": self.running,
+            "modeEnabled": bool(self.discovery_mode_active()),
             "lastCycle": self.last_cycle,
             "templateIndexJob": self._template_index_status(),
             **self.store.status(),

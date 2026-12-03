@@ -55,6 +55,9 @@ def build_services() -> AppServices:
         maintenance_active=lambda: bool(
             maintenance_store.status()["active"]
         ),
+        discovery_mode_active=lambda: bool(
+            maintenance_store.status()["discoveryEnabled"]
+        ),
         reviewer_enabled=lambda: agent.model_router.has_enabled_claude_models,
         context_index=agent.sheet_context_index,
         strategy_recommender=agent.recommend_sheet_discovery,
@@ -77,6 +80,12 @@ def build_services() -> AppServices:
             agent.notify_upper_mind,
             nightly_maintenance=agent.run_nightly_maintenance,
             operation_store=agent.operation_store,
+            idea_mode_active=lambda: bool(
+                maintenance_store.status()["ideaEnabled"]
+            ),
+            discovery_completed=lambda run_date: (
+                sheet_discovery_worker.discovery_completed(run_date)
+            ),
         ),
         sheet_discovery_worker=sheet_discovery_worker,
         data_quality_monitor=ProactiveDataQualityMonitor(

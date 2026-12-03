@@ -15,7 +15,11 @@ from nora.modules.monitoring.drive_inventory import (
     DriveInventoryWorker,
 )
 from nora.modules.monitoring.sheet_discovery import SheetDiscoveryStore
-from nora.modules.planning.autonomous_jobs import NightlyImprovementWorker
+from nora.modules.planning.autonomous_jobs import (
+    DevelopmentIdeaGenerationWorker,
+    NightlyImprovementWorker,
+    build_idea_discovery_context,
+)
 from nora.modules.work.reminder_scheduler import (
     LocalReminderScheduler,
     ReminderStore,
@@ -58,6 +62,8 @@ async def _run() -> None:
             type(log_error).__name__,
         )
     agent = AgentEngine()
+    sheet_discovery_store = SheetDiscoveryStore()
+    drive_inventory_store = DriveInventoryStore()
     reviews = NightlyImprovementWorker(
         agent.development_ideas,
         agent.review_development_ideas,
@@ -66,9 +72,41 @@ async def _run() -> None:
         operation_store=agent.operation_store,
     )
 
+    def idea_discovery_context() -> dict:
+        return build_idea_discovery_context(
+            sheet_discovery_store.list_findings(limit=100),
+            agent.sheet_context_index.list_findings(limit=100),
+            agent.sheet_context_index.discovery_metrics(),
+            drive_inventory_store.latest_completed_summary(),
+        )
+
+    idea_generation = DevelopmentIdeaGenerationWorker(
+        agent.development_ideas,
+        agent.generate_development_idea,
+        discovery_context_provider=idea_discovery_context,
+    )
+
     async def run_development_review(payload: dict) -> dict:
-        result = await reviews.run_once(payload["run_date"])
-        return {"status": result["status"], "run_date": result.get("runDate")}
+        result = await reviews.run_once(
+            payload["run_date"],
+            force=bool(payload.get("force", False)),
+        )
+        return {
+            "status": result["status"],
+            "run_date": result.get("runDate"),
+            "error_type": result.get("errorType"),
+            "attempt_count": result.get("attemptCount"),
+        }
+
+    async def run_idea_generation(payload: dict) -> dict:
+        result = await idea_generation.run_once(payload["run_date"])
+        return {
+            "status": result["status"],
+            "run_date": result["run_date"],
+            "idea_id": result["idea_id"],
+            "filename": result["filename"],
+            "model": result["model"],
+        }
 
     def record_context_mismatch(record: dict) -> None:
         source = record["source"]
@@ -99,7 +137,7 @@ async def _run() -> None:
     sheet_discovery_worker = AutonomousSheetDiscoveryWorker(
         gas,
         agent.admin_registry,
-        SheetDiscoveryStore(),
+        sheet_discovery_store,
         agent.review_sheet_discovery_change,
         agent.notify_data_quality_contact,
         agent._notify_sheet_revocation,
@@ -111,7 +149,10 @@ async def _run() -> None:
         local_usage_snapshot=agent.model_router.local_usage_snapshot,
         record_context_mismatch=record_context_mismatch,
     )
-    drive_inventory_worker = DriveInventoryWorker(gas)
+    drive_inventory_worker = DriveInventoryWorker(
+        gas,
+        store=drive_inventory_store,
+    )
 
     async def run_sheet_template_index(payload: dict) -> dict:
         run_id = payload.get("driveInventoryRunId")
@@ -265,6 +306,7 @@ async def _run() -> None:
         "nora-background-worker",
         {
             "development_review": run_development_review,
+            "idea_generation": run_idea_generation,
             "sheet_template_index": run_sheet_template_index,
         },
     )

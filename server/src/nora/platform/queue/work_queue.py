@@ -322,13 +322,33 @@ class WorkQueue:
             ).fetchone()
             return self._from_row(row) if row else None
 
+    def latest_active(self, kind: str) -> dict | None:
+        if not kind.strip():
+            raise ValueError("Work item kind is required")
+        with database_connection(self.db_path) as connection:
+            row = connection.execute(
+                """
+                SELECT id, status, result_json, created_at, updated_at,
+                    attempts, max_attempts, error_code
+                FROM work_items
+                WHERE kind = ? AND status IN (
+                    'queued', 'running', 'waiting_approval'
+                )
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (kind.strip(),),
+            ).fetchone()
+        return self._latest_result(row)
+
     def latest(self, kind: str) -> dict | None:
         if not kind.strip():
             raise ValueError("Work item kind is required")
         with database_connection(self.db_path) as connection:
             row = connection.execute(
                 """
-                SELECT id, status, result_json, created_at, updated_at
+                SELECT id, status, result_json, created_at, updated_at,
+                    attempts, max_attempts, error_code
                 FROM work_items
                 WHERE kind = ?
                 ORDER BY created_at DESC, id DESC
@@ -336,6 +356,10 @@ class WorkQueue:
                 """,
                 (kind.strip(),),
             ).fetchone()
+        return self._latest_result(row)
+
+    @staticmethod
+    def _latest_result(row: sqlite3.Row | None) -> dict | None:
         if row is None:
             return None
         return {
@@ -348,6 +372,9 @@ class WorkQueue:
             ),
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
+            "attempts": row["attempts"],
+            "maxAttempts": row["max_attempts"],
+            "errorCode": row["error_code"],
         }
 
     def status_counts(self) -> dict[str, int]:

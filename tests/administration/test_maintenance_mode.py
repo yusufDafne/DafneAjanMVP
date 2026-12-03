@@ -69,6 +69,38 @@ class MaintenanceStoreTests(unittest.TestCase):
             self.assertFalse(store.status()["active"])
             self.assertFalse(store.cancel_window(window["id"]))
 
+    def test_manual_modes_require_active_maintenance_in_work_hours(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = MaintenanceStore(Path(temporary) / "maintenance.sqlite3")
+            work_hour = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc).timestamp()
+
+            with self.assertRaisesRegex(ValueError, "maintenance"):
+                store.set_mode("discovery", True)
+
+            store.set_manual(True)
+            discovery = store.set_mode("discovery", True)
+            ideas = store.set_mode("idea", True)
+            self.assertTrue(discovery["discoveryEnabled"])
+            self.assertTrue(ideas["ideaEnabled"])
+
+            closed = store.set_manual(False)
+            self.assertFalse(closed["discoveryEnabled"])
+            self.assertFalse(closed["ideaEnabled"])
+
+    def test_off_hours_keeps_discovery_and_idea_active_after_maintenance_closes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = MaintenanceStore(Path(temporary) / "maintenance.sqlite3")
+            night = datetime(2026, 12, 3, 20, 0, tzinfo=timezone.utc).timestamp()
+
+            store.set_manual(True)
+            store.set_mode("discovery", True)
+            closed = store.set_manual(False)
+            night_status = store.status(night)
+
+            self.assertTrue(night_status["offHours"])
+            self.assertTrue(night_status["discoveryEnabled"])
+            self.assertTrue(night_status["ideaEnabled"])
+
 
 class MaintenanceAPITests(unittest.TestCase):
     def setUp(self):
@@ -200,6 +232,24 @@ class MaintenanceAPITests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(client.get("/api/v1/maintenance").status_code, 403)
         self.assertEqual(client.get("/api/v1/development-reviews").status_code, 403)
+
+    def test_admin_can_toggle_discovery_and_idea_modes(self):
+        client = self.client("192.168.1.54")
+        discovery = client.put(
+            "/api/v1/maintenance/mode",
+            json={"mode": "discovery", "enabled": True},
+        )
+        idea = client.put(
+            "/api/v1/maintenance/mode",
+            json={"mode": "idea", "enabled": True},
+        )
+
+        self.assertEqual(discovery.status_code, 200)
+        self.assertTrue(discovery.json()["manualDiscoveryEnabled"])
+        self.assertTrue(discovery.json()["discoveryEnabled"])
+        self.assertEqual(idea.status_code, 200)
+        self.assertTrue(idea.json()["manualIdeaEnabled"])
+        self.assertTrue(idea.json()["ideaEnabled"])
 
 
 if __name__ == "__main__":
