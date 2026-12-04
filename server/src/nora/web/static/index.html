@@ -821,6 +821,12 @@
           <div id="adminSheets" class="management-list">Kaynaklar yükleniyor...</div>
         </details>
 
+        <details class="management-disclosure list-disclosure">
+          <summary>Ajan hafızası: tablolar ve sayfalar <span id="adminMemoryCount"></span></summary>
+          <p>Tablo veya sayfa için not yazın (ör. "puantaj verilerinin tutulduğu sayfa"); ajan keşif yapmadan önce bu notları kullanır.</p>
+          <div id="adminMemorySources" class="management-list">Yükleniyor...</div>
+        </details>
+
         <details class="management-disclosure">
           <summary>Kurum içi kişileri ekle</summary>
           <p>Her satırda <code>Ad | e-posta | unvan | birim | çalışma alanları (; ile) | geçici</code> kullanın. Sonraki alanlar isteğe bağlıdır.</p>
@@ -2346,8 +2352,140 @@
         refreshAdminIdeas(),
         refreshAdminCapabilities(),
         refreshAdminSheets(),
+        refreshAdminMemory(),
         refreshAdminContacts()
       ]);
+    }
+
+    const memoryOpen = new Set();
+
+    function memoryNoteForm(spreadsheetId, tab, placeholder) {
+      const form = document.createElement('form');
+      form.className = 'management-form';
+      const input = document.createElement('input');
+      input.maxLength = 600;
+      input.required = true;
+      input.placeholder = placeholder;
+      const button = document.createElement('button');
+      button.type = 'submit';
+      button.textContent = 'Not ekle';
+      const state = document.createElement('div');
+      state.className = 'management-state';
+      state.setAttribute('role', 'status');
+      form.append(input, button, state);
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        try {
+          await adminRequest('/api/v1/admin/hints', 'POST', {
+            spreadsheetId, text: input.value, tab
+          });
+          await refreshAdminMemory();
+        } catch (error) {
+          state.textContent = `Not kaydedilemedi: ${error.message}`;
+        }
+      });
+      return form;
+    }
+
+    function memoryNotes(notes) {
+      const list = document.createElement('div');
+      for (const note of notes) {
+        const line = document.createElement('small');
+        line.style.display = 'block';
+        const label = document.createElement('span');
+        const date = new Date(Number(note.updatedAt) * 1000).toLocaleString('tr-TR');
+        label.textContent = `• ${note.text} (son değişiklik: ${date}) `;
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.className = 'compact-remove';
+        edit.textContent = 'Düzenle';
+        edit.addEventListener('click', () => {
+          const form = document.createElement('form');
+          const input = document.createElement('input');
+          input.value = note.text;
+          input.maxLength = 600;
+          input.required = true;
+          const save = document.createElement('button');
+          save.type = 'submit';
+          save.textContent = 'Kaydet';
+          form.append(input, save);
+          form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            try {
+              await adminRequest(`/api/v1/admin/hints/${note.id}`, 'PUT', { text: input.value });
+              await refreshAdminMemory();
+            } catch (error) {
+              label.textContent = `Not güncellenemedi: ${error.message}`;
+            }
+          });
+          line.replaceChildren(form);
+        });
+        line.append(label, edit);
+        list.appendChild(line);
+      }
+      return list;
+    }
+
+    async function refreshAdminMemory() {
+      const target = document.querySelector('#adminMemorySources');
+      try {
+        const data = await adminRequest('/api/v1/admin/memory-sources');
+        target.replaceChildren();
+        document.querySelector('#adminMemoryCount').textContent =
+          `(${data.sources.length})`;
+        if (!data.sources.length) {
+          target.textContent = 'Kayıtlı tablo yok.';
+          return;
+        }
+        for (const source of data.sources) {
+          const card = document.createElement('details');
+          card.className = 'management-disclosure';
+          card.open = memoryOpen.has(source.spreadsheetId);
+          card.addEventListener('toggle', () => {
+            card.open ? memoryOpen.add(source.spreadsheetId)
+              : memoryOpen.delete(source.spreadsheetId);
+          });
+          const summary = document.createElement('summary');
+          summary.textContent =
+            `${source.displayName} · ${source.tabs.length} sayfa`;
+          card.appendChild(summary);
+          const own = source.notes.filter((note) => !note.tab);
+          card.append(
+            memoryNotes(own),
+            memoryNoteForm(source.spreadsheetId, null, 'Tablo hakkında not')
+          );
+          const tabs = document.createElement('details');
+          tabs.open = memoryOpen.has(`${source.spreadsheetId}#tabs`);
+          tabs.addEventListener('toggle', () => {
+            const key = `${source.spreadsheetId}#tabs`;
+            tabs.open ? memoryOpen.add(key) : memoryOpen.delete(key);
+          });
+          const tabsSummary = document.createElement('summary');
+          tabsSummary.textContent = tabs.open ? 'Sayfaları gizle' : `Sayfaları göster (${source.tabs.length})`;
+          tabs.addEventListener('toggle', () => {
+            tabsSummary.textContent = tabs.open ? 'Sayfaları gizle' : `Sayfaları göster (${source.tabs.length})`;
+          });
+          tabs.appendChild(tabsSummary);
+          for (const tab of source.tabs) {
+            const row = document.createElement('div');
+            row.className = 'management-entry';
+            const name = document.createElement('strong');
+            name.textContent = tab.name;
+            const size = document.createElement('small');
+            size.textContent = ` ${tab.rows ?? '?'} satır × ${tab.columns ?? '?'} sütun`;
+            row.append(
+              name, size,
+              memoryNotes(source.notes.filter((note) => note.tab === tab.name)),
+              memoryNoteForm(source.spreadsheetId, tab.name, `"${tab.name}" sayfası hakkında not`)
+            );
+            tabs.appendChild(row);
+          }
+          card.appendChild(tabs);
+          target.appendChild(card);
+        }
+      } catch (error) {
+        target.textContent = `Hafıza kaynakları alınamadı: ${error.message}`;
+      }
     }
 
     async function refreshAdminPlans() {

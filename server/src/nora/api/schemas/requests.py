@@ -94,6 +94,10 @@ class DirectiveUpdateRequest(BaseModel):
     content: str
 
 
+class AdminHintEditRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=600)
+
+
 class AdminHintRequest(BaseModel):
     spreadsheet_id: str = Field(alias="spreadsheetId", max_length=128)
     text: str = Field(min_length=1, max_length=600)

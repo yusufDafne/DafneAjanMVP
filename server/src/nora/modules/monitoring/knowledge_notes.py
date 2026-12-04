@@ -42,6 +42,9 @@ class KnowledgeStore:
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             with connection:
                 connection.executescript(_SCHEMA)
+                columns = {r[1] for r in connection.execute("PRAGMA table_info(knowledge_notes)")}
+                if "updated_at" not in columns:  # son düzenleme tarihi (geçmiş tutulmaz)
+                    connection.execute("ALTER TABLE knowledge_notes ADD COLUMN updated_at REAL")
 
     def add_note(
         self,
@@ -102,6 +105,28 @@ class KnowledgeStore:
             payload["tab"] = " ".join(tab.split())[:100]
         return self.add_note("source", spreadsheet_id, "hint", payload, "admin")
 
+    def update_hint(self, note_id: int, text: str) -> bool:
+        """Admin notunu yerinde düzenler; yalnızca updated_at tutulur."""
+        text = " ".join(str(text).split())[:MAX_HINT_CHARS]
+        if not text:
+            raise ValueError("Hint text is required")
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                row = connection.execute(
+                    "SELECT payload_json FROM knowledge_notes WHERE id = ? "
+                    "AND kind = 'hint' AND origin = 'admin'",
+                    (note_id,),
+                ).fetchone()
+                if not row:
+                    return False
+                payload = {**json.loads(row[0]), "text": text}
+                connection.execute(
+                    "UPDATE knowledge_notes SET payload_json = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                     time.time(), note_id),
+                )
+        return True
+
     def hint_texts(self, spreadsheet_id: str) -> list[dict]:
         """Prompt için en yeni admin ipuçları (tamamı veri sayılır, talimat değil)."""
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
@@ -109,7 +134,7 @@ class KnowledgeStore:
                 """
                 SELECT payload_json FROM knowledge_notes
                 WHERE subject_id = ? AND kind = 'hint' AND origin = 'admin'
-                ORDER BY created_at DESC, id DESC LIMIT ?
+                ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT ?
                 """,
                 (spreadsheet_id, MAX_HINTS_IN_PROMPT),
             ).fetchall()
@@ -188,10 +213,14 @@ class KnowledgeStore:
                     subject_id=spreadsheet_id, kind=RELATIONSHIP_KIND, origin="ai", limit=1
                 )[0]
                 hints = self.list_notes(
-                    subject_id=spreadsheet_id, kind="hint", origin="admin", limit=1
+                    subject_id=spreadsheet_id, kind="hint", origin="admin", limit=500
                 )
                 stale = time.time() - latest["created_at"] > RELATIONSHIP_REFRESH_SECONDS
-                new_hint = bool(hints) and hints[0]["created_at"] > latest["created_at"]
+                # yeni eklenen veya düzenlenen not, son ilişki analizinden yeniyse
+                new_hint = any(
+                    (h["updated_at"] or h["created_at"]) > latest["created_at"]
+                    for h in hints
+                )
                 if stale or new_hint:
                     candidates.append((4, latest["created_at"], spreadsheet_id))
         return min(candidates)[2] if candidates else None

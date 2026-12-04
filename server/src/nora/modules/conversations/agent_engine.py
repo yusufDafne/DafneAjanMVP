@@ -33,6 +33,7 @@ from nora.modules.conversations.agent_identity import load_agent_identity
 from nora.modules.conversations.capability_store import AgentCapabilityStore
 from nora.modules.conversations.conversation_store import ConversationStore
 from nora.modules.mail.email_policy import validate_email_content, validate_internal_email
+from nora.modules.monitoring.knowledge_notes import KnowledgeStore
 from nora.modules.monitoring.source_context_index import SheetContextIndex
 from nora.modules.planning.development_backlog import DevelopmentIdeaStore
 from nora.modules.planning.email_capability_plans import EmailCapabilityPlanStore
@@ -756,6 +757,11 @@ class AgentEngine:
                         result.get("tabs", []),
                         query,
                     )
+            notes = KnowledgeStore(self.admin_registry.db_path).hint_texts(
+                source["spreadsheetId"]
+            )
+            if notes:  # admin hafıza notları: veri sayılır, talimat değil
+                result["adminNotes"] = notes
             results.append(result)
         return results
 

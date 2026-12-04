@@ -18,6 +18,7 @@ from nora.api.schemas.requests import (
     AIProviderSettingsRequest,
     AdminCapabilityRequest,
     AdminContactImportRequest,
+    AdminHintEditRequest,
     AdminHintRequest,
     AdminIdeaRequest,
     AdminPlanRequest,
@@ -141,6 +142,13 @@ async def add_admin_hint(
     if not services.agent.admin_registry.get_sheet(spreadsheet_id):
         raise HTTPException(status_code=404, detail="Kaynak kayıtlı değil")
     note_id = KnowledgeStore().add_hint(spreadsheet_id, body.text, tab=body.tab)
+    return {"noteId": note_id}
+
+
+@router.put("/admin/hints/{note_id}", dependencies=[Depends(require_admin)])
+async def edit_admin_hint(note_id: int, body: AdminHintEditRequest):
+    if not KnowledgeStore().update_hint(note_id, body.text):
+        raise HTTPException(status_code=404, detail="Not bulunamadı")
     return {"noteId": note_id}
 
 
@@ -565,6 +573,34 @@ async def list_admin_sheets(services: AppServices = Depends(get_services)):
             newest_first=True,
         )
     }
+
+
+@router.get("/admin/memory-sources", dependencies=[Depends(require_admin)])
+async def list_memory_sources(services: AppServices = Depends(get_services)):
+    """Tüm kayıtlı tablolar + sekmeleri + admin hafıza notları (hafıza kartı)."""
+    registry, store = services.agent.admin_registry, KnowledgeStore()
+    sources, offset = [], 0
+    while batch := registry.list_sheets(limit=100, offset=offset):
+        for sheet in batch:
+            sid = sheet["spreadsheetId"]
+            cached = registry.cached_sheet_metadata(sid)
+            sources.append({
+                **sheet,
+                "tabs": [
+                    {k: t.get(k) for k in ("name", "rows", "columns")}
+                    for t in (cached["tabs"] if cached else [])
+                ],
+                "notes": [
+                    {"id": n["id"], "text": n["payload"].get("text", ""),
+                     "tab": n["payload"].get("tab"),
+                     "updatedAt": n["updated_at"] or n["created_at"]}
+                    for n in store.list_notes(
+                        subject_id=sid, kind="hint", origin="admin", limit=200
+                    )
+                ],
+            })
+        offset += 100
+    return {"sources": sources}
 
 
 @router.post("/admin/sheets", dependencies=[Depends(require_admin)])
