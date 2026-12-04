@@ -18,7 +18,10 @@ from nora.modules.monitoring.knowledge_notes import (
     RELATIONSHIP_KIND,
     KnowledgeStore,
 )
-from nora.modules.monitoring.analysis_scripts import run_analysis_session
+from nora.modules.monitoring.analysis_scripts import (
+    capability_coverage,
+    run_analysis_session,
+)
 from nora.modules.monitoring.note_quality import run_quality_session
 from nora.modules.monitoring.sheet_discovery import SheetDiscoveryStore
 from nora.modules.planning.autonomous_jobs import (
@@ -84,6 +87,10 @@ async def _run() -> None:
             agent.sheet_context_index.list_findings(limit=100),
             agent.sheet_context_index.discovery_metrics(),
             drive_inventory_store.latest_completed_summary(),
+            capability_coverage(
+                agent.admin_registry, agent.sheet_context_index, knowledge,
+                [sheet["spreadsheetId"] for sheet in agent.admin_registry.list_sheets(limit=100)],
+            ),
         )
 
     idea_generation = DevelopmentIdeaGenerationWorker(

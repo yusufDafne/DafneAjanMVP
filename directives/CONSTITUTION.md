@@ -28,7 +28,7 @@
 - Python sunucusu durdurulamaz veya kapatılamaz.
 - `.env` okunamaz ve paylaşılmaz.
 - Claude sohbet ajanı `gas_project/src/core_*.js` dosyalarını kendi başına değiştiremez veya dağıtamaz. Sistem sahibi/developer değişiklikleri gözden geçirip operatör onayıyla dağıtabilir.
-- Claude'un yeni GAS özellik önerileri `gas_project/src/dynamic/` altında izole edilir ve etkinleştirilmeden önce operatör incelemesi gerektirir.
+- Claude'un yeni GAS özellik önerileri fikir/plan olarak sunulur; kodu geliştirme oturumunda `gas_project/src/modules/` altına kalıcı modül olarak yazılır, test edilir ve dağıtılır (`gas_project/AGENT.md`). Çalışma zamanı sohbet ajanı kendi başına GAS kodu yazamaz veya dağıtamaz.
 
 ## YASAKLI_EPOSTALAR
 Bu bölüm operatör tarafından düzenlenir. Varsayılan olarak dış adreslere hiçbir işlem yapılmaz.

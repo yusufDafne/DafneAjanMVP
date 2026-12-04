@@ -28,13 +28,21 @@ def _plan(tab: dict, profile: dict | None) -> tuple[str, dict] | None:
     return None
 
 
-async def run_analysis_session(
-    gas, registry, context_index, knowledge, source_ids: list[str], *, now: float | None = None
-) -> dict:
-    """Uygun sekmeler için analiz betiklerini çalıştırır; sonucu `analysis:<betik>:<sekme>` notu yazar."""
-    now = time.time() if now is None else now
-    total = {"analyzed": 0, "skipped": 0, "failed": 0, "calls": 0}
-    failures = 0
+# Fikir üretimine giden yetenek özeti: yalnızca ad ve ne ölçtüğü (kaynak kodu veya kaynak verisi yok).
+SCRIPT_CATALOG = {
+    "matrix_summary": (
+        "Tarih sütunlu matriste (puantaj/mesai gibi) satır sayısı, dolu hücre, değer türleri, "
+        "kod sıklığı, son dolu gün, boş günler ve aylık özet."
+    ),
+    "long_table_summary": (
+        "Uzun tabloda sütun başına boş/tür/aralık/çeşitlilik, düşük çeşitlilikli sütunlarda "
+        "kod sıklığı ve isteğe bağlı aylık satır/toplam."
+    ),
+}
+
+
+def _candidates(registry, context_index, knowledge, source_ids):
+    """Kayıtlı her sekme için (kaynak, sekme, sekme kimliği, plan|None, not türü, önceki not)."""
     for sid in source_ids:
         cached = registry.cached_sheet_metadata(sid)
         if not cached:
@@ -47,37 +55,67 @@ async def run_analysis_session(
         for tab in cached["tabs"]:
             sheet_id = str(tab.get("sheetId") or tab["name"])
             plan = _plan(tab, context_index.get_tab_profile(sid, sheet_id))
-            if plan is None:
-                continue
-            script, params = plan
-            kind = f"{KIND_PREFIX}{script}:{sheet_id}"
-            modified_at = tab.get("modifiedAt")
-            previous = existing.get(kind)
-            if (
-                previous and modified_at
-                and previous.get("modifiedAt") == modified_at
-                and previous.get("version") == SCRIPT_VERSION
-            ):
-                total["skipped"] += 1
-                continue
-            if total["calls"] >= MAX_CALLS_PER_RUN or failures >= MAX_CONSECUTIVE_FAILURES:
-                total["skipped"] += 1
-                continue
-            total["calls"] += 1
-            try:
-                result = await gas.call(
-                    f"sheet_{script}", {"spreadsheetId": sid, **params}
-                )
-                knowledge.add_note("tab", sid, kind, {
-                    "script": script, "version": SCRIPT_VERSION, "tab": tab["name"],
-                    "sheetId": sheet_id, "modifiedAt": modified_at, "analyzedAt": now,
-                    "result": result,
-                }, "system")
-                total["analyzed"] += 1
-                failures = 0
-            except Exception:
-                total["failed"] += 1
-                failures += 1
+            kind = f"{KIND_PREFIX}{plan[0]}:{sheet_id}" if plan else None
+            yield sid, tab, sheet_id, plan, kind, existing.get(kind)
+
+
+def _is_current(previous: dict | None, modified_at: str | None) -> bool:
+    return bool(
+        previous and modified_at
+        and previous.get("modifiedAt") == modified_at
+        and previous.get("version") == SCRIPT_VERSION
+    )
+
+
+def capability_coverage(registry, context_index, knowledge, source_ids: list[str]) -> dict:
+    """Betiklerin kapsamı (yalnızca sayılar): uygun, güncel analizli, bekleyen ve betiği olmayan büyük sekmeler."""
+    counts = {"eligibleTabs": 0, "analyzedTabs": 0, "pendingTabs": 0, "largeTabsWithoutScript": 0}
+    for _sid, tab, _sheet_id, plan, _kind, previous in _candidates(
+        registry, context_index, knowledge, source_ids
+    ):
+        if plan is None:
+            counts["largeTabsWithoutScript"] += int(
+                tab.get("dataRows", 0) >= MIN_LONG_TABLE_ROWS or tab.get("dataColumns", 0) > 100
+            )
+            continue
+        counts["eligibleTabs"] += 1
+        counts["analyzedTabs" if _is_current(previous, tab.get("modifiedAt")) else "pendingTabs"] += 1
+    return counts
+
+
+async def run_analysis_session(
+    gas, registry, context_index, knowledge, source_ids: list[str], *, now: float | None = None
+) -> dict:
+    """Uygun sekmeler için analiz betiklerini çalıştırır; sonucu `analysis:<betik>:<sekme>` notu yazar."""
+    now = time.time() if now is None else now
+    total = {"analyzed": 0, "skipped": 0, "failed": 0, "calls": 0}
+    failures = 0
+    for sid, tab, sheet_id, plan, kind, previous in _candidates(
+        registry, context_index, knowledge, source_ids
+    ):
+        if plan is None:
+            continue
+        script, params = plan
+        modified_at = tab.get("modifiedAt")
+        if _is_current(previous, modified_at):
+            total["skipped"] += 1
+            continue
+        if total["calls"] >= MAX_CALLS_PER_RUN or failures >= MAX_CONSECUTIVE_FAILURES:
+            total["skipped"] += 1
+            continue
+        total["calls"] += 1
+        try:
+            result = await gas.call(f"sheet_{script}", {"spreadsheetId": sid, **params})
+            knowledge.add_note("tab", sid, kind, {
+                "script": script, "version": SCRIPT_VERSION, "tab": tab["name"],
+                "sheetId": sheet_id, "modifiedAt": modified_at, "analyzedAt": now,
+                "result": result,
+            }, "system")
+            total["analyzed"] += 1
+            failures = 0
+        except Exception:
+            total["failed"] += 1
+            failures += 1
     return {"status": "completed", **total, "aiCalls": 0, "estimatedTokens": 0}
 
 

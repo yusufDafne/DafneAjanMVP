@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 
 from nora.modules.administration.admin_registry import AdminRegistryStore
 from nora.modules.monitoring import analysis_scripts
-from nora.modules.monitoring.analysis_scripts import _plan, run_analysis_session
+from nora.modules.monitoring.analysis_scripts import _plan, capability_coverage, run_analysis_session
 from nora.modules.monitoring.knowledge_notes import KnowledgeStore
 from nora.modules.monitoring.source_context_index import SheetContextIndex
 
@@ -105,6 +105,25 @@ class AnalysisScriptTests(unittest.IsolatedAsyncioTestCase):
         changed = await self.run_session()
         self.assertEqual((changed["analyzed"], self.gas.call.await_count), (1, 1))
         self.assertEqual(len(self.knowledge.analysis_facts(SID)), 2)  # sekme başına tek (en yeni) not
+
+    async def test_capability_coverage_counts_pending_analyzed_and_uncovered_tabs(self):
+        tabs = self.registry.cached_sheet_metadata(SID)["tabs"]
+        tabs.append({"name": "PROFILSIZ", "sheetId": "4", "rows": 9000, "columns": 5,
+                     "dataRows": 8000, "dataColumns": 3, "modifiedAt": MODIFIED})
+        self.registry.cache_sheet_metadata(SID, tabs)
+
+        def coverage():
+            return capability_coverage(
+                self.registry, self.context_index, self.knowledge, [SID]
+            )
+
+        self.assertEqual(coverage(), {
+            "eligibleTabs": 2, "analyzedTabs": 0, "pendingTabs": 2, "largeTabsWithoutScript": 1,
+        })
+        await self.run_session()
+        self.assertEqual(coverage(), {
+            "eligibleTabs": 2, "analyzedTabs": 2, "pendingTabs": 0, "largeTabsWithoutScript": 1,
+        })
 
     async def test_stops_after_consecutive_failures_and_records_no_note(self):
         self.gas.call.side_effect = RuntimeError("boom")

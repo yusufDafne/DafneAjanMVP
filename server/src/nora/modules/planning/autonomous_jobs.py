@@ -46,6 +46,7 @@ def build_idea_discovery_context(
     profile_findings: list[dict],
     metrics: dict,
     drive_summary: dict | None = None,
+    gas_capabilities: dict | None = None,
 ) -> dict:
     sheet_categories = {"data_quality", "schema_change", "tab_removed", "other"}
     severities = {"info", "warning", "critical"}
@@ -154,6 +155,13 @@ def build_idea_discovery_context(
                 )
         elif isinstance(status, str) and status in {"RUNNING", "FAILED"}:
             drive_inventory = {"status": status.lower()}
+    gas = _gas_capability_context(gas_capabilities)
+    # Bekleyen analiz sinyal değildir (keşiften sonra otomatik çalışır); yalnızca gerçek açık sinyaldir.
+    if gas["coverage"]["largeTabsWithoutScript"]:
+        signals.append({
+            "id": "gas:large_tab_without_script",
+            "count": gas["coverage"]["largeTabsWithoutScript"],
+        })
     return {
         "sheetFindings": {
             "openCount": sheet_count,
@@ -167,7 +175,24 @@ def build_idea_discovery_context(
         "availableDiscoverySignals": [signal["id"] for signal in signals],
         "metrics": safe_metrics,
         "driveInventory": drive_inventory,
+        "gasCapabilities": gas,
         "containsSourceContent": False,
+    }
+
+
+def _gas_capability_context(summary: dict | None) -> dict:
+    """GAS analiz betiklerinin kataloğu ve kapsam sayıları; kaynak adı/kimliği/kodu içermez."""
+    from nora.modules.monitoring.analysis_scripts import SCRIPT_CATALOG
+
+    coverage = summary if isinstance(summary, dict) else {}
+    return {
+        "analysisScripts": [
+            {"name": name, "measures": measures} for name, measures in SCRIPT_CATALOG.items()
+        ],
+        "coverage": {
+            field: _safe_count(coverage.get(field))
+            for field in ("eligibleTabs", "analyzedTabs", "pendingTabs", "largeTabsWithoutScript")
+        },
     }
 
 

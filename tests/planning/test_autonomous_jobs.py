@@ -71,6 +71,30 @@ class ProcurementQualityFindingTests(unittest.TestCase):
 
 
 class IdeaDiscoveryContextTests(unittest.TestCase):
+    def test_gas_capability_summary_adds_catalog_coverage_and_signals_without_source_data(self):
+        context = build_idea_discovery_context([], [], {}, None, {
+            "eligibleTabs": 5, "analyzedTabs": 3, "pendingTabs": 2, "largeTabsWithoutScript": 1,
+            "sourceName": "Private spreadsheet", "spreadsheetId": "private-id",
+        })
+
+        # bekleyen analiz kapsama yazılır ama sinyal değildir
+        self.assertEqual(context["availableDiscoverySignals"], ["gas:large_tab_without_script"])
+        self.assertEqual(context["gasCapabilities"]["coverage"], {
+            "eligibleTabs": 5, "analyzedTabs": 3, "pendingTabs": 2, "largeTabsWithoutScript": 1,
+        })
+        self.assertEqual(
+            [s["name"] for s in context["gasCapabilities"]["analysisScripts"]],
+            ["matrix_summary", "long_table_summary"],
+        )
+        self.assertNotIn("Private", str(context))
+        self.assertNotIn("private-id", str(context))
+        self.assertFalse(context["containsSourceContent"])
+
+    def test_gas_capability_signals_are_absent_when_nothing_is_pending(self):
+        context = build_idea_discovery_context([], [], {})
+        self.assertEqual(context["availableDiscoverySignals"], [])
+        self.assertEqual(context["gasCapabilities"]["coverage"]["pendingTabs"], 0)
+
     def test_only_safe_aggregates_and_allowlisted_signals_reach_generator(self):
         context = build_idea_discovery_context(
             [

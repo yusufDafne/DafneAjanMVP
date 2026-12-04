@@ -42,8 +42,8 @@ operatörün açık isteği ve ilgili proje güvenlik kuralları geçerlidir.
 ### Faz 4: Kontrollü GAS geliştirme ve self-healing
 
 - **Hedef:** Yeni GAS araçlarını güvenli biçimde hazırlama ve doğrulama.
-- Yeni modülleri yalnızca `gas_project/src/dynamic/` altında öner; sözdizimi,
-  güvenlik ve kapsam kontrollerini uygula.
+- Yeni modülleri kalıcı olarak `gas_project/src/modules/` altında geliştir (geçici
+  dinamik klasör yok); salt okuma sözleşmesi, test ve kapsam kontrollerini uygula.
 - Çekirdek dosyaları değiştirme/silme, hata halinde otomatik geri alma veya
   canlıya alma varsayılan olarak kapalı kalsın.
 - Her değişiklik izole ortamda test edilsin; `clasp push`/deploy ve geri alma
