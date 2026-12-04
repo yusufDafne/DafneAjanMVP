@@ -249,6 +249,8 @@ class MaintenanceStore:
             "manualIdeaEnabled": manual_idea_enabled,
             "discoveryEnabled": discovery_enabled,
             "ideaEnabled": idea_enabled,
+            # Yalnızca bilgi: kalite seansı keşif moduna bağlı çalışır, ayrı denetim yok.
+            "qualityEnabled": discovery_enabled,
             "windows": windows,
         }
 

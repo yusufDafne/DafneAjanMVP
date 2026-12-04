@@ -563,6 +563,54 @@ function renderOperationActivity(events) {
   }
 }
 
+const SESSION_LABELS = {discovery: 'Keşif ve kalite seansı', idea: 'Fikir seansı'};
+const SESSION_JOB_LABELS = {
+  sheet_template_index: 'tablo keşfi',
+  knowledge_deepen: 'bilgi derinleştirme',
+  knowledge_quality: 'not kalite kontrolü',
+  knowledge_analysis: 'GAS analiz betikleri',
+  idea_generation: 'fikir üretimi'
+};
+const SESSION_STATUS_LABELS = {
+  running: 'çalışıyor', ran: 'tamamlandı', failed: 'başarısız', skipped: 'atlandı'
+};
+
+async function refreshSessionActivity() {
+  const box = document.querySelector('#sessionActivity');
+  if (!IS_ADMIN || !box) return;
+  try {
+    const data = await adminRequest('/api/v1/admin/session-activity');
+    box.replaceChildren();
+    box.hidden = !data.runs.length;
+    if (!data.runs.length) return;
+    if (data.active.length) {
+      const head = document.createElement('div');
+      head.className = 'session-activity-head';
+      const spinner = document.createElement('span');
+      spinner.className = 'session-spinner';
+      spinner.setAttribute('aria-hidden', 'true');
+      const names = data.active.map((key) => SESSION_LABELS[key] || key).join(' · ');
+      head.append(spinner, document.createTextNode(`${names} sürüyor`));
+      box.appendChild(head);
+    }
+    for (const run of data.runs) {
+      const row = document.createElement('div');
+      row.className = 'session-activity-row';
+      row.dataset.status = run.status;
+      const when = new Date(run.startedAt * 1000).toLocaleTimeString();
+      const seconds = run.endedAt ? ` · ${Math.round(run.endedAt - run.startedAt)} sn` : '';
+      const why = run.skipReason || run.errorType ? ` · ${run.skipReason || run.errorType}` : '';
+      row.textContent =
+        `${when}  ${SESSION_LABELS[run.session] || run.session} · ` +
+        `${SESSION_JOB_LABELS[run.kind] || run.kind}: ` +
+        `${SESSION_STATUS_LABELS[run.status] || run.status}${seconds}${why}`;
+      box.appendChild(row);
+    }
+  } catch (error) {
+    box.hidden = true;
+  }
+}
+
 let operationActivityLoading = false;
 async function refreshOperationActivity() {
   const target = document.querySelector('#operationActivityFeed');
@@ -637,6 +685,7 @@ function renderSystemSummary(data) {
     ['Bakım modu', maintenance?.active ? 'Açık' : 'Kapalı'],
     ['Keşif modu', maintenance?.discoveryEnabled ? 'Açık' : 'Kapalı'],
     ['Fikir modu', maintenance?.ideaEnabled ? 'Açık' : 'Kapalı'],
+    ['Kalite modu', maintenance?.qualityEnabled ? 'Açık' : 'Kapalı'],
     ['Son güncelleme', new Date().toLocaleTimeString()]
   ];
   const target = document.querySelector('#system');
@@ -1106,7 +1155,8 @@ async function refreshMaintenanceControls() {
     document.querySelector('#operationalModeState').textContent =
       `Mesai dışı: ${data.offHours ? 'etkin' : 'kapalı'} · ` +
       `Keşif: ${data.discoveryEnabled ? 'etkin' : 'kapalı'} · ` +
-      `Fikir: ${data.ideaEnabled ? 'etkin' : 'kapalı'}`;
+      `Fikir: ${data.ideaEnabled ? 'etkin' : 'kapalı'} · ` +
+      `Kalite: ${data.qualityEnabled ? 'etkin' : 'kapalı'}`;
 
     const windows = document.querySelector('#maintenanceWindows');
     windows.replaceChildren();
@@ -1620,6 +1670,27 @@ function memoryDescriptionRow(source) {
   return row;
 }
 
+function memoryFinding(finding) {
+  const line = document.createElement('small');
+  line.style.display = 'block';
+  const label = document.createElement('span');
+  label.textContent = `⚠ Şüpheli: ${finding.reason} `;
+  const valid = document.createElement('button');
+  valid.type = 'button';
+  valid.className = 'compact-remove';
+  valid.textContent = 'Geçerli';
+  valid.addEventListener('click', async () => {
+    try {
+      await adminRequest(`/api/v1/admin/quality-findings/${finding.id}/valid`, 'POST');
+      await refreshAdminMemory();
+    } catch (error) {
+      label.textContent = `Bulgu güncellenemedi: ${error.message}`;
+    }
+  });
+  line.append(label, valid);
+  return line;
+}
+
 function memoryNotes(notes) {
   const list = document.createElement('div');
   for (const note of notes) {
@@ -1655,6 +1726,7 @@ function memoryNotes(notes) {
     });
     line.append(label, edit);
     list.appendChild(line);
+    if (note.finding) list.appendChild(memoryFinding(note.finding));
   }
   return list;
 }
@@ -1682,9 +1754,12 @@ async function refreshAdminMemory() {
       summary.textContent =
         `${source.displayName} · ${source.tabs.length} sayfa`;
       card.appendChild(summary);
-      const own = source.notes.filter((note) => !note.tab);
+      const tabNames = new Set(source.tabs.map((tab) => tab.name));
+      // Var olmayan sayfaya bağlı notlar da görünsün ki yönetici düzeltebilsin.
+      const own = source.notes.filter((note) => !note.tab || !tabNames.has(note.tab));
       const about = memoryDescriptionRow(source);
-      card.append(about, 
+      card.append(about,
+        ...source.findings.map(memoryFinding),
         memoryNotes(own),
         memoryNoteForm(source.spreadsheetId, null, 'Tablo hakkında not')
       );
@@ -2112,7 +2187,8 @@ if (IS_ADMIN) {
         ).value;
         const item = await adminRequest(
           `/api/v1/sheet-discovery/run?ai_review=${aiReview}` +
-            `&ai_intensity=${encodeURIComponent(aiIntensity)}`,
+            `&ai_intensity=${encodeURIComponent(aiIntensity)}` +
+            `&full_refresh=${document.querySelector('#sheetDiscoveryFullRefresh').checked}`,
           'POST'
         );
         localStorage.setItem(SHEET_INDEX_JOB_KEY, item.jobId);
@@ -2456,8 +2532,12 @@ if (IS_ADMIN) {
     );
   }
   refreshAiApiRequests();
+  refreshSessionActivity();
   window.setInterval(() => {
-    if (!document.hidden) refreshOperationActivity();
+    if (!document.hidden) {
+      refreshOperationActivity();
+      refreshSessionActivity();
+    }
   }, 5000);
   window.setInterval(() => {
     if (!document.hidden) refreshAiApiRequests();

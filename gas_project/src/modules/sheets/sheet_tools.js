@@ -20,7 +20,14 @@ function sheetGetMetadata(params) {
   return getSheetTabMetadata_(sheet);
 }
 
+// Ölçüm (2026-12-04): çağrı başına ≈3 sn sabit gecikme, hücre başına ≪1 ms.
+// Python tarafındaki PROFILE_BATCH_MAX_ROWS / PROFILE_BATCH_MAX_CELLS ile aynı kalmalı.
+const PROFILE_BATCH_MAX_ROWS = 5000;
+const PROFILE_BATCH_MAX_COLUMNS = 2000;
+const PROFILE_BATCH_MAX_CELLS = 250000;
+
 function sheetProfileBatch(params) {
+  const startedAt = Date.now();
   const spreadsheet = assertApprovedSpreadsheet(
     params.spreadsheetId,
     params.approvedSpreadsheetIds
@@ -29,28 +36,40 @@ function sheetProfileBatch(params) {
   const sheet = spreadsheet.getSheetByName(sheetName);
   if (!sheet) throw new Error('İzinli Spreadsheet içinde sekme bulunamadı');
 
+  const dataRows = sheet.getLastRow();
+  const dataColumns = sheet.getLastColumn();
+  // startColumn/columnCount yoksa eski davranış: ilk 100 sütun.
   const startRow = Number(params.startRow);
   const requestedRows = Number(params.rowCount);
+  const startColumn = params.startColumn === undefined ? 1 : Number(params.startColumn);
+  const requestedColumns = params.columnCount === undefined
+    ? Math.max(1, Math.min(dataColumns - startColumn + 1, 100))
+    : Number(params.columnCount);
   if (
     !Number.isInteger(startRow) ||
     startRow < 2 ||
     !Number.isInteger(requestedRows) ||
     requestedRows < 1 ||
-    requestedRows > 500
+    requestedRows > PROFILE_BATCH_MAX_ROWS ||
+    !Number.isInteger(startColumn) ||
+    startColumn < 1 ||
+    !Number.isInteger(requestedColumns) ||
+    requestedColumns < 1 ||
+    requestedColumns > PROFILE_BATCH_MAX_COLUMNS ||
+    requestedRows * requestedColumns > PROFILE_BATCH_MAX_CELLS
   ) {
     throw new Error('Profil aralığı geçersiz');
   }
 
-  const dataRows = sheet.getLastRow();
-  const dataColumns = sheet.getLastColumn();
-  const columnCount = Math.min(dataColumns, 100);
+  const columnCount = Math.max(0, Math.min(requestedColumns, dataColumns - startColumn + 1));
+  const openMs = Date.now() - startedAt;
   const rowCount = Math.min(requestedRows, Math.max(0, dataRows - startRow + 1));
   const headers = columnCount
-    ? sheet.getRange(1, 1, 1, columnCount).getDisplayValues()[0]
+    ? sheet.getRange(1, startColumn, 1, columnCount).getDisplayValues()[0]
     : [];
   const profiles = headers.map(function(header, index) {
     return {
-      index: index + 1,
+      index: startColumn + index,
       header: String(header || '').slice(0, 200),
       emptyCount: 0,
       errorCount: 0,
@@ -67,15 +86,20 @@ function sheetProfileBatch(params) {
     return {
       sheetName: sheetName,
       startRow: startRow,
+      startColumn: startColumn,
+      columnCount: columnCount,
       rowCount: 0,
       blankRows: 0,
       dataColumns: dataColumns,
-      columnsTruncated: dataColumns > columnCount,
-      columns: profiles
+      columnsTruncated: dataColumns > startColumn + columnCount - 1,
+      columns: profiles,
+      timingMs: { open: openMs, total: Date.now() - startedAt }
     };
   }
 
-  const values = sheet.getRange(startRow, 1, rowCount, columnCount).getValues();
+  const readStartedAt = Date.now();
+  const values = sheet.getRange(startRow, startColumn, rowCount, columnCount).getValues();
+  const readMs = Date.now() - readStartedAt;
   let blankRows = 0;
   values.forEach(function(row) {
     let hasValue = false;
@@ -108,11 +132,14 @@ function sheetProfileBatch(params) {
   return {
     sheetName: sheetName,
     startRow: startRow,
+    startColumn: startColumn,
+    columnCount: columnCount,
     rowCount: rowCount,
     blankRows: blankRows,
     dataColumns: dataColumns,
-    columnsTruncated: dataColumns > columnCount,
-    columns: profiles
+    columnsTruncated: dataColumns > startColumn + columnCount - 1,
+    columns: profiles,
+    timingMs: { open: openMs, read: readMs, total: Date.now() - startedAt }
   };
 }
 

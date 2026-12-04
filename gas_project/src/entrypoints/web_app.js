@@ -69,6 +69,8 @@ function handleGatewayPost_(e, context) {
       'monitor.sheet_scope.get': monitorSheetScope,
       'sheets.read_range': sheetReadRange,
       'sheets.date_summary': sheetGetDateSummary,
+      'sheets.matrix_summary': sheetMatrixSummary,
+      'sheets.long_table_summary': sheetLongTableSummary,
       'sheets.procurement.latest': procurementGetLatest,
       'sheets.procurement.quality_summary': procurementQualitySummary,
       'sheets.export_csv': sheetExportCsv,

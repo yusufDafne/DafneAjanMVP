@@ -162,3 +162,109 @@ test("Sheet profile batch still returns headers when there are no data rows", ()
     ["Email", "Status"],
   );
 });
+
+test("Sheet profile batch accepts large batches within the cell cap and reports timing", () => {
+  const rows = Array.from({length: 2500}, () => ["a", 1]);
+  const context = loadFunctions(
+    ["modules/sheets/sheet_tools.js"],
+    {
+      SpreadsheetApp: {
+        openById: () => ({
+          getSheetByName: () => ({
+            getLastRow: () => 2501,
+            getLastColumn: () => 2,
+            getRange: (row, col, count) => ({
+              getDisplayValues: () => [["A", "B"]],
+              getValues: () => rows.slice(0, count),
+            }),
+          }),
+        }),
+      },
+      Date,
+    },
+  );
+  const call = (rowCount) => context.sheetProfileBatch({
+    spreadsheetId: "approved-sheet-id",
+    approvedSpreadsheetIds: ["approved-sheet-id"],
+    sheetName: "Data",
+    startRow: 2,
+    rowCount,
+  });
+  const profile = call(2500);
+  assert.equal(profile.rowCount, 2500);
+  assert.equal(typeof profile.timingMs.total, "number");
+  assert.throws(() => call(5001), /Profil aralığı/);
+});
+
+test("Sheet profile batch rejects batches over the cell cap", () => {
+  const context = loadFunctions(
+    ["modules/sheets/sheet_tools.js"],
+    {
+      SpreadsheetApp: {
+        openById: () => ({
+          getSheetByName: () => ({
+            getLastRow: () => 10000,
+            getLastColumn: () => 100,
+            getRange: () => ({getDisplayValues: () => [new Array(100).fill("H")]}),
+          }),
+        }),
+      },
+      Date,
+    },
+  );
+  assert.throws(
+    () => context.sheetProfileBatch({
+      spreadsheetId: "approved-sheet-id",
+      approvedSpreadsheetIds: ["approved-sheet-id"],
+      sheetName: "Data",
+      startRow: 2,
+      rowCount: 3000,
+    }),
+    /Profil aralığı/,
+  );
+});
+
+test("Sheet profile batch reads column strips beyond 100 columns with absolute indexes", () => {
+  const calls = [];
+  const context = loadFunctions(
+    ["modules/sheets/sheet_tools.js"],
+    {
+      SpreadsheetApp: {
+        openById: () => ({
+          getSheetByName: () => ({
+            getLastRow: () => 4,
+            getLastColumn: () => 1000,
+            getRange: (row, col, rows, cols) => {
+              calls.push([row, col, rows, cols]);
+              return {
+                getDisplayValues: () => [Array.from({length: cols}, (_, i) => `H${col + i}`)],
+                getValues: () => Array.from({length: rows}, () => new Array(cols).fill("x")),
+              };
+            },
+          }),
+        }),
+      },
+      Date,
+    },
+  );
+  const call = (extra) => context.sheetProfileBatch(Object.assign({
+    spreadsheetId: "approved-sheet-id",
+    approvedSpreadsheetIds: ["approved-sheet-id"],
+    sheetName: "Data",
+    startRow: 2,
+    rowCount: 3,
+  }, extra));
+  const strip = call({startColumn: 501, columnCount: 500});
+  assert.equal(strip.dataColumns, 1000);
+  assert.equal(strip.columns.length, 500);
+  assert.equal(strip.columns[0].index, 501);
+  assert.equal(strip.columns[0].header, "H501");
+  assert.equal(strip.columns[499].index, 1000);
+  assert.deepEqual(calls[0], [1, 501, 1, 500]);
+  // eski çağrı biçimi: ilk 100 sütun
+  assert.equal(call({}).columns.length, 100);
+  // şerit son sütunda kısalır
+  assert.equal(call({startColumn: 991, columnCount: 100}).columns.length, 10);
+  assert.throws(() => call({startColumn: 1, columnCount: 2001}), /Profil aralığı/);
+  assert.throws(() => call({startColumn: 0, columnCount: 10}), /Profil aralığı/);
+});

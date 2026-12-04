@@ -3,15 +3,18 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+from contextlib import closing
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 
 from nora.modules.administration.admin_registry import AdminRegistryStore
+from nora.modules.monitoring import autonomous_discovery
 from nora.modules.monitoring.autonomous_discovery import (
     AutonomousSheetDiscoveryWorker,
+    _profile_plan,
     local_discovery_recommendation,
     _snapshot_from_csv,
     _validate_tab_metadata,
@@ -25,6 +28,11 @@ from nora.modules.monitoring.source_context_index import SheetContextIndex
 
 
 SPREADSHEET_ID = "abcdefghijklmnopqrstuvwx1234567890"
+
+
+def day_headers(count):
+    start = date(2026, 1, 1)
+    return [(start + timedelta(days=i)).strftime("%d.%m.%Y") for i in range(count)]
 MODIFIED_AT = "2026-11-30T00:00:00.000Z"
 
 
@@ -669,6 +677,8 @@ class AutonomousDiscoveryWorkerTests(unittest.IsolatedAsyncioTestCase):
                     "sheetName": "Operations",
                     "startRow": 2,
                     "rowCount": 2,
+                    "startColumn": 1,
+                    "columnCount": 2,
                 },
             ),
         )
@@ -890,6 +900,185 @@ class AutonomousDiscoveryWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("AgentPlans", findings[0]["plan_path"])
         self.worker.reviewer.assert_awaited_once()
         self.worker.notify_finding.assert_awaited_once()
+
+
+    def fake_gas(self, modified_at=MODIFIED_AT, data_rows=30601, data_columns=2,
+                 headers=None, filled_days=None):
+        """Metadata + şerit/blok destekli profil çağrılarını cevaplar; çağrılar self.calls'ta.
+
+        headers: mutlak sütun başlıkları; filled_days: sonrasındaki tarih sütunları boş.
+        """
+        self.calls = []
+        names = headers or ["Ad", "Saat"][:data_columns]
+
+        async def call(action, params):
+            self.calls.append((action, params))
+            if action == "sheet_get_metadata":
+                return [{
+                    "name": "PUANTAJ", "sheetId": "7", "rows": data_rows,
+                    "columns": data_columns, "dataRows": data_rows,
+                    "dataColumns": data_columns, "modifiedAt": modified_at,
+                    "headers": names[:100],
+                }]
+            rows = (
+                min(params["rowCount"], data_rows - params["startRow"] + 1)
+                if data_rows > 1 else 0
+            )
+            columns = []
+            for column in range(
+                params["startColumn"], params["startColumn"] + params["columnCount"]
+            ):
+                empty = rows if (filled_days is not None and column > filled_days) else 0
+                columns.append({
+                    "index": column, "header": names[column - 1], "emptyCount": empty,
+                    "errorCount": 0, "typeCounts": {"text": rows - empty} if rows - empty else {},
+                })
+            return {
+                "sheetName": "PUANTAJ", "startRow": params["startRow"],
+                "startColumn": params["startColumn"],
+                "columnCount": params["columnCount"], "rowCount": rows,
+                "blankRows": 0, "dataColumns": data_columns,
+                "columnsTruncated": False, "columns": columns,
+            }
+
+        self.gas.call.side_effect = call
+
+    def tab_context_text(self):
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            return connection.execute(
+                "SELECT context_text FROM sheet_tab_profiles WHERE spreadsheet_id = ?",
+                (SPREADSHEET_ID,),
+            ).fetchone()[0]
+
+    def profile_calls(self):
+        return [c for c in self.calls if c[0] == "sheet_profile_batch"]
+
+    async def test_second_admin_index_skips_unchanged_source_and_full_refresh_does_not(self):
+        self.fake_gas(data_rows=5)
+        first = await self.worker.run_template_index_job()
+        self.assertEqual((first["skippedSources"], len(self.profile_calls())), (0, 1))
+
+        second = await self.worker.run_template_index_job()
+        self.assertEqual(second["skippedSources"], 1)
+        self.assertEqual(second["skippedTabs"], 1)
+        self.assertEqual(second["skipReason"], "unchanged_since_last_profile")
+        self.assertEqual(len(self.profile_calls()), 1)  # yeni profil isteği yok
+        self.assertEqual(second["discoveryMetrics"]["run"]["profileCoveragePercent"], 100)
+
+        full = await self.worker.run_template_index_job(full_refresh=True)
+        self.assertEqual((full["skippedSources"], len(self.profile_calls())), (0, 2))
+
+    async def test_changed_file_time_is_profiled_again(self):
+        self.fake_gas(data_rows=5)
+        await self.worker.run_template_index_job()
+        self.fake_gas(modified_at="2026-12-02T00:00:00.000Z", data_rows=5)
+        changed = await self.worker.run_template_index_job()
+        self.assertEqual((changed["skippedSources"], len(self.profile_calls())), (0, 1))
+
+    async def test_large_batches_cut_requests_with_same_profile(self):
+        results = {}
+        for rows in (500, 2500):
+            with patch.object(autonomous_discovery, "PROFILE_BATCH_ROWS", rows):
+                self.fake_gas()
+                job = await self.worker.run_template_index_job(full_refresh=True)
+                results[rows] = (len(self.profile_calls()), job["profiledRows"])
+                self.assertEqual(job["status"], "completed")
+        self.assertEqual(results[500][1], results[2500][1])  # aynı veriden aynı sonuç
+        self.assertEqual(results[500][0], 62)
+        self.assertGreaterEqual(results[500][0] / results[2500][0], 4)
+
+    def test_profile_plan_respects_cell_budget_for_wide_and_long_tabs(self):
+        with patch.object(autonomous_discovery, "PROFILE_BATCH_ROWS", 2500):
+            rows, strips = _profile_plan(30601, 18)  # uzun-dar: yalnızca satır blokları
+            self.assertEqual((len(rows), strips), (13, [(1, 18)]))
+            rows, strips = _profile_plan(351, 1000)  # geniş matris: sütun şeritleri
+            self.assertEqual(rows, [(2, 350)])
+            self.assertEqual(strips, [(1, 714), (715, 286)])
+            for (_, r_count) in rows:
+                for (_, c_count) in strips:
+                    self.assertLessEqual(r_count * c_count, 250_000)
+            rows, strips = _profile_plan(1, 5000)  # yalnızca başlık satırı, sütun üst sınırı
+            self.assertEqual(rows, [(2, 1)])
+            self.assertEqual(sum(count for _, count in strips), 2000)
+
+    async def test_wide_matrix_is_profiled_beyond_100_columns_with_date_series(self):
+        static = [f"Alan{i}" for i in range(1, 13)]
+        days = day_headers(988)
+        self.fake_gas(data_rows=351, data_columns=1000, headers=static + days, filled_days=312)
+        job = await self.worker.run_template_index_job()
+
+        self.assertEqual(job["status"], "completed")
+        self.assertEqual(len(self.profile_calls()), 2)  # 350 satır x 1000 sütun, 2 şerit
+        tab_context = self.tab_context_text()
+        self.assertIn("988 günlük tarih serisi", tab_context)
+        self.assertIn("son dolu gün=", tab_context)
+        stored = self.registry.cached_sheet_metadata(SPREADSHEET_ID)["tabs"][0]
+        self.assertEqual(len(stored["headers"]), 100)  # GAS metadata başlıkları korunur
+
+        # değişmemiş geniş sekme ikinci keşifte atlanır
+        calls_before = len(self.profile_calls())
+        again = await self.worker.run_template_index_job()
+        self.assertEqual(again["skippedSources"], 1)
+        self.assertEqual(len(self.profile_calls()), calls_before)
+
+    async def test_row_growth_reads_only_new_rows_and_matches_full_profile(self):
+        later = "2026-12-02T00:00:00.000Z"
+        with patch.object(autonomous_discovery, "PROFILE_BATCH_ROWS", 2500):
+            self.fake_gas(data_rows=5001)
+            await self.worker.run_template_index_job()
+            self.assertEqual(len(self.profile_calls()), 2)
+
+            self.fake_gas(modified_at=later, data_rows=5601)
+            job = await self.worker.run_template_index_job()
+            calls = self.profile_calls()
+            self.assertEqual([(c[1]["startRow"], c[1]["rowCount"]) for c in calls], [(5002, 600)])
+            self.assertEqual((job["incrementalTabs"], job["fullTabs"]), (1, 0))
+            incremental_text = self.tab_context_text()
+            self.assertIn("Profil çıkarılan satır: 5600", incremental_text)
+            self.assertIn("Son büyüme yönü: rows (+600 satır, +0 sütun)", incremental_text)
+
+            self.fake_gas(modified_at="2026-12-03T00:00:00.000Z", data_rows=5601)
+            full = await self.worker.run_template_index_job(full_refresh=True)
+            self.assertEqual((full["incrementalTabs"], full["fullTabs"]), (0, 1))
+            self.assertEqual(self.tab_context_text(), incremental_text)  # aynı sonuç
+
+    async def test_incremental_falls_back_to_full_read_when_unsafe(self):
+        with patch.object(autonomous_discovery, "PROFILE_BATCH_ROWS", 2500):
+            self.fake_gas(data_rows=5001)
+            await self.worker.run_template_index_job()
+            # başlık değişti
+            self.fake_gas(modified_at="2026-12-02T00:00:00.000Z", data_rows=5601,
+                          headers=["Ad", "Mesai"])
+            job = await self.worker.run_template_index_job()
+            self.assertEqual((job["incrementalTabs"], job["fullTabs"]), (0, 1))
+            # son tam okuma çok eski
+            self.fake_gas(modified_at="2026-12-03T00:00:00.000Z", data_rows=5701,
+                          headers=["Ad", "Mesai"])
+            with patch.object(autonomous_discovery, "FULL_REFRESH_AFTER_SECONDS", -1):
+                job = await self.worker.run_template_index_job()
+            self.assertEqual((job["incrementalTabs"], job["fullTabs"]), (0, 1))
+
+    async def test_matrix_with_date_series_is_never_read_incrementally(self):
+        static = [f"Alan{i}" for i in range(1, 13)]
+        names = static + day_headers(88)
+        self.fake_gas(data_rows=51, data_columns=100, headers=names, filled_days=50)
+        await self.worker.run_template_index_job()
+        self.fake_gas(modified_at="2026-12-02T00:00:00.000Z", data_rows=61, data_columns=100,
+                      headers=names, filled_days=60)
+        job = await self.worker.run_template_index_job()
+        self.assertEqual((job["incrementalTabs"], job["fullTabs"]), (0, 1))
+
+    async def test_strips_and_single_call_give_same_profile(self):
+        static = [f"Alan{i}" for i in range(1, 13)]
+        days = day_headers(88)
+        profiles = []
+        for budget in (250_000, 3_000):  # 3.000 hücre: dar şeritler, çok çağrı
+            with patch.object(autonomous_discovery, "PROFILE_BATCH_MAX_CELLS", budget):
+                self.fake_gas(data_rows=201, data_columns=100, headers=static + days, filled_days=50)
+                await self.worker.run_template_index_job(full_refresh=True)
+            profiles.append((self.tab_context_text(), len(self.profile_calls())))
+        self.assertEqual(profiles[0][0], profiles[1][0])
+        self.assertGreater(profiles[1][1], profiles[0][1])
 
 
 if __name__ == "__main__":

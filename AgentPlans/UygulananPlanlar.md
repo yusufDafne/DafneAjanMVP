@@ -258,3 +258,38 @@ Bu dosya tamamlanıp doğrulanmış mini planların içeriklerini geçmiş olara
 - Tarih veya kullanıcı tarafından operatör eylemi olmadan aynı gece başarısız çalışması yeniden başlatılmaz.
 
 **Durum:** Uygulandı ve hedefli Python testleriyle doğrulandı. DB migrasyonu uygulama başlangıcında otomatik çalışır; mevcut yerel DB'de güvenli aktarım da doğrulanmıştır. Legacy JSONL kaynağı silinmedi.
+
+## 27 — Keşif sonrası kalite seansı: not ve açıklama doğrulaması
+
+- **Amaç:** Admin'in elle yazdığı tablo açıklaması, birim bilgisi ve sayfa/tablo notlarının gerçek sayfa adları ve sütun başlıklarıyla tutarlılığını keşiften sonra denetlemek.
+- **Kapsam:** Yalnızca metadata (sayfa adı, başlık); ham hücre değeri ve AI çağrısı yok. `monitoring/note_quality.py`, `knowledge_quality` kuyruk işi, `DiscoverySessionScheduler` zinciri, admin hafıza kartı.
+- **Uygulama:** Kalite seansı yalnızca son `sheet_template_index` işi `completed` olduktan sonra ve keşif modu (bakım/çalışma saati kuralları) açıkken kuyruğa girer; günlük üst sınır 4. Var olmayan sayfaya bağlı not (`missing_tab`, ad değişmiş olabilir ipucuyla), sayfa/başlıklarda bulunmayan ifade (`unknown_reference`) ve notun son düzenlemesinden sonra başlık yapısı değişen sayfa (`stale_structure`) `quality_finding` notu olarak yazılır. Notlar otomatik değişmez; bulgu admin panelinde ilgili notun yanında gerekçesiyle görünür, "Geçerli" işaretlenen veya not düzenlenince çözülen bulgu aynı metin için yeniden üretilmez. Şüpheli notlar ajanın bağlamında `suspect` gerekçesiyle gelir (sabit ağırlık puanı yok). Kaynak başına `quality_stats` notu ve iş sonucu yeni/çözülen/açık/geçerli sayısı ile AI çağrı/token bütçesini (0/0) taşır. Admin panelinde canlı seans akışı ve "Kalite modu" göstergesi eklendi.
+- **Doğrulama:** `tests/monitoring/test_note_quality.py`, `tests/planning/test_discovery_session.py`, `tests/api/test_session_activity.py` geçti.
+- **Kabul ölçütü notu:** Çelişki kontrolü yalnızca tırnak içi ifadelere ve "X sütunu" kalıbına bakar; anlamsal çelişki ve "aynı tablo için çelişen iki not" ile "sorgu sonuçsuz kaldı" sinyali ayrı bir AI incelemesi gerektirir ve uygulanmadı.
+- **Durum:** Uygulandı
+
+## 28 — GAS istek optimizasyonu (kısmen) ve sütun şeridi / tarih serisi profili
+
+- **Amaç:** Değişmeyen kaynakları atlamak, batch'i ölçüme göre büyütmek ve 100 sütunluk kör noktayı kapatarak geniş puantaj/mesai matrislerini (A–L özlük, M'den tarihler) ve uzun puantaj tablosunu doğru profillemek.
+- **Uygulama:** Admin keşfi dosya zamanı + sekme imzası + kayıtlı profil aynıysa kaynağı atlar (`fullRefresh` ile zorlanır; atlanan sayı/neden iş sonucunda). Profil çağrıları tek hücre bütçesinden (250.000) satır bloğu × sütun şeridi olarak planlanır (`_profile_plan`, varsayılan 2.500 satır, 2.000 sütuna kadar). GAS `sheet_profile_batch` `startColumn`/`columnCount` ve `timingMs` taşır. Başlığı tarih olan ardışık ≥7 sütun, sekme adına bakmadan tek `tarih sütunları` serisine indirgenir (ilk/son tarih, gün sayısı, son dolu gün); seri sütunu günlük büyümede uyumsuzluk üretmez. GAS @40 dağıtıldı.
+- **Ölçüm:** Çağrı süresi büyük ölçüde sabit (`openById` ≈ 4–5 sn); 500→5.000 satır çağrı süresini yalnızca 1–2 sn artırdı. 30.592 satırlık sekme 62 yerine 13 çağrı. Gerçek 399×499 matris tek çağrıda ≈12 sn'de, tarih serisi 2025-09-01–2026-12-31 (487 gün, son dolu 2026-12-03) olarak profillendi; önceden yalnızca ilk 100 sütun görünüyordu.
+- **Doğrulama:** `tests/monitoring/test_sheet_discovery.py`, `tests/monitoring/test_source_context_index.py`, GAS `npm test` (54) geçti.
+- **Uygulanmayanlar:** Çok sekmeli tek çağrı, sekme düzeyinde imza, paralellik; artımlı (yalnızca yeni şerit/blok) okuma ve büyüme yönünün hafızaya yazılması; `matrix_summary`/`long_table_summary` betik kataloğu; fikir bağlamına GAS yetenek özeti. Deneme anahtarının iptali operatörde.
+- **Durum:** Uygulandı (kapsamdaki profil/okuma yolu)
+
+## 29 — Artımlı profil okuma ve büyüme yönü hafızası
+
+- **Amaç:** Değişen kaynakta tabloyu baştan okumak yerine yalnızca eklenen kısmı okumak; tablonun büyüme yönünü hafızada tutmak.
+- **Uygulama:** Sütun sayısı/başlıkları aynı, satır sayısı artmış, tarih serisi olmayan tablolarda yalnızca yeni satırlar şerit/blok planıyla okunur ve kayıtlı profile eklenir (`merge_profile_increment`); yapı uyuşmazsa aynı çalışmada tam okumaya döner. Son tam okumadan 7 gün sonra veya `fullRefresh` ile tam okuma yapılır. Matris (tarih serili) sekmeler her zaman tam okunur; çünkü günler mevcut satırlara yazılarak dolar ve artımlı okuma bunu kaçırır (zaten 1–2 çağrı). Profil `growth` (rows/columns/both, eklenen sayılar) ve `fullProfiledAt` taşır; bağlam metninde "Son büyüme yönü" görünür. İş sonucunda `incrementalTabs`/`fullTabs`.
+- **Bilinen sınır:** Mevcut satırların sonradan düzenlenmesi artımlı okumada görülmez; boş/hata sayıları kayıtlı orandan geri çıkarıldığı için küçük yuvarlama sapması olur. Haftalık tam okuma bunu sıfırlar.
+- **Doğrulama:** `tests/monitoring/test_sheet_discovery.py` (artımlı sonuç tam okumayla aynı; başlık değişimi, eski tam okuma ve matriste tam okumaya dönüş).
+- **Durum:** Uygulandı
+
+## 30 — GAS analiz betikleri: `matrix_summary` ve `long_table_summary`
+
+- **Amaç:** Yoğun tablolarda ham veri çekmek ve AI'a vermek yerine analizi GAS içinde çalıştırıp küçük, ham hücre içermeyen sonucu hafızaya yazmak.
+- **Uygulama:** GAS `sheets.matrix_summary` (başlıklardan tarih serisini bulur; satır sayısı, dolu hücre, değer türleri, toplam/min/max, kısa kod sıklığı, son dolu gün, boş günler, son günler ve aylık özet) ve `sheets.long_table_summary` (sütun başına boş/tür/aralık/çeşitlilik, düşük çeşitlilikli sütunlarda kod sıklığı, isteğe bağlı aylık satır/toplam). Salt okuma, çağrı başına 1.000.000 hücre sınırı. Python `analysis_scripts.py` betiği sekme profilinden seçer (tarih serisi → matris, ≥1000 satır → uzun tablo), sonucu `analysis:<betik>:<sekme>` notu yazar, dosya zamanı ve betik sürümü aynıysa atlar; `knowledge_analysis` işi keşif sonrası zincire bağlandı (günlük 4, çalışma başına ≤12 çağrı). Sohbet kaynak araması sonuca `measuredFacts` satırları ekler. Admin panelinde seans akışı etiketi eklendi. GAS @41 dağıtıldı.
+- **Ölçüm (gerçek veri):** 400×499 matris ≈12 sn (son dolu gün 2026-12-03, 341 personel satırı, 16 aylık özet, ≈2,8 KB sonuç); 30.592×18 uzun tablo ≈46 sn (≈5,6 KB sonuç).
+- **Doğrulama:** GAS `npm test` (58), `tests/monitoring/test_analysis_scripts.py`, `tests/planning/test_discovery_session.py`; tüm Python testleri (338) geçti. Eskiyen iki test (`test_critical_notifications`, `test_agent_identity_email`) güncel davranışa göre düzeltildi.
+- **Uygulanmayanlar:** Betik kataloğunun fikir üretimi bağlamına yetenek özeti olarak girmesi; katalog dışı betik taslağı (`src/dynamic/`) ve salt-okuma doğrulamasının sıkılaştırılması; mesai-puantaj çapraz kontrolü; sohbet aracı olarak doğrudan çağrı (yalnızca hafıza yoluyla).
+- **Durum:** Uygulandı

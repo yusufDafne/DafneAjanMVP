@@ -87,6 +87,7 @@
           </select>
           <input id="operationDateFilter" type="date" aria-label="Tarih" />
         </div>
+        <div id="sessionActivity" class="session-activity" aria-live="polite" hidden></div>
         <div id="operationActivityFeed" class="operation-feed" aria-live="polite">
           Sistem hareketleri yükleniyor...
         </div>
@@ -115,6 +116,10 @@
         <label>
           <input id="sheetDiscoveryAiReview" type="checkbox" checked>
           Bu keşif isteğinde AI ile bağlam notları üret (ham hücreler gönderilmez)
+        </label>
+        <label>
+          <input id="sheetDiscoveryFullRefresh" type="checkbox">
+          Tam yenile: değişmemiş kaynakları da baştan profille
         </label>
         <label for="sheetDiscoveryAiIntensity">
           AI inceleme yoğunluğu

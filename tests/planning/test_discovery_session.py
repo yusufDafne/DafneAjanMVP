@@ -32,7 +32,10 @@ class DiscoverySessionSchedulerTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def complete_all(self):
-        for kind in ("idea_generation", "sheet_template_index", "knowledge_deepen"):
+        for kind in (
+            "idea_generation", "sheet_template_index", "knowledge_deepen", "knowledge_quality",
+            "knowledge_analysis",
+        ):
             item = self.queue.latest_active(kind)
             if item:
                 claimed = self.queue.claim_next("t", lease_seconds=60)
@@ -78,6 +81,20 @@ class DiscoverySessionSchedulerTests(unittest.TestCase):
         self.complete_all()
         result = self.scheduler.tick(now=time.time() + 1000)
         self.assertEqual(result["skipped"]["idea_generation"], "daily_cap")
+
+
+    def test_quality_runs_only_after_completed_discovery(self):
+        base = time.time()
+        first = self.scheduler.tick(now=base)  # keşif işleri aktifken kalite beklemeli
+        self.assertEqual(first["skipped"]["knowledge_quality"], "already_active")
+        self.complete_all()
+        enqueued = self.scheduler.tick(now=base + 5)["enqueued"]
+        self.assertIn("knowledge_quality", enqueued)
+        self.assertIn("knowledge_analysis", enqueued)  # aynı keşfin ikinci son aşaması
+        self.complete_all()
+        again = self.scheduler.tick(now=base + 10)
+        self.assertEqual(again["skipped"]["knowledge_quality"], "gap")
+        self.assertEqual(again["skipped"]["knowledge_analysis"], "gap")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,9 @@
 import hashlib
 import json
+import re
 import sqlite3
 import time
+from datetime import datetime
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -11,6 +13,43 @@ from nora.platform.database.schema import ensure_schema
 
 
 MAX_PROFILE_JSON_CHARS = 100_000
+# GAS sheet_tools.js içindeki PROFILE_BATCH_MAX_ROWS ile aynı kalmalı.
+PROFILE_BATCH_MAX_ROWS = 5000
+# GAS PROFILE_BATCH_MAX_COLUMNS ile aynı kalmalı; üstündeki sütunlar profillenmez.
+PROFILE_MAX_COLUMNS = 2000
+# Saklanan profildeki en fazla sütun (tarih serisi tek sütun sayılır).
+MAX_STORED_COLUMNS = 100
+MIN_DATE_SERIES = 7
+DATE_SERIES_HEADER = "tarih sütunları"
+
+
+def parse_profile_date(value: str) -> str | None:
+    text = value.strip()
+    iso_match = re.match(r"^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])", text)
+    if iso_match:
+        try:
+            return datetime.strptime(
+                "-".join(iso_match.groups()), "%Y-%m-%d"
+            ).date().isoformat()
+        except ValueError:
+            return None
+    localized_match = re.fullmatch(r"(\d{1,2})[./-](\d{1,2})[./-](\d{4})", text)
+    if localized_match:
+        day, month, year = (int(part) for part in localized_match.groups())
+        try:
+            return datetime(year, month, day).date().isoformat()
+        except ValueError:
+            return None
+    javascript_date_match = re.match(
+        r"^[A-Za-z]{3} ([A-Za-z]{3}) (\d{1,2}) (\d{4})\b", text
+    )
+    if javascript_date_match:
+        month, day, year = javascript_date_match.groups()
+        try:
+            return datetime.strptime(f"{day} {month} {year}", "%d %b %Y").date().isoformat()
+        except ValueError:
+            return None
+    return None
 MAX_SOURCE_CONTEXT_JSON_CHARS = 200_000
 MAX_COLUMN_CONTEXT_CHARS = 600
 MAX_TAB_CONTEXT_CHARS = 24_000
@@ -182,6 +221,14 @@ def column_context_text(column: dict) -> str:
     empty_rate = _rate(column.get("emptyRate", 0))
     error_rate = _rate(column.get("errorRate", 0))
     mixed = bool(column.get("mixedTypes"))
+    series = column.get("series")
+    if isinstance(series, dict):
+        return (
+            f"{header[:200]}: {series['count']} günlük tarih serisi "
+            f"({series['firstDate']} – {series['lastDate']}), "
+            f"son dolu gün={series['lastFilledDate'] or 'yok'}, "
+            f"boş=%{empty_rate * 100:.1f}."
+        )[:MAX_COLUMN_CONTEXT_CHARS]
     description = (
         f"{header[:200]}: tür={inferred_type}"
         f"{' (karma)' if mixed else ''}, boş=%{empty_rate * 100:.1f}, "
@@ -217,8 +264,14 @@ def build_tab_context(tab_name: str, profile: dict) -> str:
     protection_count = profile.get("protectionCount")
     if isinstance(protection_count, int):
         context += f" Koruma kapsamı sayısı: {protection_count}."
+    growth = profile.get("growth")
+    if isinstance(growth, dict) and growth.get("direction") not in (None, "none"):
+        context += (
+            f" Son büyüme yönü: {growth['direction']} "
+            f"(+{growth.get('rowsAdded', 0)} satır, +{growth.get('columnsAdded', 0)} sütun)."
+        )
     if profile.get("columnsTruncated"):
-        context += " İlk 100 kolon profillendi; kalan kolonlar kapsam dışında."
+        context += " Kolonların bir kısmı profillenmedi (sütun üst sınırı aşıldı)."
     if not profile.get("headersComplete", False):
         context += " Başlıklar eksik veya doğrulanamadı."
     if details:
@@ -300,6 +353,17 @@ def _profile_mismatches(previous: dict, current: dict) -> list[dict]:
             changes.append("header_changed")
         if str(old.get("inferredType")) != str(column.get("inferredType")):
             changes.append("inferred_type_changed")
+        if column.get("series"):
+            # Seriye her gün yeni sütun eklenir; oran/dağılım değişimi uyumsuzluk sayılmaz.
+            if changes:
+                mismatches.append({
+                    "columnIndex": index,
+                    "header": str(column.get("header") or "")[:200],
+                    "changes": changes,
+                    "previous": {"type": old.get("inferredType")},
+                    "current": {"type": column.get("inferredType")},
+                })
+            continue
         old_error = _rate(old.get("errorRate", 0))
         new_error = _rate(column.get("errorRate", 0))
         if new_error - old_error >= 0.05:
@@ -348,32 +412,104 @@ def _profile_mismatches(previous: dict, current: dict) -> list[dict]:
     return mismatches
 
 
-def aggregate_profile_batches(tab: dict, batches: list[dict]) -> dict:
+def _int(value: object, minimum: int = 0) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and value >= minimum
+
+
+def _finish_column(column: dict, rows: int, cells: int) -> dict:
+    type_counts = column["typeCounts"]
+    value_types = [
+        name for name, count in type_counts.items()
+        if count > 0 and name != "error"
+    ]
+    if len(value_types) > 1:
+        inferred_type = "mixed"
+    elif value_types:
+        inferred_type = value_types[0]
+    elif type_counts.get("error", 0):
+        inferred_type = "error"
+    else:
+        inferred_type = "empty"
+    return {
+        "index": column["index"],
+        "header": column["header"] or "",
+        "typeCounts": type_counts,
+        "inferredType": inferred_type,
+        "emptyRate": column["emptyCount"] / cells if cells else 0,
+        "errorRate": column["errorCount"] / cells if cells else 0,
+        "mixedTypes": len(value_types) > 1,
+    }
+
+
+def _collapse_date_series(raw_columns: list[dict], rows: int) -> list[dict]:
+    """Başlığı tarih olan en uzun ardışık sütun dizisini (>= MIN_DATE_SERIES) tek sütuna indirger.
+
+    Statik/tarih sınırı sekme adına değil başlıklara bakar; her keşifte yeniden bulunur.
+    """
+    dates = [parse_profile_date(c["header"] or "") for c in raw_columns]
+    best = (0, 0)
+    start = None
+    for position in range(len(dates) + 1):
+        if position < len(dates) and dates[position] is not None:
+            start = position if start is None else start
+            continue
+        if start is not None and position - start > best[1] - best[0]:
+            best = (start, position)
+        start = None
+    if best[1] - best[0] < MIN_DATE_SERIES:
+        return [_finish_column(c, rows, rows) for c in raw_columns]
+
+    run = raw_columns[best[0]:best[1]]
+    merged = {
+        "index": 0, "header": DATE_SERIES_HEADER, "emptyCount": 0,
+        "errorCount": 0, "typeCounts": {},
+    }
+    for column in run:
+        merged["emptyCount"] += column["emptyCount"]
+        merged["errorCount"] += column["errorCount"]
+        for name, count in column["typeCounts"].items():
+            merged["typeCounts"][name] = merged["typeCounts"].get(name, 0) + count
+    group = _finish_column(merged, rows, rows * len(run))
+    run_dates = dates[best[0]:best[1]]
+    filled = [
+        date for date, column in zip(run_dates, run)
+        if rows and column["emptyCount"] < rows
+    ]
+    group["series"] = {
+        "firstColumn": run[0]["index"],
+        "lastColumn": run[-1]["index"],
+        "count": len(run),
+        "firstDate": min(run_dates),
+        "lastDate": max(run_dates),
+        "lastFilledDate": max(filled) if filled else None,
+    }
+    before = [_finish_column(c, rows, rows) for c in raw_columns[:best[0]]]
+    after = [_finish_column(c, rows, rows) for c in raw_columns[best[1]:]]
+    return before + [group] + after
+
+
+def aggregate_profile_batches(tab: dict, batches: list[dict], first_row: int = 2) -> dict:
+    """Satır blokları x sütun şeritleri halinde gelen parçaları tek sekme profiline birleştirir.
+
+    shortcut: tamamen boş satır sayısı, bir satır bloğunu kapsayan şeritler arasındaki en küçük
+    değerdir (gerçek değere üst sınır); tek şeritte tam doğrudur.
+    first_row > 2 ise yalnızca o satırdan sonuna kadar olan (artımlı) bölümü kapsar.
+    """
     data_rows = tab.get("dataRows", 0)
     data_columns = tab.get("dataColumns", 0)
-    if (
-        isinstance(data_rows, bool)
-        or not isinstance(data_rows, int)
-        or data_rows < 0
-        or isinstance(data_columns, bool)
-        or not isinstance(data_columns, int)
-        or data_columns < 0
-    ):
+    if not _int(data_rows) or not _int(data_columns):
         raise ValueError("Sekme boyutları geçersiz")
-    expected_rows = max(data_rows - 1, 0)
-    expected_columns = min(data_columns, 100)
-    sampled_rows = 0
-    blank_rows = 0
+    expected_rows = max(data_rows - first_row + 1, 0)
+    expected_columns = min(data_columns, PROFILE_MAX_COLUMNS)
     aggregate_columns = [
         {
-            "index": index,
-            "header": None,
-            "emptyCount": 0,
-            "errorCount": 0,
-            "typeCounts": {},
+            "index": index, "header": None, "emptyCount": 0, "errorCount": 0,
+            "typeCounts": {}, "rows": 0,
         }
         for index in range(1, expected_columns + 1)
     ]
+    block_rows: dict[int, int] = {}
+    block_blank: dict[int, int] = {}
 
     for batch in batches:
         if not isinstance(batch, dict):
@@ -381,44 +517,49 @@ def aggregate_profile_batches(tab: dict, batches: list[dict]) -> dict:
         row_count = batch.get("rowCount")
         batch_blank_rows = batch.get("blankRows")
         columns = batch.get("columns")
+        start_row = batch.get("startRow")
+        start_column = batch.get("startColumn", 1)
         if (
-            isinstance(row_count, bool)
-            or not isinstance(row_count, int)
-            or row_count < 0
-            or isinstance(batch_blank_rows, bool)
-            or not isinstance(batch_blank_rows, int)
-            or not 0 <= batch_blank_rows <= row_count
+            not _int(row_count)
+            or not _int(batch_blank_rows)
+            or batch_blank_rows > row_count
+            or not _int(start_row, first_row)
+            or not _int(start_column, 1)
             or not isinstance(columns, list)
-            or len(columns) != expected_columns
+            or start_column + len(columns) - 1 > expected_columns
         ):
             raise ValueError("Kolon profili kapsam sayıları geçersiz")
-        if row_count > 500:
-            raise ValueError("Tek profil partisi 500 satırı aşamaz")
-        sampled_rows += row_count
-        blank_rows += batch_blank_rows
+        if row_count > PROFILE_BATCH_MAX_ROWS:
+            raise ValueError(
+                f"Tek profil partisi {PROFILE_BATCH_MAX_ROWS} satırı aşamaz"
+            )
+        if block_rows.setdefault(start_row, row_count) != row_count:
+            raise ValueError("Aynı satır bloğu için şeritler farklı satır sayısı döndürdü")
+        block_blank[start_row] = min(
+            block_blank.get(start_row, batch_blank_rows), batch_blank_rows
+        )
         for position, raw_column in enumerate(columns):
             if not isinstance(raw_column, dict):
                 raise ValueError("Kolon profili nesne olmalıdır")
-            expected_index = position + 1
+            expected_index = start_column + position
             if raw_column.get("index") != expected_index:
                 raise ValueError("Kolon profili sırası beklenenden farklı")
             header = raw_column.get("header")
             if not isinstance(header, str) or len(header) > 200:
                 raise ValueError("Kolon başlığı geçersiz")
-            target = aggregate_columns[position]
+            target = aggregate_columns[expected_index - 1]
             if target["header"] is not None and target["header"] != header:
                 raise ValueError("Profil partileri arasında kolon başlığı değişti")
             target["header"] = header
+            target["rows"] += row_count
             empty_count = raw_column.get("emptyCount")
             error_count = raw_column.get("errorCount")
             type_counts = raw_column.get("typeCounts")
             if (
-                isinstance(empty_count, bool)
-                or not isinstance(empty_count, int)
-                or not 0 <= empty_count <= row_count
-                or isinstance(error_count, bool)
-                or not isinstance(error_count, int)
-                or not 0 <= error_count <= row_count - empty_count
+                not _int(empty_count)
+                or empty_count > row_count
+                or not _int(error_count)
+                or error_count > row_count - empty_count
                 or not isinstance(type_counts, dict)
             ):
                 raise ValueError("Kolon sayımları geçersiz")
@@ -426,9 +567,7 @@ def aggregate_profile_batches(tab: dict, batches: list[dict]) -> dict:
             for type_name, count in type_counts.items():
                 if (
                     type_name not in {"text", "number", "date", "boolean", "error"}
-                    or isinstance(count, bool)
-                    or not isinstance(count, int)
-                    or count < 0
+                    or not _int(count)
                 ):
                     raise ValueError("Kolon veri türü sayımı geçersiz")
                 clean_counts[type_name] = count
@@ -443,50 +582,70 @@ def aggregate_profile_batches(tab: dict, batches: list[dict]) -> dict:
                     target["typeCounts"].get(type_name, 0) + count
                 )
 
+    sampled_rows = sum(block_rows.values())
+    blank_rows = sum(block_blank.values())
     if sampled_rows != expected_rows:
         raise ValueError(
             f"Profil kapsamı eksik: {sampled_rows}/{expected_rows} satır"
         )
-    columns = []
-    for column in aggregate_columns:
-        type_counts = column["typeCounts"]
-        value_types = [
-            type_name
-            for type_name, count in type_counts.items()
-            if count > 0 and type_name != "error"
-        ]
-        if len(value_types) > 1:
-            inferred_type = "mixed"
-        elif value_types:
-            inferred_type = value_types[0]
-        elif type_counts.get("error", 0):
-            inferred_type = "error"
-        else:
-            inferred_type = "empty"
-        columns.append({
-            "index": column["index"],
-            "header": column["header"] or "",
-            "typeCounts": type_counts,
-            "inferredType": inferred_type,
-            "emptyRate": (
-                column["emptyCount"] / sampled_rows if sampled_rows else 0
-            ),
-            "errorRate": (
-                column["errorCount"] / sampled_rows if sampled_rows else 0
-            ),
-            "mixedTypes": len(value_types) > 1,
-        })
+    if any(c["header"] is None or c["rows"] != expected_rows for c in aggregate_columns):
+        raise ValueError("Profil kapsamı eksik: bazı sütunlar okunmadı")
 
+    columns = _collapse_date_series(aggregate_columns, sampled_rows)
+    truncated = data_columns > expected_columns or len(columns) > MAX_STORED_COLUMNS
+    columns = columns[:MAX_STORED_COLUMNS]
+    for position, column in enumerate(columns, start=1):
+        column["index"] = position
     return {
         "sampledRows": sampled_rows,
         "blankRows": blank_rows,
         "blankRate": blank_rows / sampled_rows if sampled_rows else 0,
-        "columnsTruncated": data_columns > expected_columns,
+        "columnsTruncated": truncated,
         "headersComplete": (
-            len(columns) == expected_columns
-            and data_columns <= expected_columns
-            and all(column["header"].strip() for column in columns)
+            not truncated and all(column["header"].strip() for column in columns)
         ),
+        "columns": columns,
+    }
+
+
+def merge_profile_increment(old: dict, new: dict) -> dict | None:
+    """Kayıtlı profile, sonradan eklenen satırların profilini ekler; yapı farklıysa None.
+
+    Yalnızca satır eklenmesini kapsar (var olan satırların değiştiği varsayılmaz) ve tarih
+    serisi içeren profillerde kullanılmaz: matriste günler mevcut satırlara yazılarak dolar.
+    shortcut: boş/hata sayıları 4 basamaklı kayıtlı orandan geri çıkarılır (küçük yuvarlama
+    sapması); aralıklı tam yenileme (FULL_REFRESH_AFTER_SECONDS) bunu sıfırlar.
+    """
+    old_columns, new_columns = old.get("columns", []), new.get("columns", [])
+    if (
+        len(old_columns) != len(new_columns)
+        or old.get("columnsTruncated") != new.get("columnsTruncated")
+        or any(c.get("series") for c in (*old_columns, *new_columns))
+        or any(
+            o.get("header") != n.get("header") or o.get("index") != n.get("index")
+            for o, n in zip(old_columns, new_columns)
+        )
+    ):
+        return None
+    old_rows, new_rows = int(old["sampledRows"]), int(new["sampledRows"])
+    rows = old_rows + new_rows
+    columns = []
+    for o, n in zip(old_columns, new_columns):
+        counts = dict(o.get("typeCounts", {}))
+        for name, count in n.get("typeCounts", {}).items():
+            counts[name] = counts.get(name, 0) + count
+        columns.append(_finish_column({
+            "index": o["index"], "header": o["header"], "typeCounts": counts,
+            "emptyCount": round(o["emptyRate"] * old_rows) + round(n["emptyRate"] * new_rows),
+            "errorCount": round(o["errorRate"] * old_rows) + round(n["errorRate"] * new_rows),
+        }, rows, rows))
+    blank_rows = int(old["blankRows"]) + int(new["blankRows"])
+    return {
+        "sampledRows": rows,
+        "blankRows": blank_rows,
+        "blankRate": blank_rows / rows if rows else 0,
+        "columnsTruncated": bool(new.get("columnsTruncated")),
+        "headersComplete": bool(old.get("headersComplete") and new.get("headersComplete")),
         "columns": columns,
     }
 
@@ -496,6 +655,15 @@ class SheetContextIndex:
         self.db_path = Path(db_path) if db_path else DATABASE_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         ensure_schema(self.db_path)
+
+    def get_tab_profile(self, spreadsheet_id: str, sheet_id: str) -> dict | None:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            row = connection.execute(
+                "SELECT profile_json FROM sheet_tab_profiles "
+                "WHERE spreadsheet_id = ? AND sheet_id = ?",
+                (spreadsheet_id, sheet_id),
+            ).fetchone()
+        return json.loads(row[0]) if row else None
 
     def save_tab_profile(
         self,
@@ -563,6 +731,21 @@ class SheetContextIndex:
                 "errorRate": error_rate,
                 "mixedTypes": bool(raw_column.get("mixedTypes")),
             }
+            series = raw_column.get("series")
+            if isinstance(series, dict):
+                column["series"] = {
+                    key: (
+                        _bounded_text(str(series.get(key) or ""), 20, "Seri tarihi") or None
+                        if key.endswith("Date")
+                        else series[key]
+                    )
+                    for key in (
+                        "firstColumn", "lastColumn", "count",
+                        "firstDate", "lastDate", "lastFilledDate",
+                    )
+                }
+                if not all(_int(column["series"][k], 1) for k in ("firstColumn", "lastColumn", "count")):
+                    raise ValueError("Tarih serisi bilgisi geçersiz")
             column["contextText"] = column_context_text(column)
             columns.append(column)
 
@@ -598,6 +781,18 @@ class SheetContextIndex:
             "accessStatus": str(tab.get("accessStatus") or "accessible"),
             "columns": columns,
         }
+        # Okuma yöntemi ve büyüme geçmişi hafızası; parmak izine girmez.
+        full_at = profile.get("fullProfiledAt")
+        if isinstance(full_at, (int, float)) and not isinstance(full_at, bool):
+            clean_profile["fullProfiledAt"] = float(full_at)
+        growth = profile.get("growth")
+        if isinstance(growth, dict):
+            clean_profile["growth"] = {
+                "direction": _bounded_text(str(growth.get("direction") or "none"), 12, "Büyüme yönü"),
+                "rowsAdded": max(0, int(growth.get("rowsAdded") or 0)),
+                "columnsAdded": max(0, int(growth.get("columnsAdded") or 0)),
+                "observedAt": float(growth.get("observedAt") or 0),
+            }
         protection_count = clean_profile["protectionCount"]
         if protection_count is not None and (
             isinstance(protection_count, bool)
@@ -617,7 +812,10 @@ class SheetContextIndex:
         context_text = build_tab_context(tab_name, clean_profile)
         structural = _fingerprint(_structural_signature(tab_name, clean_profile))
         quality = _fingerprint(_quality_signature(clean_profile))
-        profile_fingerprint = _fingerprint(clean_profile)
+        profile_fingerprint = _fingerprint({
+            key: value for key, value in clean_profile.items()
+            if key not in {"fullProfiledAt", "growth"}
+        })
         now = time.time()
         previous_profile = None
         mismatches = []

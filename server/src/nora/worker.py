@@ -18,6 +18,8 @@ from nora.modules.monitoring.knowledge_notes import (
     RELATIONSHIP_KIND,
     KnowledgeStore,
 )
+from nora.modules.monitoring.analysis_scripts import run_analysis_session
+from nora.modules.monitoring.note_quality import run_quality_session
 from nora.modules.monitoring.sheet_discovery import SheetDiscoveryStore
 from nora.modules.planning.autonomous_jobs import (
     DevelopmentIdeaGenerationWorker,
@@ -137,6 +139,20 @@ async def _run() -> None:
             "usedHints": len(hints),
         }
 
+    async def run_knowledge_quality(payload: dict) -> dict:
+        source_ids = [
+            sheet["spreadsheetId"] for sheet in agent.admin_registry.list_sheets(limit=100)
+        ]
+        return run_quality_session(knowledge, agent.admin_registry, source_ids)
+
+    async def run_knowledge_analysis(payload: dict) -> dict:
+        source_ids = [
+            sheet["spreadsheetId"] for sheet in agent.admin_registry.list_sheets(limit=100)
+        ]
+        return await run_analysis_session(
+            gas, agent.admin_registry, agent.sheet_context_index, knowledge, source_ids
+        )
+
     def record_context_mismatch(record: dict) -> None:
         source = record["source"]
         tab = record["tab"]
@@ -208,6 +224,7 @@ async def _run() -> None:
         sheet_result = await sheet_discovery_worker.run_template_index_job(
             ai_review=ai_review,
             ai_intensity=ai_intensity,
+            full_refresh=payload.get("fullRefresh") is True,
         )
         strategy_metrics = {
             **agent.sheet_context_index.discovery_metrics(),
@@ -338,6 +355,8 @@ async def _run() -> None:
             "idea_generation": run_idea_generation,
             "sheet_template_index": run_sheet_template_index,
             "knowledge_deepen": run_knowledge_deepen,
+            "knowledge_quality": run_knowledge_quality,
+            "knowledge_analysis": run_knowledge_analysis,
         },
     )
     reminder_worker = LocalReminderScheduler(

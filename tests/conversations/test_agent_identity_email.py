@@ -105,7 +105,7 @@ class AgentIdentityEmailTests(unittest.TestCase):
             instruction,
         )
         self.assertIn("sheet_get_date_summary", instruction)
-        self.assertIn("ayrıntılı puantaj kaynağının IdariKadro olduğunu", instruction)
+        self.assertIn("IdariKadro ve Mesai_Puantaj sekmelerinin aynı matris desenini", instruction)
         self.assertIn("GAS action, allowlist, test ve deploy adımlarını", instruction)
         self.assertIn("üst aklın gece incelemesine", instruction)
 

@@ -309,6 +309,35 @@ body[data-admin="false"] #desktopMascot { display:block; }
   font-size:10px;
 }
 .ai-api-request-empty { color:var(--muted); font-size:12px; }
+.session-activity {
+  margin-top:8px;
+  padding:6px 8px;
+  border:1px solid #d9b84a55;
+  border-radius:6px;
+  font-size:11px;
+  line-height:1.4;
+}
+.session-activity-head {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  margin-bottom:4px;
+  color:#e8c547;
+  font-weight:600;
+}
+.session-spinner {
+  width:12px;
+  height:12px;
+  border:2px solid #e8c54766;
+  border-top-color:#e8c547;
+  border-radius:50%;
+  animation:session-spin .9s linear infinite;
+}
+@keyframes session-spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .session-spinner { animation-duration:3s; } }
+.session-activity-row { color:#e8c547; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.session-activity-row[data-status="failed"] { color:#e67e5a; }
+.session-activity-row[data-status="skipped"], .session-activity-row[data-status="ran"] { opacity:.8; }
 .operation-feed {
   display:grid;
   max-height:min(40vh,320px);

@@ -39,6 +39,7 @@ class SheetContextIndexTests(unittest.TestCase):
         tab = {"dataRows": 502, "dataColumns": 2}
         batches = [
             {
+                "startRow": 2,
                 "rowCount": 500,
                 "blankRows": 50,
                 "dataColumns": 2,
@@ -72,6 +73,7 @@ class SheetContextIndexTests(unittest.TestCase):
                 ],
             },
             {
+                "startRow": 502,
                 "rowCount": 1,
                 "blankRows": 0,
                 "dataColumns": 2,
@@ -115,6 +117,36 @@ class SheetContextIndexTests(unittest.TestCase):
         self.assertEqual(profile["columns"][1]["inferredType"], "text")
         self.assertTrue(profile["headersComplete"])
         self.assertNotIn("sensitive-cell-value", json.dumps(profile))
+
+    def test_date_series_is_collapsed_by_headers_not_sheet_name(self):
+        def batch(headers, filled):
+            return {
+                "startRow": 2, "startColumn": 1, "rowCount": 4, "blankRows": 0,
+                "dataColumns": len(headers), "columns": [
+                    {
+                        "index": i, "header": h,
+                        "emptyCount": 0 if i <= filled else 4, "errorCount": 0,
+                        "typeCounts": {"text": 4} if i <= filled else {},
+                    }
+                    for i, h in enumerate(headers, start=1)
+                ],
+            }
+
+        days = [f"0{d}.03.2026" for d in range(1, 9)]
+        profile = aggregate_profile_batches(
+            {"dataRows": 5, "dataColumns": 10}, [batch(["Ad", "Birim"] + days, 6)]
+        )
+        self.assertEqual([c["header"] for c in profile["columns"]], ["Ad", "Birim", "tarih sütunları"])
+        self.assertEqual(profile["columns"][2]["series"], {
+            "firstColumn": 3, "lastColumn": 10, "count": 8, "firstDate": "2026-03-01",
+            "lastDate": "2026-03-08", "lastFilledDate": "2026-03-04",
+        })
+        self.assertEqual(profile["columns"][2]["emptyRate"], 0.5)
+        # 7'den az tarih başlığı sütunları tek tek kalır
+        few = aggregate_profile_batches(
+            {"dataRows": 5, "dataColumns": 8}, [batch(["Ad", "Birim"] + days[:6], 8)]
+        )
+        self.assertEqual(len(few["columns"]), 8)
 
     def test_saves_column_context_and_deduplicates_profile_findings(self):
         tab = {"sheetId": "42", "name": "Data"}
@@ -186,6 +218,7 @@ class SheetContextIndexTests(unittest.TestCase):
             aggregate_profile_batches(
                 {"dataRows": 3, "dataColumns": 1},
                 [{
+                    "startRow": 2,
                     "rowCount": 1,
                     "blankRows": 0,
                     "columns": [{
@@ -326,6 +359,7 @@ class SheetContextIndexTests(unittest.TestCase):
         profile = aggregate_profile_batches(
             {"dataRows": 1, "dataColumns": 1},
             [{
+                "startRow": 2,
                 "rowCount": 0,
                 "blankRows": 0,
                 "columns": [{

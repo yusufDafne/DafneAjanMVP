@@ -1,9 +1,12 @@
 import asyncio
 import csv
 import io
+import itertools
 import json
 import logging
+import os
 import re
+import time
 import unicodedata
 import uuid
 from collections import Counter
@@ -24,6 +27,10 @@ from nora.modules.monitoring.sheet_discovery import (
     fingerprint,
 )
 from nora.modules.monitoring.source_context_index import (
+    PROFILE_BATCH_MAX_ROWS,
+    PROFILE_MAX_COLUMNS,
+    merge_profile_increment,
+    parse_profile_date,
     SheetContextIndex,
     aggregate_profile_batches,
 )
@@ -68,6 +75,15 @@ AI_REVIEW_LEVELS = {
         "refreshMode": "all",
     },
 }
+# Ölçüm (2026-12-04): GAS çağrısı ≈3–5 sn sabit (openById) + hücre başına ≪1 ms; 2.500 satır
+# × 18 sütun ≈ 11 sn. Çağrı boyutunu tek hücre bütçesi belirler (satır bloğu × sütun şeridi).
+# GAS'taki PROFILE_BATCH_MAX_CELLS ile aynı kalmalı.
+PROFILE_BATCH_ROWS = max(
+    1, min(int(os.getenv("GAS_PROFILE_BATCH_ROWS", "2500")), PROFILE_BATCH_MAX_ROWS)
+)
+PROFILE_BATCH_MAX_CELLS = 250_000
+# Artımlı (yalnızca yeni satır) okumadan sonra tam okumaya dönme süresi.
+FULL_REFRESH_AFTER_SECONDS = 7 * 24 * 3600
 IDLE_POLL_SECONDS = 300
 ACTIVE_POLL_SECONDS = 60
 PLAN_DIRECTORY = PROJECT_ROOT / "AgentPlans"
@@ -125,43 +141,7 @@ def _normalize_header(value: object) -> str:
     return " ".join(text.split())
 
 
-def _parse_profile_date(value: str) -> str | None:
-    text = value.strip()
-    iso_match = re.match(r"^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])", text)
-    if iso_match:
-        try:
-            return datetime.strptime(
-                "-".join(iso_match.groups()),
-                "%Y-%m-%d",
-            ).date().isoformat()
-        except ValueError:
-            return None
-
-    localized_match = re.fullmatch(
-        r"(\d{1,2})[./-](\d{1,2})[./-](\d{4})",
-        text,
-    )
-    if localized_match:
-        day, month, year = (int(part) for part in localized_match.groups())
-        try:
-            return datetime(year, month, day).date().isoformat()
-        except ValueError:
-            return None
-
-    javascript_date_match = re.match(
-        r"^[A-Za-z]{3} ([A-Za-z]{3}) (\d{1,2}) (\d{4})\b",
-        text,
-    )
-    if javascript_date_match:
-        month, day, year = javascript_date_match.groups()
-        try:
-            return datetime.strptime(
-                f"{day} {month} {year}",
-                "%d %b %Y",
-            ).date().isoformat()
-        except ValueError:
-            return None
-    return None
+_parse_profile_date = parse_profile_date
 
 
 def _date_ranges(headers: list[str], rows: list[list[str]]) -> list[dict]:
@@ -483,6 +463,7 @@ class AutonomousSheetDiscoveryWorker:
         self,
         ai_review: bool = True,
         ai_intensity: str = "medium",
+        full_refresh: bool = False,
     ) -> dict:
         if ai_intensity not in AI_REVIEW_LEVELS:
             raise ValueError("AI keşif yoğunluğu low, medium veya high olmalıdır")
@@ -517,6 +498,12 @@ class AutonomousSheetDiscoveryWorker:
             "maxAiCalls": policy["maxCalls"],
             "maxEstimatedTokens": policy["maxEstimatedTokens"],
             "refreshMode": policy["refreshMode"],
+            "fullRefresh": bool(full_refresh),
+            "skippedSources": 0,
+            "skippedTabs": 0,
+            "skipReason": None,
+            "incrementalTabs": 0,
+            "fullTabs": 0,
             "processedSources": 0,
             "indexedSources": 0,
             "failedSources": 0,
@@ -573,10 +560,12 @@ class AutonomousSheetDiscoveryWorker:
         self,
         ai_review: bool = True,
         ai_intensity: str = "medium",
+        full_refresh: bool = False,
     ) -> dict:
         await self.request_template_index(
             ai_review=ai_review,
             ai_intensity=ai_intensity,
+            full_refresh=full_refresh,
         )
         task = self._template_index_task
         if task is not None:
@@ -637,6 +626,7 @@ class AutonomousSheetDiscoveryWorker:
                     attempt += 1
                     job["gasRequests"] += 1
                     try:
+                        cached = self.registry.cached_sheet_metadata(spreadsheet_id)
                         tabs = await self.gas.call(
                             "sheet_get_metadata",
                             {"spreadsheetId": spreadsheet_id},
@@ -650,28 +640,53 @@ class AutonomousSheetDiscoveryWorker:
                             (tab.get("protectionCount") or 0) > 0
                             for tab in tabs
                         )
-                        for tab in tabs:
+                        skipped_context = (
+                            None
+                            if job["fullRefresh"]
+                            else self._unchanged_context(spreadsheet_id, cached, tabs)
+                        )
+                        if skipped_context is not None:
+                            job["skippedSources"] += 1
+                            job["skippedTabs"] += len(tabs)
+                            job["skipReason"] = "unchanged_since_last_profile"
+                            statuses = [
+                                t.get("profileStatus") for t in skipped_context["tabs"]
+                            ]
+                            job["headersCompleteTabs"] += statuses.count("complete")
+                            job["incompleteHeaderTabs"] += statuses.count("partial")
+                            LOGGER.info(
+                                "Template-index job %s skipped %s: file time and tab "
+                                "signature unchanged (tabs=%d)",
+                                job_id, display_name, len(tabs),
+                            )
+                            profile_result = None
+                        for tab in ([] if skipped_context is not None else tabs):
                             self.context_index.save_tab_access_observation(
                                 spreadsheet_id,
                                 tab,
                                 "unknown",
                             )
-                        self.registry.cache_sheet_metadata(spreadsheet_id, tabs)
-                        profile_result = await self._profile_registered_tabs(
-                            job,
-                            source,
-                            tabs,
-                        )
-                        if profile_result is None:
-                            break
-                        self.context_index.save_source_context(
-                            spreadsheet_id,
-                            display_name,
-                            str(source.get("description") or ""),
-                            tabs,
-                            _modified_at(tabs),
-                        )
-                        self.registry.cache_sheet_metadata(spreadsheet_id, tabs)
+                        if skipped_context is None:
+                            self.registry.cache_sheet_metadata(spreadsheet_id, tabs)
+                            profile_result = await self._profile_registered_tabs(
+                                job,
+                                source,
+                                tabs,
+                                {
+                                    str(t.get("sheetId")): t
+                                    for t in (cached or {}).get("tabs", [])
+                                },
+                            )
+                            if profile_result is None:
+                                break
+                            self.context_index.save_source_context(
+                                spreadsheet_id,
+                                display_name,
+                                str(source.get("description") or ""),
+                                tabs,
+                                _modified_at(tabs),
+                            )
+                            self.registry.cache_sheet_metadata(spreadsheet_id, tabs)
                         try:
                             await self._review_source_context(job, source)
                         except Exception as error:
@@ -741,6 +756,8 @@ class AutonomousSheetDiscoveryWorker:
                     job["indexedSources"] += 1
                     job["processedSources"] += 1
                     job["lastErrorType"] = None
+                    if profile_result is None:  # değişmediği için atlandı
+                        break
                     LOGGER.info(
                         "Template-index job %s indexed %s: tabs=%d "
                         "profiled_columns=%d profiled_rows=%d context_changes=%d",
@@ -769,10 +786,11 @@ class AutonomousSheetDiscoveryWorker:
                     break
 
             if job["status"] != "paused":
+                covered_tabs = job["profiledTabs"] + job["skippedTabs"]
                 job["unknownAccessTabs"] = max(
                     0,
                     job["knownTabs"]
-                    - job["profiledTabs"]
+                    - covered_tabs
                     - job["inaccessibleTabs"],
                 )
                 job["discoveryMetrics"] = {
@@ -780,6 +798,12 @@ class AutonomousSheetDiscoveryWorker:
                         "registeredSources": job["totalSources"],
                         "knownTabs": job["knownTabs"],
                         "profiledTabs": job["profiledTabs"],
+                        "skippedSources": job["skippedSources"],
+                        "skippedTabs": job["skippedTabs"],
+                        "skipReason": job["skipReason"],
+                        "incrementalTabs": job["incrementalTabs"],
+                        "fullTabs": job["fullTabs"],
+                        "gasRequests": job["gasRequests"],
                         "inaccessibleTabs": job["inaccessibleTabs"],
                         "unknownAccessTabs": job["unknownAccessTabs"],
                         "hiddenTabs": job["hiddenTabs"],
@@ -787,13 +811,13 @@ class AutonomousSheetDiscoveryWorker:
                         "headersCompleteTabs": job["headersCompleteTabs"],
                         "incompleteHeaderTabs": job["incompleteHeaderTabs"],
                         "profileCoveragePercent": round(
-                            job["profiledTabs"] / job["knownTabs"] * 100
+                            covered_tabs / job["knownTabs"] * 100
                         ) if job["knownTabs"] else 0,
                         "headerCompletenessPercent": round(
                             job["headersCompleteTabs"]
-                            / job["profiledTabs"]
+                            / covered_tabs
                             * 100
-                        ) if job["profiledTabs"] else 0,
+                        ) if covered_tabs else 0,
                         "contextChanges": job["contextChanges"],
                         "aiReviewFailures": job["aiReviewFailures"],
                         "claudeRequests": job["claudeRequests"],
@@ -885,6 +909,70 @@ class AutonomousSheetDiscoveryWorker:
             if job["status"] != "paused":
                 job["currentSource"] = None
             self._activity_lock.release()
+
+    def _incremental_base(
+        self, spreadsheet_id: str, tab: dict, previous: dict | None, full_refresh: bool
+    ) -> tuple[dict, int] | None:
+        """Yalnızca eklenen satırları okumak için (kayıtlı profil, ilk yeni satır) döndürür.
+
+        Koşullar: aynı sütun sayısı ve başlıklar, satır sayısı arttı, kayıtlı profil o satır
+        sayısına karşılık geliyor, tarih serisi yok ve son tam okuma yeterince yeni.
+        shortcut: mevcut satırların sonradan düzenlenmesi görülmez; FULL_REFRESH_AFTER_SECONDS
+        sonra veya `fullRefresh` ile tam okuma yapılır.
+        """
+        if full_refresh or previous is None or not tab["dataColumns"]:
+            return None
+        if (
+            previous.get("dataColumns") != tab["dataColumns"]
+            or previous.get("headers") != tab.get("headers")
+            or not 0 < previous.get("dataRows", 0) < tab["dataRows"]
+        ):
+            return None
+        old = self.context_index.get_tab_profile(
+            spreadsheet_id, str(tab.get("sheetId") or tab.get("name"))
+        )
+        if (
+            old is None
+            or old.get("sampledRows") != previous["dataRows"] - 1
+            or any(c.get("series") for c in old.get("columns", []))
+            or time.time() - old.get("fullProfiledAt", 0) > FULL_REFRESH_AFTER_SECONDS
+        ):
+            return None
+        return old, previous["dataRows"] + 1
+
+    def _unchanged_context(
+        self,
+        spreadsheet_id: str,
+        cached: dict | None,
+        tabs: list[dict],
+    ) -> dict | None:
+        """Gece döngüsüyle aynı kural: dosya zamanı + sekme imzası aynı ve her dolu
+        sekmenin profili kayıtlıysa mevcut bağlamı döndürür, aksi halde None.
+
+        shortcut: Apps Script'te sekme düzeyinde değişim zamanı yok; imza satır/sütun
+        sayısı ve başlıklara bakar, dosya zamanı aynıysa içerik değişmemiş sayılır.
+        """
+        modified_at = _modified_at(tabs)
+        context = self.context_index.get_source_context(spreadsheet_id)
+        if (
+            cached is None
+            or context is None
+            or not modified_at
+            or modified_at != context.get("modifiedAt")
+            or _metadata_signature(cached.get("tabs", []))
+            != _metadata_signature(tabs)
+        ):
+            return None
+        profiled = {
+            item.get("sheetId"): item.get("profileStatus")
+            for item in context.get("tabs", [])
+        }
+        for tab in tabs:
+            if tab["dataColumns"] and profiled.get(
+                str(tab.get("sheetId") or tab.get("name"))
+            ) not in {"complete", "partial"}:
+                return None
+        return context
 
     def _template_index_status(self) -> dict:
         if self._template_index_job is None:
@@ -1251,6 +1339,7 @@ class AutonomousSheetDiscoveryWorker:
         job: dict,
         source: dict,
         tabs: list[dict],
+        previous_tabs: dict | None = None,
     ) -> dict | None:
         spreadsheet_id = source["spreadsheetId"]
         log_label = job.get("logLabel", "Template-index job")
@@ -1264,129 +1353,167 @@ class AutonomousSheetDiscoveryWorker:
             "inaccessibleTabs": 0,
         }
         for tab_index, tab in enumerate(tabs, start=1):
-            expected_rows = max(tab["dataRows"] - 1, 0)
-            tab_unavailable = False
-            if tab["dataColumns"] == 0:
-                batches = []
-            else:
-                start_rows = (
-                    [2]
-                    if expected_rows == 0
-                    else range(2, tab["dataRows"] + 1, 500)
-                )
-                batches = []
-                for start_row in start_rows:
-                    if self._index_stop_event.is_set():
-                        job["status"] = "paused"
-                        return None
-                    requested_rows = (
-                        1
-                        if expected_rows == 0
-                        else min(500, tab["dataRows"] - start_row + 1)
+            base = self._incremental_base(
+                spreadsheet_id, tab, (previous_tabs or {}).get(str(tab.get("sheetId"))),
+                job.get("fullRefresh", False),
+            )
+            while True:
+                first_row = base[1] if base else 2
+                expected_rows = max(tab["dataRows"] - first_row + 1, 0)
+                tab_unavailable = False
+                if tab["dataColumns"] == 0:
+                    batches = []
+                else:
+                    row_blocks, strips = _profile_plan(
+                        tab["dataRows"], tab["dataColumns"], first_row
                     )
-                    params = {
-                        "spreadsheetId": spreadsheet_id,
-                        "sheetName": tab["name"],
-                        "startRow": start_row,
-                        "rowCount": requested_rows,
-                    }
-                    attempt = 0
-                    while True:
+                    batches = []
+                    for (start_row, requested_rows), (
+                        start_column,
+                        requested_columns,
+                    ) in itertools.product(row_blocks, strips):
                         if self._index_stop_event.is_set():
                             job["status"] = "paused"
                             return None
-                        attempt += 1
-                        job["gasRequests"] += 1
-                        try:
-                            batch = await self.gas.call(
-                                "sheet_profile_batch",
-                                params,
-                            )
-                            break
-                        except Exception as error:
-                            retry_delay = _index_rate_limit_delay(error, attempt)
-                            if retry_delay is None:
-                                if not _is_tab_access_unavailable(error):
-                                    raise
-                                tab_unavailable = True
-                                tab["accessStatus"] = "inaccessible"
-                                tab["accessErrorType"] = type(error).__name__
-                                tab["accessCauseHint"] = _access_cause_hint(
-                                    tab,
-                                    error,
+                        params = {
+                            "spreadsheetId": spreadsheet_id,
+                            "sheetName": tab["name"],
+                            "startRow": start_row,
+                            "rowCount": requested_rows,
+                            "startColumn": start_column,
+                            "columnCount": requested_columns,
+                        }
+                        attempt = 0
+                        while True:
+                            if self._index_stop_event.is_set():
+                                job["status"] = "paused"
+                                return None
+                            attempt += 1
+                            job["gasRequests"] += 1
+                            try:
+                                call_started = time.monotonic()
+                                batch = await self.gas.call(
+                                    "sheet_profile_batch",
+                                    params,
                                 )
-                                self.context_index.save_tab_access_observation(
-                                    spreadsheet_id,
-                                    tab,
-                                    "inaccessible",
-                                    error_type=type(error).__name__,
-                                    cause_hint=tab["accessCauseHint"],
-                                )
-                                job["inaccessibleTabs"] += 1
-                                job["lastErrorType"] = type(error).__name__
-                                LOGGER.warning(
-                                    "%s %s could not profile tab %s "
-                                    "(%s; cause=%s)",
+                                LOGGER.info(
+                                    "%s %s: profile batch %s/%s rows=%d cols=%d "
+                                    "round_trip=%.1fs gas_ms=%s",
                                     log_label,
                                     job["jobId"],
+                                    source["displayName"],
                                     tab["name"],
-                                    type(error).__name__,
-                                    tab["accessCauseHint"],
+                                    requested_rows,
+                                    requested_columns,
+                                    time.monotonic() - call_started,
+                                    batch.get("timingMs") if isinstance(batch, dict) else None,
                                 )
                                 break
-                            job["status"] = "paused"
-                            job["retryCount"] += 1
-                            job["retryAt"] = (
-                                datetime.now().astimezone()
-                                + timedelta(seconds=retry_delay)
-                            ).isoformat(timespec="seconds")
-                            job["lastErrorType"] = type(error).__name__
-                            LOGGER.warning(
-                                "%s %s paused while profiling "
-                                "%s/%s at API quota "
-                                "(attempt=%d, retry_in=%ds, retry_at=%s)",
-                                log_label,
-                                job["jobId"],
-                                source["displayName"],
-                                tab["name"],
-                                attempt,
-                                retry_delay,
-                                job["retryAt"],
+                            except Exception as error:
+                                retry_delay = _index_rate_limit_delay(error, attempt)
+                                if retry_delay is None:
+                                    if not _is_tab_access_unavailable(error):
+                                        raise
+                                    tab_unavailable = True
+                                    tab["accessStatus"] = "inaccessible"
+                                    tab["accessErrorType"] = type(error).__name__
+                                    tab["accessCauseHint"] = _access_cause_hint(
+                                        tab,
+                                        error,
+                                    )
+                                    self.context_index.save_tab_access_observation(
+                                        spreadsheet_id,
+                                        tab,
+                                        "inaccessible",
+                                        error_type=type(error).__name__,
+                                        cause_hint=tab["accessCauseHint"],
+                                    )
+                                    job["inaccessibleTabs"] += 1
+                                    job["lastErrorType"] = type(error).__name__
+                                    LOGGER.warning(
+                                        "%s %s could not profile tab %s "
+                                        "(%s; cause=%s)",
+                                        log_label,
+                                        job["jobId"],
+                                        tab["name"],
+                                        type(error).__name__,
+                                        tab["accessCauseHint"],
+                                    )
+                                    break
+                                job["status"] = "paused"
+                                job["retryCount"] += 1
+                                job["retryAt"] = (
+                                    datetime.now().astimezone()
+                                    + timedelta(seconds=retry_delay)
+                                ).isoformat(timespec="seconds")
+                                job["lastErrorType"] = type(error).__name__
+                                LOGGER.warning(
+                                    "%s %s paused while profiling "
+                                    "%s/%s at API quota "
+                                    "(attempt=%d, retry_in=%ds, retry_at=%s)",
+                                    log_label,
+                                    job["jobId"],
+                                    source["displayName"],
+                                    tab["name"],
+                                    attempt,
+                                    retry_delay,
+                                    job["retryAt"],
+                                )
+                                if not await self._wait_for_index_retry(retry_delay):
+                                    return None
+                                job["status"] = "running"
+                                job["retryAt"] = None
+                                LOGGER.info(
+                                    "%s %s resuming profile "
+                                    "%s/%s",
+                                    log_label,
+                                    job["jobId"],
+                                    source["displayName"],
+                                    tab["name"],
+                                )
+                        if tab_unavailable:
+                            break
+                        if (
+                            not isinstance(batch, dict)
+                            or batch.get("sheetName") != tab["name"]
+                            or batch.get("startRow") != start_row
+                            or batch.get("rowCount") != (
+                                0 if expected_rows == 0 else requested_rows
                             )
-                            if not await self._wait_for_index_retry(retry_delay):
-                                return None
-                            job["status"] = "running"
-                            job["retryAt"] = None
-                            LOGGER.info(
-                                "%s %s resuming profile "
-                                "%s/%s",
-                                log_label,
-                                job["jobId"],
-                                source["displayName"],
-                                tab["name"],
-                            )
+                            or batch.get("dataColumns") != tab["dataColumns"]
+                            or batch.get("startColumn", 1) != start_column
+                            or batch.get("columnCount", len(batch.get("columns", [])))
+                            != requested_columns
+                        ):
+                            raise ValueError("Invalid or stale Sheet profile batch")
+                        batches.append(batch)
                     if tab_unavailable:
                         break
-                    if (
-                        not isinstance(batch, dict)
-                        or batch.get("sheetName") != tab["name"]
-                        or batch.get("startRow") != start_row
-                        or batch.get("rowCount") != (
-                            0 if expected_rows == 0 else requested_rows
-                        )
-                        or batch.get("dataColumns") != tab["dataColumns"]
-                    ):
-                        raise ValueError("Invalid or stale Sheet profile batch")
-                    batches.append(batch)
+
                 if tab_unavailable:
                     break
 
+                profile = aggregate_profile_batches(tab, batches, first_row)
+                if base is not None:
+                    merged = merge_profile_increment(base[0], profile)
+                    if merged is None:  # yapı değişmiş: tam okumaya dön
+                        base = None
+                        continue
+                    profile = merged
+                break
             if tab_unavailable:
                 tab["profileStatus"] = "inaccessible"
                 totals["inaccessibleTabs"] += 1
                 continue
-
-            profile = aggregate_profile_batches(tab, batches)
+            profile["fullProfiledAt"] = base[0]["fullProfiledAt"] if base else time.time()
+            profile["growth"] = _growth(
+                (previous_tabs or {}).get(str(tab.get("sheetId"))), tab,
+                (base[0] if base else self.context_index.get_tab_profile(
+                    spreadsheet_id, str(tab.get("sheetId") or tab.get("name"))
+                ) or {}).get("growth"),
+            )
+            mode = "incrementalTabs" if base else "fullTabs"
+            job[mode] = job.get(mode, 0) + 1
             tab["accessStatus"] = "accessible"
             tab["accessErrorType"] = ""
             tab["accessCauseHint"] = ""
@@ -1401,10 +1528,14 @@ class AutonomousSheetDiscoveryWorker:
                 profile,
             )
             clean_profile = stored["profile"]
-            tab["headers"] = [
-                column["header"]
-                for column in clean_profile["columns"]
-            ]
+            if not clean_profile["columnsTruncated"] and not any(
+                column.get("series") for column in clean_profile["columns"]
+            ):
+                # Seri/kesme varsa GAS metadata başlıkları kalır; atlama imzası bozulmasın.
+                tab["headers"] = [
+                    column["header"]
+                    for column in clean_profile["columns"]
+                ]
             tab["headersTruncated"] = clean_profile["columnsTruncated"]
             tab["profileStatus"] = (
                 "complete"
@@ -2088,6 +2219,49 @@ class AutonomousSheetDiscoveryWorker:
             "templateIndexJob": self._template_index_status(),
             **self.store.status(),
         }
+
+
+def _growth(previous: dict | None, tab: dict, last: dict | None) -> dict | None:
+    """Önceki ve şimdiki boyuttan büyüme yönü; değişim yoksa son bilinen kayıt korunur."""
+    if previous is None:
+        return last
+    rows = max(0, tab["dataRows"] - previous.get("dataRows", 0))
+    columns = max(0, tab["dataColumns"] - previous.get("dataColumns", 0))
+    if not rows and not columns:
+        return last
+    return {
+        "direction": "both" if rows and columns else "rows" if rows else "columns",
+        "rowsAdded": rows,
+        "columnsAdded": columns,
+        "observedAt": time.time(),
+    }
+
+
+def _profile_plan(
+    data_rows: int, data_columns: int, first_row: int = 2
+) -> tuple[list, list]:
+    """Hücre bütçesine sığan (satır bloğu, sütun şeridi) listeleri: [(başlangıç, adet)].
+
+    Dar-uzun tabloda satır blokları, geniş matriste sütun şeritleri çıkar; ikisi de büyükse
+    ikisi birden. Sütunlar PROFILE_MAX_COLUMNS'ta kesilir.
+    """
+    expected_rows = max(data_rows - first_row + 1, 0)
+    columns = min(data_columns, PROFILE_MAX_COLUMNS)
+    rows_per_call = min(PROFILE_BATCH_ROWS, max(expected_rows, 1))
+    columns_per_call = max(1, min(columns, PROFILE_BATCH_MAX_CELLS // rows_per_call))
+    row_blocks = (
+        [(2, 1)]
+        if expected_rows == 0
+        else [
+            (start, min(rows_per_call, data_rows - start + 1))
+            for start in range(first_row, data_rows + 1, rows_per_call)
+        ]
+    )
+    strips = [
+        (start, min(columns_per_call, columns - start + 1))
+        for start in range(1, columns + 1, columns_per_call)
+    ]
+    return row_blocks, strips
 
 
 def _validate_tab_metadata(value: object) -> list[dict]:

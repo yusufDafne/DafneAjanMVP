@@ -60,9 +60,26 @@ with `python -m nora.worker`.
   discovery loop). Background work (queue jobs, nightly review, discovery) is
   Gemini-only via `nora.platform.ai_preference`; it never falls back to Claude.
   `DiscoverySessionScheduler` enqueues idea/index jobs while maintenance or
-  off-hours modes allow it. GAS request metadata is logged by `doPost` into the
+  off-hours modes allow it. After a completed index job it also enqueues `knowledge_quality`
+  (`monitoring/note_quality.py`): metadata-only check of admin notes/descriptions
+  against tab names and headers; suspicious notes become `quality_finding` notes
+  (never auto-edited), shown in the admin memory card, no AI calls. GAS request metadata is logged by `doPost` into the
   `GAS_Log` sheet (script property `GAS_LOG_SPREADSHEET_ID`), read only through
   `system.logs.read` with `GAS_LOG_SECRET_KEY`.
+- `knowledge_analysis` (enqueued like `knowledge_quality` after a completed index job, max 4/day, <=12 GAS calls per run) runs the GAS analysis scripts (`monitoring/analysis_scripts.py`): the script is chosen from the stored tab profile (date series -> `matrix_summary`, else >=1000-row tables -> `long_table_summary`), the result is stored as an `analysis:<script>:<sheetId>` system note (skipped while file `modifiedAt` and script version are unchanged) and surfaces to chat as `measuredFacts` one-liners. No raw cells, no AI calls.
+- Admin sheet discovery (`sheet_template_index`) skips a source when the file `modifiedAt`,
+  the tab signature and stored profiles are unchanged (same rule as the nightly loop);
+  `fullRefresh` (admin checkbox / `full_refresh=true`) forces a full re-profile. Profile
+  calls are planned as row blocks x column strips (`_profile_plan`): at most
+  `GAS_PROFILE_BATCH_ROWS` rows (default 2500, max 5000) per call and rows x columns <=
+  250,000 cells (GAS `PROFILE_BATCH_MAX_CELLS` must match), up to 2,000 columns per tab.
+  Consecutive date-header columns (>= 7) collapse into one `tarih sütunları` series
+  column (first/last date, count, last filled day) by header pattern, not sheet name; a
+  profile never stores more than 100 columns. Deploy GAS before Python when limits change.
+  Incremental profile: a changed source whose tab only gained rows (same columns/headers, no
+  date series, last full read < 7 days) reads just the new rows and merges them into the stored
+  profile (`merge_profile_increment`); anything else, or admin `fullRefresh`, reads fully.
+  The profile also stores `fullProfiledAt` and `growth` (not part of the profile fingerprint).
 - Never run deployment, external writes, or code execution without explicit
   operator approval.
 - Gmail polling remains 24/7 at its existing randomized interval, but inbound

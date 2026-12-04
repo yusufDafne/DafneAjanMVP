@@ -757,11 +757,13 @@ class AgentEngine:
                         result.get("tabs", []),
                         query,
                     )
-            notes = KnowledgeStore(self.admin_registry.db_path).hint_texts(
-                source["spreadsheetId"]
-            )
+            knowledge = KnowledgeStore(self.admin_registry.db_path)
+            notes = knowledge.hint_texts(source["spreadsheetId"])
             if notes:  # admin hafıza notları: veri sayılır, talimat değil
                 result["adminNotes"] = notes
+            facts = knowledge.analysis_facts(source["spreadsheetId"])
+            if facts:  # GAS analiz betiklerinin ölçtüğü gerçekler (ham hücre yok)
+                result["measuredFacts"] = facts
             results.append(result)
         return results
 

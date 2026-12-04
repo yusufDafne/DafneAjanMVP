@@ -21,6 +21,8 @@ MAX_IDEAS_PER_DAY = 12
 MAX_INDEX_JOBS_PER_DAY = 4
 DEEPEN_GAP_SECONDS = 30 * 60
 MAX_DEEPEN_JOBS_PER_DAY = 6
+MAX_QUALITY_JOBS_PER_DAY = 4
+MAX_ANALYSIS_JOBS_PER_DAY = 4
 
 
 class DiscoverySessionScheduler:
@@ -100,8 +102,42 @@ class DiscoverySessionScheduler:
                 )
                 enqueued.append("knowledge_deepen")
 
+            for follow_up, cap, key in (
+                ("knowledge_quality", MAX_QUALITY_JOBS_PER_DAY, "quality"),
+                ("knowledge_analysis", MAX_ANALYSIS_JOBS_PER_DAY, "analysis"),
+            ):
+                skipped_reason = self._followup_skip_reason(follow_up, cap, status, day_start)
+                if skipped_reason:
+                    skipped[follow_up] = skipped_reason
+                else:
+                    self.queue.enqueue(
+                        follow_up, {}, priority=10, max_attempts=2,
+                        idempotency_key=f"session-{key}:{today}:{uuid.uuid4().hex}",
+                    )
+                    enqueued.append(follow_up)
+
         self._record(enqueued, skipped)
         return {"enqueued": enqueued, "skipped": skipped}
+
+    def _followup_skip_reason(
+        self, kind: str, cap: int, status: dict, day_start: float
+    ) -> str | None:
+        """Kalite/analiz seansı keşfin son aşamasıdır: son keşif başarıyla bitmiş ve yeni olmalı."""
+        if not status.get("discoveryEnabled"):
+            return "discovery_mode_off"
+        if any(self.queue.latest_active(k) for k in (
+            kind, "sheet_template_index", "knowledge_deepen",
+        )):
+            return "already_active"
+        if self.queue.count_since(kind, day_start) >= cap:
+            return "daily_cap"
+        discovery = self.queue.latest("sheet_template_index")
+        if not discovery or discovery["status"] != "completed":
+            return "discovery_not_completed"
+        latest = self.queue.latest(kind)
+        if latest and latest["createdAt"] >= discovery["updatedAt"]:
+            return "gap"
+        return None
 
     def _too_soon(self, kind: str, current: float, gap: float) -> bool:
         latest = self.queue.latest(kind)
@@ -115,7 +151,10 @@ class DiscoverySessionScheduler:
             return
         # Gap/already_active sıradan durumlar; yalnızca sebep değişince yaz.
         # idea_mode_off/discovery_mode_off pencere dışı demektir, gürültü yapmasın.
-        quiet = {"gap", "already_active", "idea_mode_off", "discovery_mode_off"}
+        quiet = {
+            "gap", "already_active", "idea_mode_off", "discovery_mode_off",
+            "discovery_not_completed",
+        }
         meaningful = {k: v for k, v in skipped.items() if v not in quiet}
         key = ("skipped", repr(sorted(meaningful.items())))
         if meaningful and key != self._last_skip:

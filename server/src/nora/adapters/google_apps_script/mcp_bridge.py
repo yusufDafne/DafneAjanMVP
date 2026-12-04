@@ -78,6 +78,8 @@ GAS_ACTION_NAMES = {
     "monitor_sheet_scope": "monitor.sheet_scope.get",
     "sheet_read_range": "sheets.read_range",
     "sheet_get_date_summary": "sheets.date_summary",
+    "sheet_matrix_summary": "sheets.matrix_summary",
+    "sheet_long_table_summary": "sheets.long_table_summary",
     "procurement_get_latest": "sheets.procurement.latest",
     "procurement_quality_summary": "sheets.procurement.quality_summary",
     "sheet_export_csv": "sheets.export_csv",
@@ -108,6 +110,8 @@ GAS_DEFAULT_TIMEOUT_SECONDS = 60.0
 GAS_SHEET_METADATA_TIMEOUT_SECONDS = 180.0
 GAS_CONNECT_TIMEOUT_SECONDS = 10.0
 GAS_READ_RETRY_ACTIONS = {"gmail_search_inbox"}
+# Büyük okuma yapan eylemler (metadata + analiz betikleri) uzun zaman aşımı kullanır.
+GAS_LONG_ACTIONS = {"sheet_get_metadata", "sheet_matrix_summary", "sheet_long_table_summary"}
 
 
 class GasClient:
@@ -227,6 +231,8 @@ class GasClient:
             "sheet_profile_batch",
             "sheet_read_range",
             "sheet_get_date_summary",
+            "sheet_matrix_summary",
+            "sheet_long_table_summary",
             "sheet_export_csv",
             "procurement_get_latest",
             "procurement_quality_summary",
@@ -250,7 +256,7 @@ class GasClient:
                 GAS_SHEET_METADATA_TIMEOUT_SECONDS,
                 connect=GAS_CONNECT_TIMEOUT_SECONDS,
             )
-            if action == "sheet_get_metadata"
+            if action in GAS_LONG_ACTIONS
             else GAS_DEFAULT_TIMEOUT_SECONDS
         )
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:

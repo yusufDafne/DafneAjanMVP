@@ -162,6 +162,13 @@ async def edit_admin_hint(
     return {"noteId": note_id}
 
 
+@router.post("/admin/quality-findings/{finding_id}/valid", dependencies=[Depends(require_admin)])
+async def mark_quality_finding_valid(finding_id: int):
+    if not KnowledgeStore().mark_finding_valid(finding_id):
+        raise HTTPException(status_code=404, detail="Bulgu bulunamadı")
+    return {"findingId": finding_id, "status": "valid"}
+
+
 @router.get("/admin/knowledge", dependencies=[Depends(require_admin)])
 async def list_knowledge(
     spreadsheet_id: str | None = Query(default=None, alias="spreadsheetId"),
@@ -192,6 +199,43 @@ async def agent_runs(
             since_seconds=hours * 3600,
             limit=limit,
         )
+    }
+
+
+# seans türü -> iş türleri; panelde "keşif ve kalite" / "fikir" olarak gösterilir
+SESSION_KINDS = {
+    "discovery": (
+        "sheet_template_index", "knowledge_deepen", "knowledge_quality", "knowledge_analysis",
+    ),
+    "idea": ("idea_generation",),
+}
+
+
+@router.get("/admin/session-activity", dependencies=[Depends(require_admin)])
+async def session_activity():
+    """Canlı akış kartı için: aktif seans ve son 10 seans kaydı (yalnızca durum/süre)."""
+    ledger = AgentRunLedger()
+    kind_session = {k: s for s, kinds in SESSION_KINDS.items() for k in kinds}
+    runs = [
+        r for r in ledger.recent(since_seconds=24 * 3600, limit=500)
+        if r["kind"] in kind_session
+    ][:10]
+    now = time.time()
+    return {
+        # 2 saatten eski "running" kaydı çökmüş sayılır, spinner göstermez
+        "active": sorted({
+            kind_session[r["kind"]] for r in runs
+            if r["status"] == "running" and now - r["started_at"] < 7200
+        }),
+        "runs": [
+            {
+                "session": kind_session[r["kind"]], "kind": r["kind"],
+                "status": r["status"], "startedAt": r["started_at"],
+                "endedAt": r["ended_at"], "skipReason": r["skip_reason"],
+                "errorType": r["error_type"],
+            }
+            for r in runs
+        ],
     }
 
 
@@ -345,6 +389,7 @@ async def update_ai_provider_settings(
 async def start_sheet_template_index(
     ai_review: bool = True,
     ai_intensity: str = "medium",
+    full_refresh: bool = False,
     services: AppServices = Depends(get_services),
 ):
     if ai_intensity not in {"low", "medium", "high"}:
@@ -359,6 +404,7 @@ async def start_sheet_template_index(
             "driveInventoryRunId": secrets.token_hex(16),
             "aiReview": ai_review,
             "aiIntensity": ai_intensity,
+            "fullRefresh": full_refresh,
         },
         priority=2,
         max_attempts=3,
@@ -594,6 +640,7 @@ async def list_memory_sources(services: AppServices = Depends(get_services)):
         for sheet in batch:
             sid = sheet["spreadsheetId"]
             cached = registry.cached_sheet_metadata(sid)
+            findings = store.open_findings(sid)
             sources.append({
                 **sheet,
                 **registry.sheet_owner(sid),
@@ -601,10 +648,13 @@ async def list_memory_sources(services: AppServices = Depends(get_services)):
                     {k: t.get(k) for k in ("name", "rows", "columns")}
                     for t in (cached["tabs"] if cached else [])
                 ],
+                "findings": [f for f in findings if not f.get("noteId")],
                 "notes": [
                     {"id": n["id"], "text": n["payload"].get("text", ""),
                      "tab": n["payload"].get("tab"),
-                     "updatedAt": n["updated_at"] or n["created_at"]}
+                     "updatedAt": n["updated_at"] or n["created_at"],
+                     "finding": next(
+                         (f for f in findings if f.get("noteId") == n["id"]), None)}
                     for n in store.list_notes(
                         subject_id=sid, kind="hint", origin="admin", limit=200
                     )

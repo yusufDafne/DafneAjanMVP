@@ -34,7 +34,7 @@ class CriticalNotificationTests(unittest.IsolatedAsyncioTestCase):
         action, params = gas_call.await_args.args
         self.assertEqual(action, "gmail_send_email")
         self.assertEqual(params["to"], YUSUF["email"])
-        self.assertTrue(params["approved"])
+        self.assertNotIn("approved", params)  # manuel onay bayrağı kullanılmaz
         self.assertNotIn("secret", params["body"].casefold())
 
     async def test_notification_does_not_send_without_unique_contact(self):

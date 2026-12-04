@@ -135,18 +135,76 @@ class KnowledgeStore:
                 )
         return True
 
+    def patch_payload(self, note_id: int, changes: dict) -> bool:
+        """Not yükünün alanlarını yerinde günceller (örn. bulgu durumu)."""
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                row = connection.execute(
+                    "SELECT payload_json FROM knowledge_notes WHERE id = ?", (note_id,)
+                ).fetchone()
+                if not row:
+                    return False
+                payload = {**json.loads(row[0]), **changes}
+                connection.execute(
+                    "UPDATE knowledge_notes SET payload_json = ? WHERE id = ?",
+                    (json.dumps(payload, ensure_ascii=False, separators=(",", ":")), note_id),
+                )
+        return True
+
+    def open_findings(self, spreadsheet_id: str) -> list[dict]:
+        """Kalite seansının henüz karara bağlanmamış bulguları (id = not kimliği)."""
+        return [
+            {"id": n["id"], **n["payload"]}
+            for n in self.list_notes(
+                subject_id=spreadsheet_id, kind="quality_finding", origin="system", limit=500
+            )
+            if n["payload"].get("status") == "open"
+        ]
+
+    def mark_finding_valid(self, finding_id: int) -> bool:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            row = connection.execute(
+                "SELECT 1 FROM knowledge_notes WHERE id = ? AND kind = 'quality_finding'",
+                (finding_id,),
+            ).fetchone()
+        return bool(row) and self.patch_payload(finding_id, {"status": "valid"})
+
+    def analysis_facts(self, spreadsheet_id: str) -> list[dict]:
+        """Analiz betiklerinin ölçülmüş sonuçları (sekme başına en yeni), tek satırlık özetle."""
+        from nora.modules.monitoring.analysis_scripts import KIND_PREFIX, fact_line
+
+        latest = {}
+        for note in self.list_notes(subject_id=spreadsheet_id, origin="system", limit=500):
+            if note["kind"].startswith(KIND_PREFIX):
+                latest.setdefault(note["kind"], note["payload"])
+        return [
+            {"fact": fact_line(p), "analyzedAt": p["analyzedAt"], "script": p["script"]}
+            for p in latest.values()
+        ]
+
     def hint_texts(self, spreadsheet_id: str) -> list[dict]:
-        """Prompt için en yeni admin ipuçları (tamamı veri sayılır, talimat değil)."""
+        """Prompt için en yeni admin ipuçları (tamamı veri sayılır, talimat değil).
+
+        Kalite seansında şüpheli bulunan notlara `suspect` gerekçesi eklenir; böylece ajan
+        o notu kesin doğru saymaz.
+        """
+        suspects = {
+            f["noteId"]: f["reason"]
+            for f in self.open_findings(spreadsheet_id) if f.get("noteId")
+        }
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             rows = connection.execute(
                 """
-                SELECT payload_json FROM knowledge_notes
+                SELECT payload_json, id FROM knowledge_notes
                 WHERE subject_id = ? AND kind = 'hint' AND origin = 'admin'
                 ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT ?
                 """,
                 (spreadsheet_id, MAX_HINTS_IN_PROMPT),
             ).fetchall()
-        return [json.loads(row[0]) for row in rows]
+        return [
+            {**json.loads(r[0]), **({"suspect": suspects[r[1]]} if r[1] in suspects else {})}
+            for r in rows
+        ]
 
     def list_notes(
         self,
