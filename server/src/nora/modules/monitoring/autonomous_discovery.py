@@ -37,6 +37,10 @@ from nora.modules.planning.autonomous_jobs import (
     _night_session_date,
 )
 from nora.platform.config import PROJECT_ROOT
+from nora.modules.monitoring.knowledge_notes import KnowledgeStore
+from nora.platform.ai_exchange_log import ledgered
+from nora.platform.operation_log import OperationEventStore
+from nora.platform.ai_preference import gemini_only
 
 
 LOGGER = logging.getLogger(__name__)
@@ -209,6 +213,22 @@ REPORT_CAPABILITY_CATALOG = (
 )
 
 
+
+def _log_discovery_failure(operation: str, error: Exception, source: dict) -> None:
+    """Keşif hatasının nedenini operation_events'e yazar (kısa mesaj, içerik yok)."""
+    try:
+        OperationEventStore().record(
+            "discovery",
+            operation,
+            "failed",
+            error_type=type(error).__name__,
+            resource_id=source.get("spreadsheetId") or source.get("spreadsheet_id"),
+            metadata_json=json.dumps({"error_message": str(error)[:500]}),
+        )
+    except Exception:
+        LOGGER.error("Could not persist discovery failure")
+
+
 class AutonomousSheetDiscoveryWorker:
     def __init__(
         self,
@@ -262,6 +282,13 @@ class AutonomousSheetDiscoveryWorker:
             return self.reviewer_enabled()
         return self.reviewer_enabled
 
+    @ledgered(
+        "sheet_discovery",
+        noteworthy=lambda result: bool(
+            result.get("scanned") or result.get("reviewedEvents")
+        ),
+    )
+    @gemini_only
     async def run_once(
         self,
         run_date: str | None = None,
@@ -541,6 +568,7 @@ class AutonomousSheetDiscoveryWorker:
             LOGGER.info("Admin template-index request skipped: no registered sources")
         return self._template_index_status()
 
+    @gemini_only
     async def run_template_index_job(
         self,
         ai_review: bool = True,
@@ -647,6 +675,7 @@ class AutonomousSheetDiscoveryWorker:
                         try:
                             await self._review_source_context(job, source)
                         except Exception as error:
+                            _log_discovery_failure("ai_review", error, source)
                             job["aiReviewFailures"] += 1
                             job["aiReviewStatus"] = "completed_with_errors"
                             LOGGER.error(
@@ -666,6 +695,7 @@ class AutonomousSheetDiscoveryWorker:
                     except Exception as error:
                         retry_delay = _index_rate_limit_delay(error, attempt)
                         if retry_delay is None:
+                            _log_discovery_failure("source_index", error, source)
                             job["failedSources"] += 1
                             job["processedSources"] += 1
                             job["lastErrorType"] = type(error).__name__
@@ -914,6 +944,7 @@ class AutonomousSheetDiscoveryWorker:
         try:
             await self._review_source_context(job, source)
         except Exception as error:
+            _log_discovery_failure("ai_review", error, source)
             job["aiReviewFailures"] += 1
             job["aiReviewStatus"] = "completed_with_errors"
             LOGGER.error(
@@ -1016,6 +1047,7 @@ class AutonomousSheetDiscoveryWorker:
             ),
             "sourceTabCatalog": source_tab_catalog,
             "accessObservations": source_access_catalog[:40],
+            "adminHints": KnowledgeStore().hint_texts(source["spreadsheetId"]),
         }
         for tab in source_evidence["tabs"]:
             trial = current_group + [tab]

@@ -237,7 +237,13 @@ class AIModelRouterTests(unittest.TestCase):
     def test_gemini_response_is_normalized_with_provider_usage(self):
         response = SimpleNamespace(
             candidates=[SimpleNamespace(
-                content=SimpleNamespace(parts=[SimpleNamespace(text="Merhaba.")]),
+                content=SimpleNamespace(parts=[
+                    SimpleNamespace(text="Merhaba."),
+                    SimpleNamespace(function_call=SimpleNamespace(
+                        name="lookup_source",
+                        args={"query": "satın alma"},
+                    )),
+                ]),
                 finish_reason="STOP",
             )],
             usage_metadata=SimpleNamespace(
@@ -275,6 +281,9 @@ class AIModelRouterTests(unittest.TestCase):
         self.assertEqual(normalized.usage_metadata.input_tokens, 8)
         self.assertEqual(normalized.usage_metadata.output_tokens, 3)
         self.assertEqual(normalized.usage_metadata.total_token_count, 11)
+        self.assertIn('"text":"Merhaba."', normalized.response_content)
+        self.assertIn('"name":"lookup_source"', normalized.response_content)
+        self.assertIn('"query":"satın alma"', normalized.response_content)
 
     def test_only_enabled_claude_family_handles_both_complexity_levels(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -386,6 +395,61 @@ class AIModelRouterTests(unittest.TestCase):
 
             self.assertEqual(result, expected)
             claude.generate_content.assert_called_once()
+
+    def test_background_preference_uses_gemini_for_standard_requests(self):
+        from nora.platform.ai_preference import prefer_gemini
+
+        with tempfile.TemporaryDirectory() as temporary:
+            router, claude, gemini, store = self.make_router(
+                Path(temporary) / "providers.sqlite3"
+            )
+            store.save_claude_models(["claude-sonnet-5-5"])
+            store.save_gemini_settings(True, ["gemini-2.5-flash"])
+            gemini.generate_content.return_value = SimpleNamespace(
+                usage_metadata=SimpleNamespace(input_tokens=1, output_tokens=1)
+            )
+            claude.generate_content = Mock()
+
+            with self.patch_provider_keys("k", ("gemini-2.5-flash",)):
+                with prefer_gemini():
+                    _, model = router.generate_content(
+                        client=object(), contents=[], config=object(),
+                        complexity="standard",
+                    )
+
+            self.assertEqual(model, "gemini-2.5-flash")
+            claude.generate_content.assert_not_called()
+
+    def test_background_preference_never_falls_back_to_claude(self):
+        from nora.platform.ai_preference import prefer_gemini
+
+        with tempfile.TemporaryDirectory() as temporary:
+            router, claude, gemini, store = self.make_router(
+                Path(temporary) / "providers.sqlite3"
+            )
+            store.save_claude_models(["claude-sonnet-5-5"])
+            claude.generate_content = Mock()
+
+            with self.patch_provider_keys("", ()):
+                with prefer_gemini():
+                    with self.assertRaisesRegex(RuntimeError, "Gemini-only"):
+                        router.generate_content(
+                            client=object(), contents=[], config=object(),
+                            complexity="standard",
+                        )
+
+            store.save_gemini_settings(True, ["gemini-2.5-flash"])
+            gemini.generate_content.side_effect = APIError(
+                503, {"message": "down"}
+            )
+            with self.patch_provider_keys("k", ("gemini-2.5-flash",)):
+                with prefer_gemini():
+                    with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                        router.generate_content(
+                            client=object(), contents=[], config=object(),
+                            complexity="standard",
+                        )
+            claude.generate_content.assert_not_called()
 
     def test_non_retryable_gemini_error_is_not_hidden_by_claude_fallback(self):
         with tempfile.TemporaryDirectory() as temporary:

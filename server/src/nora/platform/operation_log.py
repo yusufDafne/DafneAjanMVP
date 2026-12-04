@@ -16,6 +16,7 @@ from nora.platform.database.migrations import migrate_database
 
 
 OPERATION_RETENTION_SECONDS = 90 * 24 * 60 * 60
+API_RESPONSE_RETENTION_SECONDS = 60 * 24 * 60 * 60
 MAX_OPERATION_EVENTS = 200_000
 LOGGER = logging.getLogger(__name__)
 SAFE_LABEL = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
@@ -32,6 +33,11 @@ class OperationEventStore:
         self.db_path = Path(db_path)
         migrate_database(self.db_path)
         self._writes_since_prune = 0
+        with database_connection(self.db_path) as connection:
+            connection.execute(
+                "DELETE FROM api_response_logs WHERE occurred_at < ?",
+                (time.time() - API_RESPONSE_RETENTION_SECONDS,),
+            )
         if self.db_path.resolve() == Path(DATABASE_PATH).resolve():
             self._import_legacy_audit_log()
 
@@ -188,6 +194,138 @@ class OperationEventStore:
                     ),
                 )
                 self._writes_since_prune = 0
+
+    def record_api_response(
+        self,
+        operation: str,
+        request_id: str,
+        status: str,
+        response_json: str,
+        *,
+        duration_ms: int | None = None,
+        http_status: int | None = None,
+        error_type: str | None = None,
+        error_code: str | None = None,
+        occurred_at: float | None = None,
+        request_json: str | None = None,
+    ) -> None:
+        if status not in {"succeeded", "failed"}:
+            raise ValueError("Invalid API response status")
+        if not isinstance(response_json, str):
+            raise ValueError("response_json must be a string")
+        clean_operation = _safe_label(operation, "operation")
+        clean_request_id = _safe_identifier(
+            request_id,
+            SAFE_CORRELATION_ID,
+            "request_id",
+        )
+        try:
+            json.loads(response_json)
+        except json.JSONDecodeError as error:
+            raise ValueError("response_json must contain valid JSON") from error
+        clean_error_type = (
+            _safe_label(error_type, "error_type")
+            if error_type is not None
+            else None
+        )
+        clean_error_code = (
+            _safe_label(error_code, "error_code")
+            if error_code is not None
+            else None
+        )
+        if duration_ms is not None and (
+            isinstance(duration_ms, bool)
+            or not isinstance(duration_ms, int)
+            or duration_ms < 0
+        ):
+            raise ValueError("duration_ms must be a non-negative integer")
+        if http_status is not None and (
+            isinstance(http_status, bool)
+            or not isinstance(http_status, int)
+            or not 100 <= http_status <= 599
+        ):
+            raise ValueError("http_status must be a valid HTTP status")
+        timestamp = occurred_at if occurred_at is not None else time.time()
+        with database_connection(self.db_path) as connection:
+            connection.execute(
+                """
+                INSERT INTO api_response_logs (
+                    occurred_at, component, operation, request_id, status,
+                    duration_ms, http_status, error_type, error_code,
+                    request_json, response_json
+                ) VALUES (?, 'gas', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    timestamp,
+                    clean_operation,
+                    clean_request_id,
+                    status,
+                    duration_ms,
+                    http_status,
+                    clean_error_type,
+                    clean_error_code,
+                    request_json,
+                    response_json,
+                ),
+            )
+            connection.execute(
+                "DELETE FROM api_response_logs WHERE occurred_at < ?",
+                (time.time() - API_RESPONSE_RETENTION_SECONDS,),
+            )
+
+    def recent_api_responses(
+        self,
+        *,
+        limit: int = 100,
+        since_seconds: int = 24 * 60 * 60,
+        status: str | None = None,
+        operation: str | None = None,
+    ) -> list[dict[str, Any]]:
+        bounded_limit = max(1, min(int(limit), 500))
+        bounded_since = max(
+            60,
+            min(int(since_seconds), API_RESPONSE_RETENTION_SECONDS),
+        )
+        if status is not None and status not in {"succeeded", "failed"}:
+            raise ValueError("Invalid API response status filter")
+        conditions = ["occurred_at >= ?"]
+        params: list[Any] = [time.time() - bounded_since]
+        if status:
+            conditions.append("status = ?")
+            params.append(status)
+        if operation:
+            conditions.append("operation = ?")
+            params.append(_safe_label(operation, "operation"))
+        params.append(bounded_limit)
+        with database_connection(self.db_path) as connection:
+            rows = connection.execute(
+                f"""
+                SELECT occurred_at, operation, request_id, status, duration_ms,
+                    http_status, error_type, error_code, request_json, response_json
+                FROM api_response_logs
+                WHERE {' AND '.join(conditions)}
+                ORDER BY occurred_at DESC, id DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        return [
+            {
+                "occurredAt": row["occurred_at"],
+                "operation": row["operation"],
+                "requestId": row["request_id"],
+                "status": row["status"],
+                "durationMs": row["duration_ms"],
+                "httpStatus": row["http_status"],
+                "errorType": row["error_type"],
+                "errorCode": row["error_code"],
+                "request": (
+                    json.loads(row["request_json"]) if row["request_json"] else None
+                ),
+                "response": json.loads(row["response_json"]),
+            }
+            for row in rows
+        ]
 
     def recent(
         self,

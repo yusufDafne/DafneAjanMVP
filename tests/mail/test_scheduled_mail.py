@@ -1,3 +1,4 @@
+import hashlib
 import asyncio
 import sqlite3
 import sys
@@ -593,9 +594,50 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(request["next_process_at"], time.time())
             self.assertEqual(reply_failure["errorType"], "RuntimeError")
             self.assertEqual(process_failure["errorType"], "RuntimeError")
-            self.assertNotIn("sensitive exception text", str(events))
+            # Hata mesajı teşhis için kaydedilir; mail gövdesi operation log'a girmez.
+            self.assertIn("sensitive exception text", str(reply_failure))
             self.assertNotIn("Gizli talep metni", str(events))
             gas.call.assert_awaited_once()
+
+    async def test_repeated_reply_generation_failures_stop_retrying(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = ScheduledMailStore(Path(temporary) / "mail.sqlite3")
+            store.record_inbox_messages([{
+                "messageId": "msg-repeat",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Rapor",
+                "date": "2026-06-01T07:00:00Z",
+            }])
+            store.save_inbound_body("msg-repeat", "talep")
+            correlation_id = hashlib.sha256(b"msg-repeat").hexdigest()[:32]
+            for _ in range(2):
+                store.record_operation(
+                    "inbound_email.reply_generation",
+                    "failed",
+                    error_type="RuntimeError",
+                    correlation_id=correlation_id,
+                )
+            gas = type("Gas", (), {})()
+            gas.call = AsyncMock(return_value=[{
+                "messageId": "msg-repeat",
+                "threadId": "msg-repeat",
+                "from": "Yusuf <yusufakcakaya@dafneconstruction.com>",
+                "subject": "Rapor",
+                "body": "talep",
+                "threadHistory": [],
+                "historyStatus": "empty",
+            }])
+            reply_generator = AsyncMock()
+            worker = MorningMailWorker(gas, store, reply_generator)
+
+            await worker.draft_replies(
+                scheduled=False,
+                current_time=datetime(2026, 6, 1, 10, 0).astimezone(),
+            )
+
+            reply_generator.assert_not_awaited()
+            request = store.list_inbound_requests()[0]
+            self.assertEqual(request["work_status"], "NEEDS_REVIEW")
 
     def test_thread_history_is_ordered_deduplicated_and_bounded(self):
         history = [

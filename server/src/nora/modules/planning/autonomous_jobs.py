@@ -12,6 +12,8 @@ from typing import Awaitable, Callable
 from nora.modules.planning.development_backlog import DevelopmentIdeaStore
 from nora.platform.config import WORKSPACE_DIR
 from nora.platform.operation_log import OPERATION_CONTEXT, OperationEventStore
+from nora.platform.ai_exchange_log import ledgered
+from nora.platform.ai_preference import gemini_only
 
 
 LOGGER = logging.getLogger(__name__)
@@ -302,6 +304,8 @@ class NightlyImprovementWorker:
         self._empty_backlog_dates: set[str] = set()
         self.running = False
 
+    @ledgered("nightly_review")
+    @gemini_only
     async def run_once(
         self,
         run_date: str | None = None,
@@ -500,6 +504,7 @@ class NightlyImprovementWorker:
             finally:
                 OPERATION_CONTEXT.reset(context_token)
 
+    @gemini_only
     async def _run_nightly_maintenance(self, run_date: str) -> dict | None:
         if (
             self.nightly_maintenance is None

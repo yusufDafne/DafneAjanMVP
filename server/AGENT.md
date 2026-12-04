@@ -47,6 +47,22 @@ with `python -m nora.worker`.
 - `operation_events` is the privacy-safe operational history: store lifecycle
   status, timing, safe error class/code, and opaque correlation IDs only. Never
   add request/response payloads, prompts, mail content, or raw exception text.
+- 2026-12-04 operator decision (temporary, until the sensitive-data review):
+  full Claude/Gemini request and response bodies are stored in `ai_exchanges`
+  (system prompt + tools deduplicated in `prompt_blobs`), GAS request (without
+  `secret`) and response in `api_response_logs`, and mail/chat content stays in
+  its own tables. `operation_events` itself still carries no payloads, but mail
+  reply-generation failures store a short `error_message` in `metadata_json`.
+  No retention is applied yet; restore redaction/retention and admin-only access
+  controls before sharing the database or widening admin access. Admins read runs
+  through `/admin/runs` and `/admin/runs/{id}/exchanges`.
+- `agent_runs` is the central run ledger (queue jobs, nightly review, sheet
+  discovery loop). Background work (queue jobs, nightly review, discovery) is
+  Gemini-only via `nora.platform.ai_preference`; it never falls back to Claude.
+  `DiscoverySessionScheduler` enqueues idea/index jobs while maintenance or
+  off-hours modes allow it. GAS request metadata is logged by `doPost` into the
+  `GAS_Log` sheet (script property `GAS_LOG_SPREADSHEET_ID`), read only through
+  `system.logs.read` with `GAS_LOG_SECRET_KEY`.
 - Never run deployment, external writes, or code execution without explicit
   operator approval.
 - Gmail polling remains 24/7 at its existing randomized interval, but inbound
@@ -91,3 +107,40 @@ Run unit tests with `python -m unittest discover -s tests -t .`; run focused
 tests with `python -m unittest tests.work.test_work_queue` or
 `python -m unittest tests.monitoring.test_sheet_discovery`.
 Do not start, stop, or restart an existing server process during development.
+
+## Local live testing (operator-approved 2026-12-04)
+
+- The agent may start/stop the local API and worker for live tests with
+  `server/start_agent.ps1 all` / `stop_agent.ps1 all` (scheduled tasks; the API
+  listens on port 7000, not the `.env` PORT). Restart both after code changes.
+- Live discovery/idea tests: enable maintenance via `MaintenanceStore.set_manual`
+  plus `set_mode("idea"|"discovery", True)`, watch `agent_runs` / `ai_exchanges`
+  in `workspace/nora.sqlite3`, then turn everything off again. Always restore
+  maintenance mode when the test ends.
+- Background AI entry points in `agent_engine.py` must call
+  `ensure_ai_available()`, not `ensure_claude_available()` (the latter made
+  discovery fall back to `local_fallback` whenever Claude was disabled). Only
+  mail drafting keeps the Claude requirement.
+- `AIModelRouter.has_enabled_gemini_models` looks at the selected model list,
+  not the `enabled` flag in `ai_provider_settings`; clear the list to turn
+  Gemini off for background work.
+- Tests must not depend on `.env` secrets (the GAS log lookup is disabled in
+  `tests/integrations/test_gas_contract.py` via a patch).
+
+## Knowledge notes and depth layers (Stage 3)
+
+- `knowledge_notes` (`modules/monitoring/knowledge_notes.py`) holds free-form notes:
+  `subject_type`/`subject_id`, free `kind`, `payload_json`, `origin` admin|ai|system.
+  A new note of the same subject/kind/origin links to the previous via `supersedes_id`.
+- Depth is computed, not stored: 0 registered source, 1 tab profiles, 2 column
+  profiles, 3 AI context notes, 4 `relationships` AI note. `knowledge_deepen`
+  queue jobs (scheduled by `DiscoverySessionScheduler`, max 6/day, 30 min gap)
+  take one source from level 3, or refresh a level-4 note older than 7 days or
+  older than the newest admin hint.
+- Admins feed hints with `POST /admin/hints` (`spreadsheetId`, `text`, optional
+  `tab`); hints reach both the context review prompt and the relationship
+  analysis as trusted `adminHints`. `GET /admin/knowledge?spreadsheetId=` lists
+  notes and the current depth.
+- Discovery failures are logged to `operation_events` as `discovery.ai_review` /
+  `discovery.source_index` with a short `error_message` in `metadata_json`.
+

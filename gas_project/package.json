@@ -1,6 +1,6 @@
 {
   "private": true,
   "scripts": {
-    "test": "node --test tests/drive/*.test.js tests/gmail/*.test.js tests/sheets/*.test.js tests/scheduler/*.test.js"
+    "test": "node --test tests/drive/*.test.js tests/gmail/*.test.js tests/sheets/*.test.js tests/scheduler/*.test.js tests/system/*.test.js"
   }
 }

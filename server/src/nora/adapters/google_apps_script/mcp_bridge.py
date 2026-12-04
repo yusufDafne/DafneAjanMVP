@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import re
 import time
@@ -26,11 +27,18 @@ class GasRequest(TypedDict):
 
 class GasError(TypedDict):
     code: str
+    type: str
     message: str
 
 
 class GasRemoteError(RuntimeError):
-    def __init__(self, message: str, code: str | None = None):
+    def __init__(
+        self,
+        message: str,
+        code: str | None = None,
+        error_type: str | None = None,
+        request_id: str | None = None,
+    ):
         super().__init__(message)
         self.code = (
             code
@@ -38,18 +46,27 @@ class GasRemoteError(RuntimeError):
             and re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", code)
             else None
         )
+        self.error_type = (
+            error_type
+            if isinstance(error_type, str)
+            and re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", error_type)
+            else None
+        )
+        self.request_id = request_id
 
 
 class GasResponse(TypedDict, total=False):
     version: int
     requestId: str
     status: str
+    body: Any
     data: Any
-    error: GasError
+    error: GasError | None
 
 
 GAS_ACTION_NAMES = {
     "ping": "system.ping",
+    "system_logs_read": "system.logs.read",
     "drive_search_files": "drive.search_files",
     "drive_list_shared_drives": "drive.shared_drives.list",
     "drive_inventory_page": "drive.inventory.page",
@@ -85,9 +102,12 @@ except ImportError:
 
 GAS_WEBAPP_URL = settings.gas_webapp_url
 GAS_SECRET_KEY = settings.gas_secret_key
+GAS_LOG_SECRET_KEY = settings.gas_log_secret_key
+GAS_LOG_LOOKUP_TIMEOUT_SECONDS = 15.0
 GAS_DEFAULT_TIMEOUT_SECONDS = 60.0
 GAS_SHEET_METADATA_TIMEOUT_SECONDS = 180.0
 GAS_CONNECT_TIMEOUT_SECONDS = 10.0
+GAS_READ_RETRY_ACTIONS = {"gmail_search_inbox"}
 
 
 class GasClient:
@@ -99,9 +119,19 @@ class GasClient:
         operation = GAS_ACTION_NAMES.get(action, "unknown")
         correlation_id = uuid.uuid4().hex
         resource_id = _spreadsheet_resource_id(params)
+        last_request_id = correlation_id
         try:
-            result = await self._call(action, params)
+            try:
+                result = await self._call(action, params, correlation_id, started)
+            except httpx.ReadTimeout:
+                if action not in GAS_READ_RETRY_ACTIONS:
+                    raise
+                # Salt okuma çağrısı: tek seferlik yeniden deneme güvenlidir.
+                last_request_id = uuid.uuid4().hex
+                result = await self._call(action, params, last_request_id)
         except Exception as error:
+            if action != "system_logs_read":
+                await self._lookup_gas_log(last_request_id, correlation_id)
             self._record_operation(
                 operation,
                 "failed",
@@ -120,7 +150,73 @@ class GasClient:
         )
         return result
 
-    async def _call(self, action: str, params: dict | None = None) -> Any:
+    async def read_logs(
+        self,
+        *,
+        request_id: str | None = None,
+        status: str | None = None,
+        action: str | None = None,
+        since: str | None = None,
+        limit: int = 50,
+    ) -> list[dict]:
+        params = {
+            key: value
+            for key, value in {
+                "requestId": request_id,
+                "status": status,
+                "action": action,
+                "since": since,
+                "limit": limit,
+            }.items()
+            if value is not None
+        }
+        result = await self.call("system_logs_read", params)
+        return result.get("entries", []) if isinstance(result, dict) else []
+
+    async def _lookup_gas_log(self, request_id: str, correlation_id: str) -> None:
+        """Başarısız çağrı için GAS log satırını arar; ulaştı mı kaydı bırakır."""
+        if not GAS_LOG_SECRET_KEY:
+            return
+        try:
+            entries = await asyncio.wait_for(
+                self.read_logs(request_id=request_id, limit=1),
+                timeout=GAS_LOG_LOOKUP_TIMEOUT_SECONDS,
+            )
+            metadata = {
+                "requestId": request_id,
+                "reachedGas": bool(entries),
+                "gasStatus": entries[0]["status"] if entries else None,
+                "gasErrorCode": entries[0]["errorCode"] if entries else None,
+                "gasDurationMs": entries[0]["durationMs"] if entries else None,
+            }
+        except Exception as lookup_error:
+            metadata = {
+                "requestId": request_id,
+                "lookupError": type(lookup_error).__name__,
+            }
+        try:
+            if self.operation_store is None:
+                self.operation_store = OperationEventStore()
+            self.operation_store.record(
+                "gas",
+                "gas_log.lookup",
+                "succeeded",
+                correlation_id=correlation_id,
+                metadata_json=json.dumps(metadata),
+            )
+        except Exception as log_error:
+            LOGGER.error(
+                "Could not persist GAS log lookup (error_type=%s)",
+                type(log_error).__name__,
+            )
+
+    async def _call(
+        self,
+        action: str,
+        params: dict | None = None,
+        request_id: str | None = None,
+        started: float | None = None,
+    ) -> Any:
         if not GAS_WEBAPP_URL:
             raise RuntimeError("GAS_WEBAPP_URL is not configured")
         if action not in GAS_ACTION_NAMES:
@@ -141,7 +237,8 @@ class GasClient:
             request_params["approvedSpreadsheetIds"] = [spreadsheet_id]
         if action == "gmail_send_email":
             request_params = render_agent_email(request_params)
-        request_id = uuid.uuid4().hex
+        request_id = request_id or uuid.uuid4().hex
+        call_started = started if started is not None else time.monotonic()
         request_payload: GasRequest = {
             "version": 1,
             "action": GAS_ACTION_NAMES[action],
@@ -157,25 +254,156 @@ class GasClient:
             else GAS_DEFAULT_TIMEOUT_SECONDS
         )
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-            response = await client.post(
-                GAS_WEBAPP_URL,
-                json={
-                    "secret": GAS_SECRET_KEY,
-                    **request_payload,
-                },
+            try:
+                response = await client.post(
+                    GAS_WEBAPP_URL,
+                    json={
+                        "secret": (
+                            GAS_LOG_SECRET_KEY
+                            if action == "system_logs_read"
+                            else GAS_SECRET_KEY
+                        ),
+                        **request_payload,
+                    },
+                )
+            except httpx.RequestError as error:
+                self._record_api_response(
+                    GAS_ACTION_NAMES[action],
+                    request_id,
+                    "failed",
+                    {
+                        "version": 1,
+                        "requestId": request_id,
+                        "status": "error",
+                        "body": None,
+                        "error": {
+                            "code": "transport_error",
+                            "type": type(error).__name__,
+                            "message": "GAS response could not be received",
+                        },
+                    },
+                    call_started,
+                    request=request_payload,
+                    error_type=type(error).__name__,
+                    error_code="transport_error",
+                )
+                raise
+            try:
+                payload = response.json()
+            except ValueError:
+                self._record_api_response(
+                    GAS_ACTION_NAMES[action],
+                    request_id,
+                    "failed",
+                    {
+                        "version": 1,
+                        "requestId": request_id,
+                        "status": "error",
+                        "body": {"rawBody": response.text},
+                        "error": {
+                            "code": "invalid_response",
+                            "type": "protocol",
+                            "message": "GAS returned invalid JSON",
+                        },
+                    },
+                    call_started,
+                    request=request_payload,
+                    http_status=response.status_code,
+                    error_type="InvalidJSON",
+                    error_code="invalid_response",
+                )
+                raise RuntimeError("GAS response is not valid JSON")
+            if not isinstance(payload, dict):
+                payload = {"rawBody": payload}
+            envelope_valid = (
+                payload.get("version") == 1
+                and payload.get("requestId") == request_id
+            )
+            status = "succeeded" if (
+                200 <= response.status_code < 300
+                and envelope_valid
+                and payload.get("status") == "ok"
+                and ("body" in payload or "data" in payload)
+            ) else "failed"
+            self._record_api_response(
+                GAS_ACTION_NAMES[action],
+                request_id,
+                status,
+                payload,
+                call_started,
+                request=request_payload,
+                http_status=response.status_code,
+                error_type=(
+                    str(payload.get("error", {}).get("type"))
+                    if isinstance(payload.get("error"), dict)
+                    and payload["error"].get("type")
+                    else None
+                ),
+                error_code=(
+                    str(payload.get("error", {}).get("code"))
+                    if isinstance(payload.get("error"), dict)
+                    and payload["error"].get("code")
+                    else None
+                ),
             )
             response.raise_for_status()
-            payload: GasResponse = response.json()
         if payload.get("version") != 1 or payload.get("requestId") != request_id:
             raise RuntimeError("GAS response envelope does not match the request")
         if payload.get("status") != "ok":
             error = payload.get("error")
             message = error.get("message") if isinstance(error, dict) else None
             code = error.get("code") if isinstance(error, dict) else None
-            raise GasRemoteError(message or "GAS request failed", code)
-        if "data" not in payload:
-            raise RuntimeError("GAS success response is missing data")
-        return payload["data"]
+            error_type = error.get("type") if isinstance(error, dict) else None
+            raise GasRemoteError(
+                message or "GAS request failed",
+                code,
+                error_type,
+                request_id,
+            )
+        if "body" in payload:
+            return payload["body"]
+        if "data" in payload:
+            return payload["data"]
+        raise RuntimeError("GAS success response is missing body")
+
+    def _record_api_response(
+        self,
+        operation: str,
+        request_id: str,
+        status: str,
+        response: Any,
+        started: float,
+        *,
+        http_status: int | None = None,
+        error_type: str | None = None,
+        error_code: str | None = None,
+        request: Any = None,
+    ) -> None:
+        try:
+            if self.operation_store is None:
+                self.operation_store = OperationEventStore()
+            self.operation_store.record_api_response(
+                operation,
+                request_id,
+                status,
+                json.dumps(response, ensure_ascii=False, separators=(",", ":")),
+                duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+                http_status=http_status,
+                error_type=error_type,
+                error_code=error_code,
+                request_json=(
+                    json.dumps(request, ensure_ascii=False, separators=(",", ":"))
+                    if request is not None
+                    else None
+                ),
+            )
+        except Exception as log_error:
+            LOGGER.error(
+                "Could not persist GAS response "
+                "(operation=%s, error_type=%s)",
+                operation,
+                type(log_error).__name__,
+            )
 
     def _record_operation(
         self,
@@ -209,7 +437,11 @@ class GasClient:
                     0,
                     int((time.monotonic() - started) * 1000),
                 ),
-                error_type=type(error).__name__ if error else None,
+                error_type=(
+                    getattr(error, "error_type", None) or type(error).__name__
+                    if error
+                    else None
+                ),
                 error_code=error_code,
                 http_status=http_status,
                 correlation_id=correlation_id,

@@ -14,6 +14,10 @@ from nora.modules.monitoring.drive_inventory import (
     DriveInventoryStore,
     DriveInventoryWorker,
 )
+from nora.modules.monitoring.knowledge_notes import (
+    RELATIONSHIP_KIND,
+    KnowledgeStore,
+)
 from nora.modules.monitoring.sheet_discovery import SheetDiscoveryStore
 from nora.modules.planning.autonomous_jobs import (
     DevelopmentIdeaGenerationWorker,
@@ -108,6 +112,31 @@ async def _run() -> None:
             "model": result["model"],
         }
 
+    knowledge = KnowledgeStore()
+
+    async def run_knowledge_deepen(payload: dict) -> dict:
+        source_ids = [
+            sheet["spreadsheetId"] for sheet in agent.admin_registry.list_sheets(limit=100)
+        ]
+        target = payload.get("spreadsheetId") or knowledge.next_deepen_target(source_ids)
+        if not target or target not in source_ids:
+            return {"status": "skipped", "reason": "nothing_to_deepen"}
+        found = agent.sheet_context_index.ai_review_evidence(target)
+        if not found:
+            return {"status": "skipped", "reason": "no_evidence"}
+        hints = knowledge.hint_texts(target)
+        analysis = await agent.analyze_source_relationships(found["evidence"], hints)
+        note_id = knowledge.add_note(
+            "source", target, RELATIONSHIP_KIND, analysis, "ai",
+            confidence=analysis["confidence"], depth=4,
+        )
+        return {
+            "status": "completed",
+            "noteId": note_id,
+            "relationships": len(analysis["relationships"]),
+            "usedHints": len(hints),
+        }
+
     def record_context_mismatch(record: dict) -> None:
         source = record["source"]
         tab = record["tab"]
@@ -143,7 +172,7 @@ async def _run() -> None:
         agent._notify_sheet_revocation,
         context_reviewer=agent.review_sheet_discovery_context,
         notify_ai_quota=agent.notify_upper_mind,
-        reviewer_enabled=bool(agent.api_key),
+        reviewer_enabled=lambda: agent.model_router.has_enabled_gemini_models,
         context_index=agent.sheet_context_index,
         strategy_recommender=agent.recommend_sheet_discovery,
         local_usage_snapshot=agent.model_router.local_usage_snapshot,
@@ -192,7 +221,7 @@ async def _run() -> None:
         strategy_estimate = STRATEGY_RECOMMENDATION_BUDGET
         can_recommend_with_ai = (
             ai_review
-            and bool(agent.api_key)
+            and agent.model_router.has_enabled_gemini_models
             and strategy_metrics.get("registeredSources", 0) > 0
             and sheet_result.get("claudeRequests", 0)
             < sheet_result.get("maxAiCalls", 0)
@@ -247,9 +276,9 @@ async def _run() -> None:
                 recommendation["fallbackReason"] = (
                     "Bu keşifte AI incelemesi kapalı."
                 )
-            elif not agent.api_key:
+            elif not agent.model_router.has_enabled_gemini_models:
                 recommendation["fallbackReason"] = (
-                    "Anthropic API anahtarı yapılandırılmamış."
+                    "Gemini etkin değil (arka plan işleri yalnızca Gemini kullanır)."
                 )
             elif strategy_metrics.get("registeredSources", 0) <= 0:
                 recommendation["fallbackReason"] = (
@@ -308,6 +337,7 @@ async def _run() -> None:
             "development_review": run_development_review,
             "idea_generation": run_idea_generation,
             "sheet_template_index": run_sheet_template_index,
+            "knowledge_deepen": run_knowledge_deepen,
         },
     )
     reminder_worker = LocalReminderScheduler(

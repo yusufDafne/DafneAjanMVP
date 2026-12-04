@@ -393,7 +393,8 @@ test("gateway routes the new document creation action", () => {
   assert.equal(payload.version, 1);
   assert.equal(payload.requestId, "document-request");
   assert.equal(payload.status, "ok");
-  assert.equal(payload.data.type, "document");
+  assert.equal(payload.body.type, "document");
+  assert.equal(payload.error, null);
   assert.equal([...files.values()].filter((file) => file.type === "document").length, 1);
 
   const sheetResponse = context.doPost({
@@ -411,7 +412,8 @@ test("gateway routes the new document creation action", () => {
     },
   });
   assert.equal(JSON.parse(sheetResponse.text).status, "ok");
-  assert.deepEqual(JSON.parse(sheetResponse.text).data, {stub: true});
+  assert.deepEqual(JSON.parse(sheetResponse.text).body, {stub: true});
+  assert.equal(JSON.parse(sheetResponse.text).error, null);
 
   const authorizationRoute = context.doPost({
     postData: {
@@ -427,7 +429,8 @@ test("gateway routes the new document creation action", () => {
   const authorizationPayload = JSON.parse(authorizationRoute.text);
   assert.equal(authorizationPayload.status, "error");
   assert.equal(authorizationPayload.error.code, "unknown_action");
-  assert.equal("data" in authorizationPayload, false);
+  assert.equal(authorizationPayload.error.type, "validation");
+  assert.equal(authorizationPayload.body, null);
 });
 
 test("gateway rejects unversioned requests with a structured error", () => {
@@ -446,5 +449,45 @@ test("gateway rejects unversioned requests with a structured error", () => {
   assert.equal(payload.version, 1);
   assert.equal(payload.status, "error");
   assert.equal(payload.error.code, "invalid_request");
-  assert.equal("data" in payload, false);
+  assert.equal(payload.error.type, "validation");
+  assert.equal(payload.body, null);
+  assert.equal(payload.error !== null, true);
+});
+
+test("gateway wraps handler failures in the standard response envelope", () => {
+  const {context} = createHarness();
+  context.ping = () => {
+    throw new Error("test handler failed");
+  };
+  const response = context.doPost({
+    postData: {
+      contents: JSON.stringify({
+        version: 1,
+        requestId: "failure-request",
+        secret: "test-secret",
+        action: "system.ping",
+        params: {},
+      }),
+    },
+  });
+  const payload = JSON.parse(response.text);
+
+  assert.deepEqual(Object.keys(payload).sort(), [
+    "body",
+    "error",
+    "requestId",
+    "status",
+    "version",
+  ]);
+  assert.deepEqual(payload, {
+    version: 1,
+    requestId: "failure-request",
+    status: "error",
+    body: null,
+    error: {
+      code: "action_failed",
+      type: "execution",
+      message: "test handler failed",
+    },
+  });
 });

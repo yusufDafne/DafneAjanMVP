@@ -1,5 +1,6 @@
 # GAS Yetenekleri ve Limitleri
 
+- GAS Web App tüm action'larda `{version, requestId, status, body, error}` yanıt zarfını kullanır. Başarıda `body` ve `error: null`; hatada `body: null` ve `{code, type, message}` alanlı hata bulunur. GAS yanıt gövdeleri Python sunucusunda 60 gün saklanır; içerik istek payload'ları kaydedilmez.
 - Google Apps Script V8 ortamının çalışma süresi yaklaşık en fazla 6 dakikadır.
 - Günlük trigger, çalışma ve Gmail kota limitleri Google Workspace sözleşmesine göre değişir.
 - Büyük tablolar önce CSV olarak çekilmeli ve Python tarafında pandas ile analiz edilmelidir.

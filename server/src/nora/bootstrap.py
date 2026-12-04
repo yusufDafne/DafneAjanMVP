@@ -37,9 +37,14 @@ def create_app(services: AppServices | None = None) -> FastAPI:
             app_services.morning_mail_worker.run(),
             name="morning-mail-review",
         )
+        session_task = asyncio.create_task(
+            app_services.discovery_session.run(),
+            name="discovery-session-scheduler",
+        )
         try:
             yield
         finally:
+            await app_services.discovery_session.stop()
             await app_services.nightly_improvement_worker.stop()
             await app_services.data_quality_monitor.stop()
             await app_services.sheet_discovery_worker.stop()
@@ -49,6 +54,7 @@ def create_app(services: AppServices | None = None) -> FastAPI:
                 monitor_task,
                 discovery_task,
                 morning_mail_task,
+                session_task,
                 return_exceptions=True,
             )
 

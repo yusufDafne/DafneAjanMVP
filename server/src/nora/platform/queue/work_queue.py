@@ -322,6 +322,13 @@ class WorkQueue:
             ).fetchone()
             return self._from_row(row) if row else None
 
+    def count_since(self, kind: str, since: float) -> int:
+        with database_connection(self.db_path) as connection:
+            return int(connection.execute(
+                "SELECT COUNT(*) FROM work_items WHERE kind = ? AND created_at >= ?",
+                (kind.strip(), since),
+            ).fetchone()[0])
+
     def latest_active(self, kind: str) -> dict | None:
         if not kind.strip():
             raise ValueError("Work item kind is required")

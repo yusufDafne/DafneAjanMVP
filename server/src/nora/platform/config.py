@@ -28,6 +28,7 @@ class Settings:
     gas_project_dir: Path
     gas_webapp_url: str
     gas_secret_key: str
+    gas_log_secret_key: str
     anthropic_api_key: str
     anthropic_model_ids: tuple[str, ...]
     gemini_api_key: str
@@ -53,6 +54,7 @@ def load_settings() -> Settings:
         gas_project_dir=PROJECT_ROOT / "gas_project",
         gas_webapp_url=os.getenv("GAS_WEBAPP_URL", ""),
         gas_secret_key=os.getenv("GAS_SECRET_KEY", ""),
+        gas_log_secret_key=os.getenv("GAS_LOG_SECRET_KEY", ""),
         anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", ""),
         anthropic_model_ids=tuple(
             dict.fromkeys(

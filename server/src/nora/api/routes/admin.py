@@ -5,6 +5,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse
 
 from nora.adapters.google_apps_script.clasp_manager import deploy_with_approval
@@ -17,6 +18,7 @@ from nora.api.schemas.requests import (
     AIProviderSettingsRequest,
     AdminCapabilityRequest,
     AdminContactImportRequest,
+    AdminHintRequest,
     AdminIdeaRequest,
     AdminPlanRequest,
     AdminSheetRequest,
@@ -36,6 +38,8 @@ from nora.platform.config import (
     WORKSPACE_DIR,
     settings,
 )
+from nora.modules.monitoring.knowledge_notes import KnowledgeStore
+from nora.platform.ai_exchange_log import AgentRunLedger
 from nora.platform.operation_log import OperationEventStore
 
 
@@ -46,6 +50,18 @@ router = APIRouter()
 async def operation_history(
     limit: int = Query(default=100, ge=1, le=500),
     hours: int = Query(default=24, ge=1, le=2160),
+    include_responses: bool = Query(default=False, alias="includeResponses"),
+    response_hours: int = Query(default=24, ge=1, le=1440, alias="responseHours"),
+    response_status: str | None = Query(
+        default=None,
+        alias="responseStatus",
+        pattern="^(succeeded|failed)$",
+    ),
+    response_operation: str | None = Query(
+        default=None,
+        alias="responseOperation",
+        pattern=r"^[A-Za-z0-9_.:-]{1,80}$",
+    ),
     status_filter: str | None = Query(
         default=None,
         alias="status",
@@ -74,8 +90,9 @@ async def operation_history(
         if heartbeat
         else None
     )
-    return {
+    result = {
         "retentionDays": 90,
+        "apiResponseRetentionDays": 60,
         "windowHours": hours,
         "summary": summary,
         "events": operation_store.recent(
@@ -105,6 +122,66 @@ async def operation_history(
             "workerRunning": services.morning_mail_worker.running,
         },
     }
+    if include_responses:
+        result["apiResponses"] = operation_store.recent_api_responses(
+            limit=min(limit, 100),
+            since_seconds=response_hours * 60 * 60,
+            status=response_status,
+            operation=response_operation,
+        )
+    return result
+
+
+@router.post("/admin/hints", dependencies=[Depends(require_admin)])
+async def add_admin_hint(
+    body: AdminHintRequest,
+    services: AppServices = Depends(get_services),
+):
+    spreadsheet_id = body.spreadsheet_id.strip()
+    if not services.agent.admin_registry.get_sheet(spreadsheet_id):
+        raise HTTPException(status_code=404, detail="Kaynak kayıtlı değil")
+    note_id = KnowledgeStore().add_hint(spreadsheet_id, body.text, tab=body.tab)
+    return {"noteId": note_id}
+
+
+@router.get("/admin/knowledge", dependencies=[Depends(require_admin)])
+async def list_knowledge(
+    spreadsheet_id: str | None = Query(default=None, alias="spreadsheetId"),
+    kind: str | None = Query(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,80}$"),
+    origin: str | None = Query(default=None, pattern="^(admin|ai|system)$"),
+    limit: int = Query(default=50, ge=1, le=200),
+):
+    store = KnowledgeStore()
+    return {
+        "depth": (
+            store.source_depth(spreadsheet_id) if spreadsheet_id else None
+        ),
+        "notes": store.list_notes(
+            subject_id=spreadsheet_id, kind=kind, origin=origin, limit=limit
+        ),
+    }
+
+
+@router.get("/admin/runs", dependencies=[Depends(require_admin)])
+async def agent_runs(
+    kind: str | None = Query(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,80}$"),
+    hours: int = Query(default=24, ge=1, le=2160),
+    limit: int = Query(default=100, ge=1, le=500),
+):
+    return {
+        "runs": AgentRunLedger().recent(
+            kind=kind,
+            since_seconds=hours * 3600,
+            limit=limit,
+        )
+    }
+
+
+@router.get("/admin/runs/{run_id}/exchanges", dependencies=[Depends(require_admin)])
+async def agent_run_exchanges(
+    run_id: str = PathParam(pattern=r"^[A-Za-z0-9_.:-]{1,100}$"),
+):
+    return {"exchanges": AgentRunLedger().exchanges(run_id)}
 
 
 @router.get("/status", dependencies=[Depends(require_admin)])
@@ -184,13 +261,39 @@ async def status(services: AppServices = Depends(get_services)):
 
 
 @router.get("/admin/claude/recent-calls", dependencies=[Depends(require_admin)])
-async def recent_claude_calls(services: AppServices = Depends(get_services)):
-    return {"calls": services.agent.model_router.recent_calls(limit=50)}
+async def recent_claude_calls(
+    hours: int = Query(default=24, ge=1, le=1440),
+    include_response_content: bool = Query(
+        default=False,
+        alias="includeResponseContent",
+    ),
+    services: AppServices = Depends(get_services),
+):
+    return {
+        "calls": services.agent.model_router.recent_calls(
+            limit=50,
+            since_seconds=hours * 60 * 60,
+            include_response_content=include_response_content,
+        )
+    }
 
 
 @router.get("/admin/ai/recent-calls", dependencies=[Depends(require_admin)])
-async def recent_ai_calls(services: AppServices = Depends(get_services)):
-    return {"calls": services.agent.model_router.recent_calls(limit=50)}
+async def recent_ai_calls(
+    hours: int = Query(default=24, ge=1, le=1440),
+    include_response_content: bool = Query(
+        default=False,
+        alias="includeResponseContent",
+    ),
+    services: AppServices = Depends(get_services),
+):
+    return {
+        "calls": services.agent.model_router.recent_calls(
+            limit=50,
+            since_seconds=hours * 60 * 60,
+            include_response_content=include_response_content,
+        )
+    }
 
 
 @router.get("/admin/ai-providers", dependencies=[Depends(require_admin)])

@@ -4,7 +4,9 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from nora.platform.operation_log import OperationEventStore
+from nora.platform.ai_exchange_log import AgentRunLedger
+from nora.platform.ai_preference import AI_PROVIDER_PREFERENCE
+from nora.platform.operation_log import OPERATION_CONTEXT, OperationEventStore
 from nora.platform.queue.work_queue import WorkItem, WorkQueue
 
 
@@ -29,6 +31,7 @@ class WorkWorker:
         self.poll_seconds = poll_seconds
         self.lease_seconds = lease_seconds
         self.operation_store = operation_store or OperationEventStore(queue.db_path)
+        self.run_ledger = AgentRunLedger(queue.db_path)
         self._stop = asyncio.Event()
 
     async def run_once(self) -> bool:
@@ -69,12 +72,16 @@ class WorkWorker:
         heartbeat = asyncio.create_task(
             self._maintain_lease(item, heartbeat_stop, lease_lost)
         )
+        self.run_ledger.start(item.kind, "queue", run_id=item.id)
+        context_token = OPERATION_CONTEXT.set((item.id, "background"))
+        preference_token = AI_PROVIDER_PREFERENCE.set("gemini")
         try:
             result = handler(item.payload)
             if inspect.isawaitable(result):
                 result = await result
             heartbeat_stop.set()
             await heartbeat
+            self._finish_run(item.id, result)
             if lease_lost.is_set():
                 logger.error(
                     "Work item lease was lost before completion",
@@ -104,6 +111,7 @@ class WorkWorker:
         except Exception as error:
             heartbeat_stop.set()
             await heartbeat
+            self.run_ledger.finish(item.id, "failed", error=error)
             status = self.queue.fail(
                 item.id,
                 self.worker_id,
@@ -126,7 +134,22 @@ class WorkWorker:
                 error_type=type(error).__name__,
                 error_code=status,
             )
+        finally:
+            OPERATION_CONTEXT.reset(context_token)
+            AI_PROVIDER_PREFERENCE.reset(preference_token)
         return True
+
+    def _finish_run(self, run_id: str, result: Any) -> None:
+        status = result.get("status") if isinstance(result, dict) else None
+        if status in {"failed"}:
+            self.run_ledger.finish(run_id, "failed", detail=result)
+        elif status in {"skipped", "already_reviewed"}:
+            reason = result.get("reason") or result.get("skip_reason") or status
+            self.run_ledger.finish(
+                run_id, "skipped", skip_reason=str(reason)[:80], detail=result
+            )
+        else:
+            self.run_ledger.finish(run_id, "ran", detail=result)
 
     def _record_operation(
         self,

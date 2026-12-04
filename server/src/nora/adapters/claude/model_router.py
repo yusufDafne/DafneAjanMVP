@@ -14,6 +14,8 @@ from anthropic import APIConnectionError, APIStatusError
 from nora.adapters.claude.messages import Content, FunctionCall, Part
 from nora.platform.auth.request_context import client_ip_context
 from nora.platform.config import DATABASE_PATH, settings
+from nora.adapters.response_serialization import serialize_api_response
+from nora.platform.ai_exchange_log import AIExchangeStore
 
 
 LOGGER = logging.getLogger(__name__)
@@ -112,7 +114,8 @@ class ClaudeModelRouter:
                         client_ip TEXT,
                         provider TEXT NOT NULL DEFAULT 'anthropic',
                         input_tokens INTEGER,
-                        output_tokens INTEGER
+                        output_tokens INTEGER,
+                        response_content TEXT
                     )
                     """
                 )
@@ -124,6 +127,7 @@ class ClaudeModelRouter:
                     ("provider", "TEXT NOT NULL DEFAULT 'gemini'"),
                     ("input_tokens", "INTEGER"),
                     ("output_tokens", "INTEGER"),
+                    ("response_content", "TEXT"),
                 ):
                     if column not in columns:
                         connection.execute(
@@ -134,6 +138,10 @@ class ClaudeModelRouter:
                     CREATE INDEX IF NOT EXISTS idx_model_calls_provider_window
                     ON model_calls (provider, model_name, requested_at)
                     """
+                )
+                connection.execute(
+                    "DELETE FROM model_calls WHERE requested_at < ?",
+                    (time.time() - 60 * 24 * 60 * 60,),
                 )
 
     def list_models(self, client) -> list[dict[str, Any]]:
@@ -316,6 +324,7 @@ class ClaudeModelRouter:
         input_tokens: int | None,
         output_tokens: int | None,
         provider: str = "anthropic",
+        response_content: str | None = None,
     ) -> None:
         if provider not in {"anthropic", "gemini"}:
             raise ValueError(f"Unsupported AI usage provider: {provider!r}")
@@ -344,8 +353,9 @@ class ClaudeModelRouter:
                     """
                     INSERT INTO model_calls (
                         model_name, requested_at, estimated_tokens, actual_tokens,
-                        client_ip, provider, input_tokens, output_tokens
-                    ) VALUES (?, ?, 0, ?, ?, ?, ?, ?)
+                        client_ip, provider, input_tokens, output_tokens,
+                        response_content
+                    ) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         model_name,
@@ -355,14 +365,15 @@ class ClaudeModelRouter:
                         provider,
                         valid_input,
                         valid_output,
+                        response_content,
                     ),
                 )
                 connection.execute(
                     """
                     DELETE FROM model_calls
-                    WHERE provider = ? AND requested_at < ?
+                    WHERE requested_at < ?
                     """,
-                    (provider, time.time() - 86400),
+                    (time.time() - 60 * 24 * 60 * 60,),
                 )
 
     def generate_content(
@@ -399,8 +410,26 @@ class ClaudeModelRouter:
         if tools:
             request["tools"] = tools
 
+        exchange_store = AIExchangeStore(self.db_path)
+        call_started = time.monotonic()
+
+        def _elapsed_ms() -> int:
+            return int((time.monotonic() - call_started) * 1000)
+
         try:
-            response = client.messages.create(**request)
+            try:
+                response = client.messages.create(**request)
+            except Exception as call_error:
+                exchange_store.record_exchange(
+                    provider="anthropic",
+                    model=request["model"],
+                    system_text=system,
+                    tools=tools,
+                    messages=request["messages"],
+                    error=call_error,
+                    duration_ms=_elapsed_ms(),
+                )
+                raise
         except (APIConnectionError, APIStatusError) as error:
             status_code = getattr(error, "status_code", None)
             retryable = status_code in {429, 500, 502, 503, 504} or status_code is None
@@ -429,10 +458,24 @@ class ClaudeModelRouter:
             response = client.messages.create(**request)
 
         usage = getattr(response, "usage", None)
+        serialized_response = serialize_api_response(response)
         self.record_usage(
             selected_model,
             getattr(usage, "input_tokens", None) if usage else None,
             getattr(usage, "output_tokens", None) if usage else None,
+            response_content=serialized_response,
+        )
+        exchange_store.record_exchange(
+            provider="anthropic",
+            model=selected_model,
+            system_text=system,
+            tools=tools,
+            messages=request["messages"],
+            response=serialized_response,
+            stop_reason=getattr(response, "stop_reason", None),
+            input_tokens=getattr(usage, "input_tokens", None) if usage else None,
+            output_tokens=getattr(usage, "output_tokens", None) if usage else None,
+            duration_ms=_elapsed_ms(),
         )
         return self._normalize_response(response), selected_model
 
@@ -557,29 +600,34 @@ class ClaudeModelRouter:
         limit: int = 50,
         now: float | None = None,
         provider: str | None = "anthropic",
+        since_seconds: int = 24 * 60 * 60,
+        include_response_content: bool = False,
     ) -> list[dict[str, Any]]:
         bounded_limit = max(1, min(int(limit), 50))
         current_time = time.time() if now is None else float(now)
+        bounded_since = max(60, min(int(since_seconds), 60 * 24 * 60 * 60))
         where = "requested_at >= ?"
-        parameters: list[Any] = [current_time - 86400]
+        parameters: list[Any] = [current_time - bounded_since]
         if provider is not None:
             where += " AND provider = ?"
             parameters.append(provider)
         parameters.append(bounded_limit)
+        response_column = ", response_content" if include_response_content else ""
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
                 f"""
                 SELECT id, provider, model_name, requested_at, input_tokens, output_tokens,
-                    actual_tokens, client_ip
+                    actual_tokens, client_ip{response_column}
                 FROM model_calls WHERE {where}
                 ORDER BY requested_at DESC, id DESC
                 LIMIT ?
                 """,
                 parameters,
             ).fetchall()
-        return [
-            {
+        calls = []
+        for row in rows:
+            call = {
                 "id": int(row["id"]),
                 "provider": row["provider"],
                 "model": row["model_name"],
@@ -589,8 +637,10 @@ class ClaudeModelRouter:
                 "tokens": row["actual_tokens"],
                 "clientIp": row["client_ip"],
             }
-            for row in rows
-        ]
+            if include_response_content:
+                call["responseContent"] = row["response_content"]
+            calls.append(call)
+        return calls
 
     def local_usage_snapshot(
         self,

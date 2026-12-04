@@ -3,6 +3,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from nora.platform.ai_exchange_log import AIExchangeStore
 from nora.platform.config import DATABASE_PATH
 
 
@@ -10,6 +11,7 @@ class AIProviderSettingsStore:
     def __init__(self, db_path: Path | str | None = None):
         self.db_path = Path(db_path) if db_path else DATABASE_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._history = AIExchangeStore(self.db_path)
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             with connection:
                 connection.execute(
@@ -58,6 +60,7 @@ class AIProviderSettingsStore:
                     """,
                     (int(bool(normalized)), json.dumps(normalized)),
                 )
+        self._history.record_provider_setting("claude", bool(normalized), normalized)
 
     def gemini_settings(
         self,
@@ -112,3 +115,4 @@ class AIProviderSettingsStore:
                         json.dumps(normalized),
                     ),
                 )
+        self._history.record_provider_setting("gemini", enabled, normalized)

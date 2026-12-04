@@ -1,4 +1,5 @@
 import logging
+import time
 from typing import Any
 
 from anthropic import Anthropic
@@ -10,6 +11,8 @@ from nora.adapters.gemini.model_adapter import GeminiModelAdapter
 from nora.modules.administration.ai_provider_settings import (
     AIProviderSettingsStore,
 )
+from nora.platform.ai_exchange_log import AIExchangeStore
+from nora.platform.ai_preference import AI_PROVIDER_PREFERENCE
 from nora.platform.config import settings
 
 
@@ -156,12 +159,18 @@ class AIModelRouter:
         model_name: str | None = None,
     ):
         self.ensure_ai_available()
+        gemini_only = AI_PROVIDER_PREFERENCE.get() == "gemini"
+        if gemini_only and not self.has_enabled_gemini_models:
+            raise RuntimeError(
+                "Background work is Gemini-only but no Gemini model is enabled"
+            )
         gemini_settings = self.settings_store.gemini_settings()
         use_gemini = (
             model_name is None
             and self.has_enabled_gemini_models
             and (
-                not self.has_enabled_claude_models
+                gemini_only
+                or not self.has_enabled_claude_models
                 or (
                     complexity == "simple"
                     and bool(gemini_settings["enabled"])
@@ -188,13 +197,34 @@ class AIModelRouter:
 
             last_error: GeminiAPIError | TransportError | None = None
             for selected_model in selected_models:
+                exchange_started = time.monotonic()
+                exchange_store = AIExchangeStore(self.claude.db_path)
+                exchange_tools = [
+                    declaration
+                    for tool in (getattr(config, "tools", None) or [])
+                    for declaration in (
+                        getattr(tool, "function_declarations", None) or []
+                    )
+                ]
                 try:
                     response = self.gemini.generate_content(
                         model_name=selected_model,
                         contents=contents,
                         config=config,
                     )
-                except (GeminiAPIError, TransportError) as error:
+                except Exception as gemini_error:
+                    exchange_store.record_exchange(
+                        provider="gemini",
+                        model=selected_model,
+                        system_text=str(getattr(config, "system_instruction", "") or ""),
+                        tools=exchange_tools,
+                        messages=contents,
+                        error=gemini_error,
+                        duration_ms=int((time.monotonic() - exchange_started) * 1000),
+                    )
+                    if not isinstance(gemini_error, (GeminiAPIError, TransportError)):
+                        raise
+                    error = gemini_error
                     if not self._is_retryable_gemini_error(error):
                         raise
                     last_error = error
@@ -205,18 +235,30 @@ class AIModelRouter:
                         getattr(error, "code", "connection"),
                     )
                     continue
-
                 usage = response.usage_metadata
+                exchange_store.record_exchange(
+                    provider="gemini",
+                    model=selected_model,
+                    system_text=str(getattr(config, "system_instruction", "") or ""),
+                    tools=exchange_tools,
+                    messages=contents,
+                    response=getattr(response, "response_content", None),
+                    stop_reason=getattr(response, "stop_reason", None),
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
+                    duration_ms=int((time.monotonic() - exchange_started) * 1000),
+                )
                 self.claude.record_usage(
                     selected_model,
                     usage.input_tokens,
                     usage.output_tokens,
                     provider="gemini",
+                    response_content=getattr(response, "response_content", None),
                 )
                 return response, selected_model
 
             if last_error is not None:
-                if not self.has_enabled_claude_models:
+                if gemini_only or not self.has_enabled_claude_models:
                     raise RuntimeError(
                         "All enabled Gemini models are unavailable"
                     ) from last_error
@@ -277,8 +319,16 @@ class AIModelRouter:
         self,
         limit: int = 50,
         now: float | None = None,
+        since_seconds: int = 24 * 60 * 60,
+        include_response_content: bool = False,
     ) -> list[dict[str, Any]]:
-        return self.claude.recent_calls(limit=limit, now=now, provider=None)
+        return self.claude.recent_calls(
+            limit=limit,
+            now=now,
+            provider=None,
+            since_seconds=since_seconds,
+            include_response_content=include_response_content,
+        )
 
     def local_usage_snapshot(self) -> dict[str, Any]:
         return self.claude.local_usage_snapshot(provider=None)

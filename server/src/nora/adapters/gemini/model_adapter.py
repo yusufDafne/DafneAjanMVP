@@ -3,6 +3,7 @@ from typing import Any
 from uuid import uuid4
 
 from nora.adapters.claude.messages import Content, FunctionCall, Part
+from nora.adapters.response_serialization import serialize_api_response
 from nora.platform.config import settings
 
 
@@ -167,4 +168,5 @@ class GeminiModelAdapter:
             stop_reason=(
                 getattr(candidates[0], "finish_reason", None) if candidates else None
             ),
+            response_content=serialize_api_response(response),
         )

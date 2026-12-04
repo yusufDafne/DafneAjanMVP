@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import json
 import logging
 import random
 import re
@@ -33,6 +34,7 @@ INBOX_POLL_MIN_DELAY_SECONDS = 30
 INBOX_POLL_MAX_DELAY_SECONDS = 23 * 60
 INBOUND_BODY_RETENTION_SECONDS = 90 * 24 * 60 * 60
 MAIL_PROCESSING_RETRY_SECONDS = 5 * 60
+MAX_REPLY_GENERATION_FAILURES = 2
 MAIL_PROCESSING_STALE_SECONDS = 15 * 60
 EMAIL_ADDRESS_PATTERN = re.compile(
     r"^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}$",
@@ -1194,6 +1196,23 @@ class ScheduledMailStore:
         )
         return status
 
+    def reply_generation_failure_count(self, correlation_id: str) -> int:
+        try:
+            with closing(
+                sqlite3.connect(self.operation_log.db_path, timeout=10)
+            ) as connection:
+                return int(connection.execute(
+                    """
+                    SELECT COUNT(*) FROM operation_events
+                    WHERE component = 'mail'
+                        AND operation = 'inbound_email.reply_generation'
+                        AND status = 'failed' AND correlation_id = ?
+                    """,
+                    (correlation_id,),
+                ).fetchone()[0])
+        except sqlite3.Error:
+            return 0
+
     def record_operation(
         self,
         operation: str,
@@ -1204,6 +1223,7 @@ class ScheduledMailStore:
         error_code: str | None = None,
         correlation_id: str | None = None,
         occurred_at: float | None = None,
+        error_message: str | None = None,
     ) -> None:
         try:
             self.operation_log.record(
@@ -1215,6 +1235,11 @@ class ScheduledMailStore:
                 error_code=error_code,
                 correlation_id=correlation_id or uuid.uuid4().hex,
                 occurred_at=occurred_at,
+                metadata_json=(
+                    json.dumps({"error_message": error_message[:500]})
+                    if error_message
+                    else None
+                ),
             )
         except Exception as log_error:
             LOGGER.error(
@@ -2398,6 +2423,22 @@ class MorningMailWorker:
                 correlation_id = hashlib.sha256(
                     message["message_id"].encode("utf-8")
                 ).hexdigest()[:32]
+                if (
+                    self.store.reply_generation_failure_count(correlation_id)
+                    >= MAX_REPLY_GENERATION_FAILURES
+                ):
+                    self.store.set_inbound_status(
+                        message["message_id"],
+                        "NEEDS_REVIEW",
+                    )
+                    self.store.finish_processing(
+                        message["message_id"],
+                        "NEEDS_REVIEW",
+                        "reply_generation_failed_repeatedly",
+                    )
+                    handled += 1
+                    current_message_id = None
+                    continue
                 generation_started = time.monotonic()
                 self.store.record_operation(
                     "inbound_email.reply_generation",
@@ -2416,6 +2457,7 @@ class MorningMailWorker:
                         ),
                         error_type=type(error).__name__,
                         correlation_id=correlation_id,
+                        error_message=str(error),
                     )
                     raise
                 self.store.record_operation(

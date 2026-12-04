@@ -12,6 +12,7 @@ from nora.modules.monitoring.autonomous_discovery import (
 from nora.modules.monitoring.sheet_discovery import SheetDiscoveryStore
 from nora.modules.monitoring.system_monitor import ProactiveDataQualityMonitor
 from nora.modules.planning.autonomous_jobs import NightlyImprovementWorker
+from nora.modules.planning.discovery_session import DiscoverySessionScheduler
 from nora.modules.work.reminder_scheduler import (
     ReminderStore,
 )
@@ -33,6 +34,7 @@ class AppServices:
     sheet_discovery_worker: AutonomousSheetDiscoveryWorker
     data_quality_monitor: ProactiveDataQualityMonitor
     morning_mail_worker: MorningMailWorker
+    discovery_session: DiscoverySessionScheduler
 
 
 def build_services() -> AppServices:
@@ -58,7 +60,7 @@ def build_services() -> AppServices:
         discovery_mode_active=lambda: bool(
             maintenance_store.status()["discoveryEnabled"]
         ),
-        reviewer_enabled=lambda: agent.model_router.has_enabled_claude_models,
+        reviewer_enabled=lambda: agent.model_router.has_enabled_gemini_models,
         context_index=agent.sheet_context_index,
         strategy_recommender=agent.recommend_sheet_discovery,
         local_usage_snapshot=agent.model_router.local_usage_snapshot,
@@ -91,6 +93,11 @@ def build_services() -> AppServices:
         data_quality_monitor=ProactiveDataQualityMonitor(
             gas,
             agent.notify_data_quality_contact,
+        ),
+        discovery_session=DiscoverySessionScheduler(
+            work_queue,
+            maintenance_store.status,
+            lambda: agent.model_router.has_enabled_gemini_models,
         ),
         morning_mail_worker=MorningMailWorker(
             gas,

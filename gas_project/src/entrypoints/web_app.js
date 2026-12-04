@@ -1,31 +1,63 @@
+var GAS_LAST_RESULT_ = {status: '', code: ''};
+
 function doPost(e) {
+  const started = Date.now();
+  const context = {requestId: '', action: ''};
+  GAS_LAST_RESULT_ = {status: '', code: ''};
+  try {
+    return handleGatewayPost_(e, context);
+  } finally {
+    if (context.action !== 'system.logs.read') {
+      writeGasLog_({
+        requestId: context.requestId,
+        action: context.action,
+        status: GAS_LAST_RESULT_.status || 'error',
+        errorCode: GAS_LAST_RESULT_.code,
+        durationMs: Date.now() - started
+      });
+    }
+  }
+}
+
+function handleGatewayPost_(e, context) {
   let requestId = '';
   try {
     const body = JSON.parse(e.postData.contents);
     requestId = String(body.requestId || '');
+    context.requestId = requestId;
+    context.action = String(body.action || '');
     if (body.version !== 1 || !/^[A-Za-z0-9_-]{1,128}$/.test(requestId)) {
-      return gatewayResponse(requestId, 'error', {
+      return gatewayResponse(requestId, null, {
         code: 'invalid_request',
+        type: 'validation',
         message: 'A version 1 requestId is required'
       });
     }
 
-    const secret = PropertiesService.getScriptProperties().getProperty('GAS_SECRET_KEY');
+
+    const properties = PropertiesService.getScriptProperties();
+    // Log reads accept only the dedicated read-only key, never the main key.
+    const secret = context.action === 'system.logs.read'
+      ? properties.getProperty('GAS_LOG_SECRET_KEY')
+      : properties.getProperty('GAS_SECRET_KEY');
     if (!secret || body.secret !== secret) {
-      return gatewayResponse(requestId, 'error', {
+      return gatewayResponse(requestId, null, {
         code: 'unauthorized',
+        type: 'authorization',
         message: '401 Unauthorized'
       });
     }
     if (!body.params || typeof body.params !== 'object' || Array.isArray(body.params)) {
-      return gatewayResponse(requestId, 'error', {
+      return gatewayResponse(requestId, null, {
         code: 'invalid_params',
+        type: 'validation',
         message: 'Request params must be an object'
       });
     }
 
     const handlers = {
       'system.ping': ping,
+      'system.logs.read': readGasLogs,
       'drive.search_files': driveSearchFiles,
       'drive.shared_drives.list': driveListSharedDrives,
       'drive.inventory.page': driveInventoryPage,
@@ -55,33 +87,38 @@ function doPost(e) {
 
     const handler = handlers[String(body.action || '')];
     if (!handler) {
-      return gatewayResponse(requestId, 'error', {
+      return gatewayResponse(requestId, null, {
         code: 'unknown_action',
+        type: 'validation',
         message: 'Unknown action'
       });
     }
 
     const data = handler(body.params);
-    return gatewayResponse(requestId, 'ok', data);
+    return gatewayResponse(requestId, data, null);
   } catch (error) {
-    return gatewayResponse(requestId, 'error', {
-      code: 'action_failed',
+    const invalidJson = error instanceof SyntaxError;
+    return gatewayResponse(requestId, null, {
+      code: invalidJson ? 'invalid_json' : 'action_failed',
+      type: invalidJson ? 'validation' : 'execution',
       message: error && error.message ? error.message : String(error)
     });
   }
 }
 
-function gatewayResponse(requestId, status, value) {
+function gatewayResponse(requestId, body, error) {
+  const isError = error !== null;
+  GAS_LAST_RESULT_ = {
+    status: isError ? 'error' : 'ok',
+    code: isError && error.code ? String(error.code) : ''
+  };
   const response = {
     version: 1,
     requestId: requestId,
-    status: status
+    status: isError ? 'error' : 'ok',
+    body: isError ? null : body,
+    error: isError ? error : null
   };
-  if (status === 'ok') {
-    response.data = value;
-  } else {
-    response.error = value;
-  }
   return ContentService.createTextOutput(JSON.stringify(response))
     .setMimeType(ContentService.MimeType.JSON);
 }

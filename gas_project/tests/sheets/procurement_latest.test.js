@@ -191,7 +191,7 @@ test("authenticated GAS gateway dispatches procurement latest action", () => {
   const payload = JSON.parse(response.text);
   assert.equal(payload.status, "ok", JSON.stringify(payload));
   assert.equal(
-    payload.data.latestByDateType.request.latest.records[0].requestNo,
+    payload.body.latestByDateType.request.latest.records[0].requestNo,
     "ST-NEW",
   );
 });
@@ -320,10 +320,10 @@ test("authenticated GAS gateway dispatches procurement quality summary", () => {
   const payload = JSON.parse(response.text);
   assert.equal(payload.status, "ok", JSON.stringify(payload));
   assert.equal(
-    payload.data.latestByDateType.request.futureDateRecordCount,
+    payload.body.latestByDateType.request.futureDateRecordCount,
     0,
   );
-  assert.equal("latest" in payload.data.latestByDateType.request, false);
+  assert.equal("latest" in payload.body.latestByDateType.request, false);
 });
 
 test("automatic Drive content monitoring is disabled", () => {

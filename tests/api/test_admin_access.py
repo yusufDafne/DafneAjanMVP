@@ -349,7 +349,11 @@ class AdminAccessTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"calls": calls})
-        recent_calls.assert_called_once_with(limit=50)
+        recent_calls.assert_called_once_with(
+            limit=50,
+            since_seconds=24 * 60 * 60,
+            include_response_content=False,
+        )
 
     def test_admin_can_read_and_update_ai_provider_settings(self):
         client = self.client_for("192.168.1.54")
@@ -474,8 +478,61 @@ class AdminAccessTests(unittest.TestCase):
         self.assertEqual(response.json(), result)
         scan.assert_awaited_once()
 
+    def test_admin_hints_require_registered_source_and_feed_knowledge_list(self):
+        client = self.client_for("192.168.1.54")
+        spreadsheet_id = "S" * 24
+        store = SimpleNamespace(
+            add_hint=lambda sid, text, tab=None: 7,
+            source_depth=lambda sid: 3,
+            list_notes=lambda **filters: [{"id": 7, "kind": "hint"}],
+        )
+        with (
+            patch("nora.api.routes.admin.KnowledgeStore", return_value=store),
+            patch.object(
+                self.services.agent.admin_registry,
+                "get_sheet",
+                side_effect=lambda sid: {"spreadsheetId": sid} if sid == spreadsheet_id else None,
+            ),
+        ):
+            ok = client.post("/api/v1/admin/hints", json={
+                "spreadsheetId": spreadsheet_id, "text": "Önce Puantaj", "tab": "Puantaj",
+            })
+            missing = client.post("/api/v1/admin/hints", json={
+                "spreadsheetId": "X" * 24, "text": "x",
+            })
+            knowledge = client.get(f"/api/v1/admin/knowledge?spreadsheetId={spreadsheet_id}")
+            denied = self.client_for("192.168.1.55").post("/api/v1/admin/hints", json={
+                "spreadsheetId": spreadsheet_id, "text": "x",
+            })
+
+        self.assertEqual(ok.json(), {"noteId": 7})
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(knowledge.json()["depth"], 3)
+        self.assertEqual(denied.status_code, 403)
+
+    def test_admin_can_list_agent_runs_and_their_exchanges(self):
+        client = self.client_for("192.168.1.54")
+        ledger = SimpleNamespace(
+            recent=lambda **filters: [{"run_id": "r1", "kind": filters["kind"]}],
+            exchanges=lambda run_id: [{"run_id": run_id, "provider": "gemini"}],
+        )
+        with patch("nora.api.routes.admin.AgentRunLedger", return_value=ledger):
+            runs = client.get("/api/v1/admin/runs?kind=idea_generation")
+            exchanges = client.get("/api/v1/admin/runs/r1/exchanges")
+            denied = self.client_for("192.168.1.55").get("/api/v1/admin/runs")
+
+        self.assertEqual(runs.json()["runs"][0]["kind"], "idea_generation")
+        self.assertEqual(exchanges.json()["exchanges"][0]["provider"], "gemini")
+        self.assertEqual(denied.status_code, 403)
+
     def test_admin_can_review_safe_operation_history_and_stale_mail_status(self):
         client = self.client_for("192.168.1.54")
+        response_queries = []
+
+        def recent_api_responses(**filters):
+            response_queries.append(filters)
+            return [{"response": {"status": "error"}}]
+
         operation_store = SimpleNamespace(
             summary=lambda **_: {
                 "total": 5,
@@ -500,6 +557,7 @@ class AdminAccessTests(unittest.TestCase):
                 "correlationId": "request-1",
                 "resourceId": "abcdefghijklmnopqrstuvwx1234567890",
             }],
+            recent_api_responses=recent_api_responses,
         )
         with (
             patch(
@@ -537,7 +595,53 @@ class AdminAccessTests(unittest.TestCase):
         self.assertEqual(body["mailQueue"]["retryingRequestCount"], 1)
         self.assertFalse(body["mailQueue"]["workerRunning"])
         self.assertEqual(body["retentionDays"], 90)
+        self.assertEqual(body["apiResponseRetentionDays"], 60)
+        self.assertNotIn("apiResponses", body)
         self.assertNotIn("body", body["events"][0])
+
+        with patch(
+            "nora.api.routes.admin.OperationEventStore",
+            return_value=operation_store,
+        ):
+            response = client.get(
+                "/api/v1/admin/operations?"
+                "includeResponses=true&responseHours=48&responseStatus=failed&"
+                "responseOperation=sheets.metadata"
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["apiResponses"][0]["response"]["status"], "error")
+        self.assertEqual(
+            response_queries[-1],
+            {
+                "limit": 100,
+                "since_seconds": 48 * 60 * 60,
+                "status": "failed",
+                "operation": "sheets.metadata",
+            },
+        )
+
+    def test_admin_can_opt_in_to_ai_response_history(self):
+        client = self.client_for("192.168.1.54")
+        with patch.object(
+            self.services.agent.model_router,
+            "recent_calls",
+            return_value=[{"responseContent": '{"content":[]}'}],
+        ) as recent_calls:
+            response = client.get(
+                "/api/v1/admin/ai/recent-calls?"
+                "hours=48&includeResponseContent=true"
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()["calls"][0]["responseContent"],
+            '{"content":[]}',
+        )
+        recent_calls.assert_called_once_with(
+            limit=50,
+            since_seconds=48 * 60 * 60,
+            include_response_content=True,
+        )
 
     def test_admin_sheet_directory_returns_only_the_five_most_recent_entries(self):
         client = self.client_for("192.168.1.54")

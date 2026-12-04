@@ -192,6 +192,46 @@ class OperationEventStoreTests(unittest.TestCase):
         self.assertNotIn("private", str(events))
         self.assertNotIn("must not be logged", str(events))
 
+    def test_work_runs_are_recorded_in_the_agent_run_ledger(self):
+        from nora.platform.ai_exchange_log import AgentRunLedger
+        from nora.modules.administration.ai_provider_settings import (
+            AIProviderSettingsStore,
+        )
+
+        queue = WorkQueue(self.db_path)
+        skipped = queue.enqueue("idea_generation", {})
+        worker = WorkWorker(
+            queue,
+            "test-worker",
+            {"idea_generation": lambda _p: {"status": "skipped", "reason": "api_disabled"}},
+            operation_store=self.store,
+        )
+        asyncio.run(worker.run_once())
+        ledger = AgentRunLedger(self.db_path)
+        run = ledger.recent()[0]
+        self.assertEqual(
+            (run["run_id"], run["status"], run["skip_reason"]),
+            (skipped.id, "skipped", "api_disabled"),
+        )
+
+        def boom(_payload):
+            raise RuntimeError("model unavailable")
+
+        failed = queue.enqueue("idea_generation", {"n": 2})
+        worker.handlers["idea_generation"] = boom
+        asyncio.run(worker.run_once())
+        failed_run = next(r for r in ledger.recent() if r["run_id"] == failed.id)
+        self.assertEqual(failed_run["status"], "failed")
+        self.assertIn("model unavailable", failed_run["error_message"])
+
+        settings = AIProviderSettingsStore(self.db_path)
+        settings.save_gemini_settings(True, ["gemini-3.1-flash-lite"])
+        with database_connection(self.db_path) as connection:
+            history = connection.execute(
+                "SELECT provider, enabled FROM ai_provider_settings_history"
+            ).fetchall()
+        self.assertEqual([tuple(row) for row in history], [("gemini", 1)])
+
     def test_stale_inbound_processing_is_detectable_without_exposing_email(self):
         mail = ScheduledMailStore(self.db_path)
         mail.record_inbox_messages([{
