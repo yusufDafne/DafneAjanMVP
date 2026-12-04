@@ -105,6 +105,14 @@ class KnowledgeStore:
             payload["tab"] = " ".join(tab.split())[:100]
         return self.add_note("source", spreadsheet_id, "hint", payload, "admin")
 
+    def hint_subject(self, note_id: int) -> str | None:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            row = connection.execute(
+                "SELECT subject_id FROM knowledge_notes WHERE id = ? AND kind = 'hint'",
+                (note_id,),
+            ).fetchone()
+        return row[0] if row else None
+
     def update_hint(self, note_id: int, text: str) -> bool:
         """Admin notunu yerinde düzenler; yalnızca updated_at tutulur."""
         text = " ".join(str(text).split())[:MAX_HINT_CHARS]

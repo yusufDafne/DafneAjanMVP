@@ -22,6 +22,7 @@ from nora.api.schemas.requests import (
     AdminHintRequest,
     AdminIdeaRequest,
     AdminPlanRequest,
+    AdminSheetInfoRequest,
     AdminSheetRequest,
     ClaspDeployRequest,
     DirectiveUpdateRequest,
@@ -142,13 +143,22 @@ async def add_admin_hint(
     if not services.agent.admin_registry.get_sheet(spreadsheet_id):
         raise HTTPException(status_code=404, detail="Kaynak kayıtlı değil")
     note_id = KnowledgeStore().add_hint(spreadsheet_id, body.text, tab=body.tab)
+    services.agent.admin_registry.mark_source_dirty(spreadsheet_id)
     return {"noteId": note_id}
 
 
 @router.put("/admin/hints/{note_id}", dependencies=[Depends(require_admin)])
-async def edit_admin_hint(note_id: int, body: AdminHintEditRequest):
-    if not KnowledgeStore().update_hint(note_id, body.text):
+async def edit_admin_hint(
+    note_id: int,
+    body: AdminHintEditRequest,
+    services: AppServices = Depends(get_services),
+):
+    store = KnowledgeStore()
+    subject = store.hint_subject(note_id)
+    if not store.update_hint(note_id, body.text):
         raise HTTPException(status_code=404, detail="Not bulunamadı")
+    if subject:
+        services.agent.admin_registry.mark_source_dirty(subject)
     return {"noteId": note_id}
 
 
@@ -586,6 +596,7 @@ async def list_memory_sources(services: AppServices = Depends(get_services)):
             cached = registry.cached_sheet_metadata(sid)
             sources.append({
                 **sheet,
+                **registry.sheet_owner(sid),
                 "tabs": [
                     {k: t.get(k) for k in ("name", "rows", "columns")}
                     for t in (cached["tabs"] if cached else [])
@@ -662,6 +673,28 @@ async def remove_admin_sheet(
     if not services.agent.admin_registry.remove_sheet(spreadsheet_id):
         raise HTTPException(status_code=404, detail="Kayıtlı Sheet bulunamadı")
     return {"removed": True}
+
+
+@router.put(
+    "/admin/sheets/{spreadsheet_id}/info",
+    dependencies=[Depends(require_admin)],
+)
+async def update_admin_sheet_info(
+    spreadsheet_id: str,
+    body: AdminSheetInfoRequest,
+    services: AppServices = Depends(get_services),
+):
+    try:
+        services.agent.admin_registry.update_sheet_info(
+            spreadsheet_id,
+            body.description,
+            body.business_unit,
+            body.owner_name,
+            body.owner_email,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return {"updated": True}
 
 
 @router.get("/admin/contacts", dependencies=[Depends(require_admin)])

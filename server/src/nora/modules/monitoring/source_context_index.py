@@ -34,6 +34,7 @@ def _source_profile_fingerprint(
     return _fingerprint({
         "displayName": source_context.get("displayName"),
         "description": source_context.get("description"),
+        "businessUnit": source_context.get("businessUnit"),
         "tabs": source_context.get("tabs", []),
         "profiles": sorted(profiles),
     })
@@ -758,6 +759,18 @@ class SheetContextIndex:
             ),
         }
 
+    def _registered_business_unit(self, spreadsheet_id: str) -> str:
+        # Birim kayıt defterinde tutulur; bağlam metnine her yazımda taze okunur.
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            try:
+                row = connection.execute(
+                    "SELECT business_unit FROM spreadsheet_sources WHERE spreadsheet_id = ?",
+                    (spreadsheet_id,),
+                ).fetchone()
+            except sqlite3.OperationalError:
+                return ""
+        return (row[0] or "")[:120] if row else ""
+
     def save_source_context(
         self,
         spreadsheet_id: str,
@@ -775,6 +788,7 @@ class SheetContextIndex:
             raise ValueError("Spreadsheet ID boş olamaz")
         clean_name = _bounded_text(display_name, 500, "Kaynak adı")
         clean_description = _bounded_text(description, 2000, "Kaynak açıklaması")
+        business_unit = self._registered_business_unit(clean_spreadsheet_id)
         tab_contexts = [
             {
                 "name": _bounded_text(tab.get("name"), 200, "Sekme adı"),
@@ -819,6 +833,7 @@ class SheetContextIndex:
             "sourceKind": "registered_spreadsheet",
             "displayName": clean_name,
             "description": clean_description,
+            "businessUnit": business_unit,
             "modifiedAt": _bounded_text(
                 modified_at or "",
                 80,
@@ -829,6 +844,7 @@ class SheetContextIndex:
         }
         context_text = (
             f"Kaynak: {clean_name}. Açıklama: {clean_description or 'yok'}. "
+            f"Birim: {business_unit or 'belirtilmemiş'}. "
             f"Sekme sayısı: {len(tab_contexts)}. "
             + " ".join(tab_summaries)
         )[:MAX_SOURCE_CONTEXT_CHARS]

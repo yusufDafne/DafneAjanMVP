@@ -1541,6 +1541,85 @@ function memoryNoteForm(spreadsheetId, tab, placeholder) {
   return form;
 }
 
+function memoryDescriptionRow(source) {
+  const row = document.createElement('div');
+  const fields = [
+    ['description', 'Açıklama', 'textarea', 2000],
+    ['businessUnit', 'İlgili birim', 'input', 120],
+    ['ownerName', 'Dosya sahibi adı', 'input', 120],
+    ['ownerEmail', 'Dosya sahibi e-posta', 'input', 320]
+  ];
+  const show = () => {
+    const box = document.createElement('div');
+    box.className = 'management-entry';
+    for (const [key, label] of fields) {
+      const line = document.createElement('small');
+      line.style.display = 'block';
+      line.textContent = `${label}: ${source[key] || '—'}`;
+      box.appendChild(line);
+    }
+    const when = document.createElement('small');
+    when.style.display = 'block';
+    when.textContent = source.updatedAt
+      ? `Son düzenleme: ${new Date(source.updatedAt * 1000).toLocaleString('tr-TR')}`
+      : '';
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.textContent = 'Tablo bilgisini düzenle';
+    edit.addEventListener('click', () => {
+      const form = document.createElement('form');
+      form.className = 'management-form';
+      const inputs = {};
+      for (const [key, label, tag, max] of fields) {
+        const wrap = document.createElement('label');
+        wrap.textContent = label;
+        const control = document.createElement(tag);
+        control.maxLength = max;
+        control.value = source[key] || '';
+        if (tag === 'textarea') { control.rows = 3; control.required = true; }
+        if (key === 'ownerEmail') control.type = 'email';
+        inputs[key] = control;
+        wrap.appendChild(control);
+        form.appendChild(wrap);
+      }
+      const save = document.createElement('button');
+      save.type = 'submit';
+      save.textContent = 'Kaydet';
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.textContent = 'Vazgeç';
+      cancel.addEventListener('click', () => row.replaceChildren(show()));
+      const state = document.createElement('div');
+      state.className = 'management-state';
+      state.setAttribute('role', 'status');
+      form.append(save, cancel, state);
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        try {
+          await adminRequest(
+            `/api/v1/admin/sheets/${encodeURIComponent(source.spreadsheetId)}/info`,
+            'PUT',
+            {
+              description: inputs.description.value,
+              business_unit: inputs.businessUnit.value,
+              owner_name: inputs.ownerName.value,
+              owner_email: inputs.ownerEmail.value
+            }
+          );
+          await refreshAdminMemory();
+        } catch (error) {
+          state.textContent = `Bilgi kaydedilemedi: ${error.message}`;
+        }
+      });
+      row.replaceChildren(form);
+    });
+    box.append(when, edit);
+    return box;
+  };
+  row.replaceChildren(show());
+  return row;
+}
+
 function memoryNotes(notes) {
   const list = document.createElement('div');
   for (const note of notes) {
@@ -1604,7 +1683,8 @@ async function refreshAdminMemory() {
         `${source.displayName} · ${source.tabs.length} sayfa`;
       card.appendChild(summary);
       const own = source.notes.filter((note) => !note.tab);
-      card.append(
+      const about = memoryDescriptionRow(source);
+      card.append(about, 
         memoryNotes(own),
         memoryNoteForm(source.spreadsheetId, null, 'Tablo hakkında not')
       );

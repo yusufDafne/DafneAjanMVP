@@ -213,6 +213,63 @@ class AdminRegistryStore:
                 ).fetchone()
         return self._plan_from_row(row) if row else None
 
+    def update_sheet_info(
+        self,
+        spreadsheet_id: str,
+        description: str,
+        business_unit: str = "",
+        owner_name: str = "",
+        owner_email: str = "",
+    ) -> None:
+        """Elle girilen tablo bilgilerini tek yerden günceller ve keşfi öne alır."""
+        sid = spreadsheet_id.strip()
+        clean_description = self._bounded_text(description, "Tablo amacı", 2000)
+        clean = [
+            (value or "").strip()[:limit]
+            for value, limit in (
+                (business_unit, 120), (owner_name, 120), (owner_email.lower(), 320),
+            )
+        ]
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                updated = connection.execute(
+                    "UPDATE spreadsheet_sources SET description = ?, business_unit = ?, "
+                    "updated_at = ? WHERE spreadsheet_id = ?",
+                    (clean_description, clean[0], time.time(), sid),
+                ).rowcount
+                if not updated:
+                    raise ValueError("Kayıtlı tablo bulunamadı")
+                connection.execute(
+                    "UPDATE spreadsheet_access_history SET description = ?, "
+                    "business_unit = ?, owner_name = ?, owner_email = ? "
+                    "WHERE spreadsheet_id = ?",
+                    (clean_description, clean[0], clean[1] or None, clean[2] or None, sid),
+                )
+        self.mark_source_dirty(sid)
+
+    def mark_source_dirty(self, spreadsheet_id: str) -> None:
+        """Bilgi/not değişince kaynağı bir sonraki keşifte öne al (bağlam yeniden yazılır)."""
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                try:
+                    connection.execute(
+                        "UPDATE sheet_discovery_state SET next_scan_at = 0 "
+                        "WHERE spreadsheet_id = ?",
+                        (spreadsheet_id.strip(),),
+                    )
+                except sqlite3.OperationalError:
+                    pass  # keşif tablosu henüz yok: kaynak zaten ilk turda taranır
+
+    def sheet_owner(self, spreadsheet_id: str) -> dict:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            row = connection.execute(
+                "SELECT owner_name, owner_email FROM spreadsheet_access_history "
+                "WHERE spreadsheet_id = ?",
+                (spreadsheet_id,),
+            ).fetchone()
+        return {"ownerName": row[0] or "", "ownerEmail": row[1] or ""} if row else {
+            "ownerName": "", "ownerEmail": ""}
+
     def register_sheet(
         self,
         spreadsheet_id: str,
@@ -596,6 +653,19 @@ class AdminRegistryStore:
                     ON inventory.spreadsheet_id = source.spreadsheet_id
                 """,
             ).fetchall()
+            # Admin notları (açıklama gibi) aranabilir alandır; ağırlık puanı yok.
+            hints: dict[str, list[tuple[str, str]]] = {}
+            try:
+                for subject, payload in connection.execute(
+                    "SELECT subject_id, payload_json FROM knowledge_notes "
+                    "WHERE kind = 'hint' AND origin = 'admin'"
+                ):
+                    data = json.loads(payload)
+                    hints.setdefault(subject, []).append(
+                        (str(data.get("text") or ""), str(data.get("tab") or ""))
+                    )
+            except sqlite3.OperationalError:
+                pass  # not tablosu henüz yok
         ranked = []
         test_markers = {
             "test",
@@ -616,6 +686,7 @@ class AdminRegistryStore:
                 row["display_name"],
                 row["description"],
                 row["business_unit"],
+                *(text for text, _ in hints.get(row["spreadsheet_id"], [])),
                 *(tab["name"] for tab in tabs),
                 *(
                     header
@@ -652,6 +723,16 @@ class AdminRegistryStore:
                     for term in terms
                     for field in (tab["name"], *tab.get("headers", []))
                 )
+            ]
+            # Eşleşen bir sayfa notu, o sayfayı da ilgili sayfa yapar.
+            noted_tab_names = {
+                note_tab.casefold()
+                for text, note_tab in hints.get(row["spreadsheet_id"], [])
+                if note_tab and any(_term_matches(term, text) for term in terms)
+            }
+            matching_tabs = [
+                tab for tab in tabs
+                if tab in matching_tabs or tab["name"].casefold() in noted_tab_names
             ]
             matrix_tabs = (
                 [

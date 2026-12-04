@@ -56,6 +56,35 @@ class AdminRegistryStoreTests(unittest.TestCase):
         self.assertIsNone(self.store.get_sheet(spreadsheet_id))
         self.assertIsNone(self.store.cached_sheet_metadata(spreadsheet_id))
 
+    def test_sheet_info_can_be_corrected_and_cleared(self):
+        sid = "abcdefghijklmnopqrstuvwx1234567890"
+        self.store.register_sheet(
+            sid, "Tablo", "Yanlış açıklama", business_unit="Eski", owner_name="A"
+        )
+        self.store.update_sheet_info(sid, "Doğru açıklama", "Satın alma", "", "")
+        sheet = self.store.get_sheet(sid)
+        self.assertEqual(sheet["description"], "Doğru açıklama")
+        self.assertEqual(sheet["businessUnit"], "Satın alma")
+        self.assertEqual(self.store.sheet_owner(sid)["ownerName"], "")
+        with self.assertRaises(ValueError):
+            self.store.update_sheet_info("z" * 30, "x")
+
+    def test_admin_notes_make_source_and_tab_searchable(self):
+        from nora.modules.monitoring.knowledge_notes import KnowledgeStore
+
+        sid = "abcdefghijklmnopqrstuvwx1234567890"
+        self.store.register_sheet(
+            sid, "Kitap1", "Genel dosya",
+            tabs=[{"name": "Sayfa2", "rows": 5, "columns": 3, "headers": ["A"]}],
+        )
+        self.assertEqual(self.store.search_sheets("puantaj"), [])
+        KnowledgeStore(self.store.db_path).add_hint(
+            sid, "puantaj verilerinin tutulduğu sayfa", tab="Sayfa2"
+        )
+        found = self.store.search_sheets("puantaj")
+        self.assertEqual(found[0]["spreadsheetId"], sid)
+        self.assertEqual([t["name"] for t in found[0]["tabs"]], ["Sayfa2"])
+
     def test_registered_sheet_supports_long_auto_detected_names(self):
         spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
         detected_name = "Shared workbook " + ("operations " * 15)

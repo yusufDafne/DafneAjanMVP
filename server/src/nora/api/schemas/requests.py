@@ -71,6 +71,13 @@ class AdminSheetRequest(BaseModel):
     owner_email: str = Field(default="", max_length=320)
 
 
+class AdminSheetInfoRequest(BaseModel):
+    description: str = Field(min_length=1, max_length=2000)
+    business_unit: str = Field(default="", max_length=120)
+    owner_name: str = Field(default="", max_length=120)
+    owner_email: str = Field(default="", max_length=320)
+
+
 class AdminContactEntry(BaseModel):
     display_name: str = Field(default="", max_length=120)
     email: str = Field(min_length=1, max_length=320)
