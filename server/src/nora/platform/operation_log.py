@@ -12,7 +12,7 @@ from typing import Any
 
 from nora.platform.config import DATABASE_PATH, WORKSPACE_DIR
 from nora.platform.database.connection import database_connection
-from nora.platform.database.migrations import migrate_database
+from nora.platform.database.schema import ensure_schema
 
 
 OPERATION_RETENTION_SECONDS = 90 * 24 * 60 * 60
@@ -31,7 +31,7 @@ OPERATION_CONTEXT: ContextVar[tuple[str, str] | None] = ContextVar(
 class OperationEventStore:
     def __init__(self, db_path: str | Path = DATABASE_PATH):
         self.db_path = Path(db_path)
-        migrate_database(self.db_path)
+        ensure_schema(self.db_path)
         self._writes_since_prune = 0
         with database_connection(self.db_path) as connection:
             connection.execute(

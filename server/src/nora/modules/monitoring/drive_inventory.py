@@ -9,7 +9,7 @@ from pathlib import Path
 
 from nora.modules.monitoring.index_retry import index_rate_limit_delay
 from nora.platform.config import DATABASE_PATH
-from nora.platform.database.migrations import migrate_database
+from nora.platform.database.schema import ensure_schema
 
 
 LOGGER = logging.getLogger(__name__)
@@ -21,7 +21,7 @@ class DriveInventoryStore:
     def __init__(self, db_path: str | Path | None = None):
         self.db_path = Path(db_path) if db_path else DATABASE_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        migrate_database(self.db_path)
+        ensure_schema(self.db_path)
 
     def start_or_resume(self, run_id: str) -> dict:
         if not isinstance(run_id, str) or not run_id or len(run_id) > 128:

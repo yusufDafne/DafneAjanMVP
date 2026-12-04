@@ -9,7 +9,7 @@ from typing import Any
 
 from nora.platform.config import DATABASE_PATH
 from nora.platform.database.connection import database_connection
-from nora.platform.database.migrations import migrate_database
+from nora.platform.database.schema import ensure_schema
 
 
 @dataclass(frozen=True)
@@ -32,7 +32,7 @@ class WorkItem:
 class WorkQueue:
     def __init__(self, db_path: str | Path = DATABASE_PATH):
         self.db_path = Path(db_path)
-        migrate_database(self.db_path)
+        ensure_schema(self.db_path)
 
     @staticmethod
     def _from_row(row: sqlite3.Row) -> WorkItem:

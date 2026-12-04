@@ -55,7 +55,7 @@ server/
         claude/                # Anthropic adapter'ı, model yönlendirme ve token kullanımı
         windows/                # Yerel servis/scheduler entegrasyonları gerekirse
       web/                     # Statik arayüz ve template'ler
-  migrations/                  # Üretim öncesi ilk şema ve sonraki geçişler
+  (migrations kaldırıldı 2026-12-04; şema platform/database/schema.py)
   tests/
     unit/
     integration/

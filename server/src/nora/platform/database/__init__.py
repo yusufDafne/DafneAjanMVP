@@ -1,1 +1,1 @@
-"""Database connections and schema migrations."""
+"""Database connections and the single schema."""

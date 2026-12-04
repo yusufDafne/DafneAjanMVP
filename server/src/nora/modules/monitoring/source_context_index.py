@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from nora.platform.config import DATABASE_PATH
-from nora.platform.database.migrations import migrate_database
+from nora.platform.database.schema import ensure_schema
 
 
 MAX_PROFILE_JSON_CHARS = 100_000
@@ -494,7 +494,7 @@ class SheetContextIndex:
     def __init__(self, db_path: str | Path | None = None):
         self.db_path = Path(db_path) if db_path else DATABASE_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        migrate_database(self.db_path)
+        ensure_schema(self.db_path)
 
     def save_tab_profile(
         self,

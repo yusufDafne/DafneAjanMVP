@@ -13,9 +13,9 @@ This guide covers the Python/API application. Read the repository-level
   adaptive cadence, findings, and nightly quota usage in the shared database.
 - `src/nora/adapters/`: Google Apps Script and Anthropic Claude integrations.
 - `src/nora/platform/`: configuration, authentication context, SQLite
-  connections/migrations, and the persistent work queue.
+  connections/schema, and the persistent work queue.
 - `src/nora/web/static/`: browser interface and its [AGENT.md](src/nora/web/static/AGENT.md).
-- `migrations/`: versioned SQL schema changes.
+- Schema: `nora/platform/database/schema.py` (single idempotent CREATE script; the `server/migrations/` directory was removed 2026-12-04).
 - `install_startup_task.ps1`: registers the Windows API startup task.
 
 The package root is `src/nora`; launch the API as
@@ -143,4 +143,26 @@ Do not start, stop, or restart an existing server process during development.
   notes and the current depth.
 - Discovery failures are logged to `operation_events` as `discovery.ai_review` /
   `discovery.source_index` with a short `error_message` in `metadata_json`.
+
+## Discovery session schedule and data growth (2026-12-04)
+
+- `DiscoverySessionScheduler` (`modules/planning/discovery_session.py`) enqueues
+  while maintenance (manual + `idea`/`discovery` modes) or the 19:00-07:00
+  off-hours window allows it. Minimum gaps / daily caps: `idea_generation`
+  5 min / 12, `sheet_template_index` 2 h / 4, `knowledge_deepen` 30 min / 6.
+  The gap is a minimum; a reached daily cap stops enqueueing. One worker runs
+  jobs in sequence. `AutonomousSheetDiscoveryWorker` is a separate loop with its
+  own budget (`NORA_DISCOVERY_MAX_AI_CALLS`=60, `..._ESTIMATED_TOKENS`=300000).
+- Known gap (Ponytail #6): off-hours also starts discovery without maintenance
+  mode. Turning maintenance off does not stop the night window.
+- Growth: no retention anywhere. `ai_exchanges` grows fastest (tool loops resend
+  the whole conversation, ~1 MB per mail), then `api_response_logs`. `GAS_Log`
+  sheet keeps at most 5000 rows (oldest 1000 are dropped at the cap). Measure
+  table sizes before widening any schedule.
+- Open review items live in `docs/ponytail_review_2026-12-04.md` (not applied
+  yet; item 1 = anonymous callers can write `GAS_Log` rows).
+- Staged plan status: stages 0-3 done and committed; stage 4 (chat/mail queries
+  over `knowledge_notes`) and stage 5 (MVP trial; migrations already removed)
+  pending. `Puantaj ana veri` stays at depth 0; check `discovery.source_index`
+  events for the cause.
 
