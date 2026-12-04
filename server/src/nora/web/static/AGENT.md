@@ -3,7 +3,7 @@
 Bu rehber `server/src/nora/web/static/` içindir; üst kurallar için
 [../../../../AGENT.md](../../../../AGENT.md) ve [../../../../../AGENT.md](../../../../../AGENT.md)'yi oku.
 
-- Arayüz `index.html` içinde HTML/CSS/JavaScript olarak tutulur; API alanlarıyla sözleşme değişirse `server/src/nora/api/` ve testleriyle eşleştir.
+- Arayüz üç dosyadır: `index.html` (yapı), `style.css`, `app.js`; `/static/` altından servis edilir; API alanlarıyla sözleşme değişirse `server/src/nora/api/` ve testleriyle eşleştir.
 - Admin alanı `ADMIN_PANEL_START` / `ADMIN_PANEL_END` bloğudur. Sunucu admin olmayanlara bu bloğu HTML'den kaldırır; admin kontrollerini dışarı taşırma.
 - Admin panelinde gelen posta kontrolü üstte tam genişlikte; sade sistem özeti ve kompakt bakım kontrolü onun altındaki yan yana kartlardadır. Diğer yönetim kartları devamında akar.
 - “İnceleme gerekli” iç e-postalarının gövdesini yalnızca admin panelindeki ayrıntı isteği gösterir. Admin yalnızca doğrulanmış iç göndericiye aynı thread'de doğrudan yanıt verebilir veya iletiyi yoksayabilir; belirsiz/dış katılımcılara otomatik gönderim yapılmaz. Gönderimde token veya ikinci onay isteme.

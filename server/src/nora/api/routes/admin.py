@@ -639,7 +639,8 @@ async def register_admin_sheet(
         sheet = services.agent.admin_registry.register_sheet(
             spreadsheet_id,
             inspection["spreadsheetName"],
-            body.description,
+            body.description.strip()
+            or f"{inspection['spreadsheetName'].strip()} (yalnızca ID ile eklendi)",
             business_unit=body.business_unit,
             owner_name=body.owner_name,
             owner_email=body.owner_email,

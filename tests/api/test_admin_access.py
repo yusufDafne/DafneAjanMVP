@@ -268,15 +268,23 @@ class AdminAccessTests(unittest.TestCase):
             page.text.index("Sistem Özeti"),
         )
         self.assertLess(
-            page.text.index("Sistem Özeti"),
             page.text.index("Son 24 saat AI kullanımı"),
+            page.text.index("Nora'nın hafızası ve tanıdığı tablolar"),
+        )
+        self.assertLess(
+            page.text.index("Sistem Özeti"),
+            page.text.index("İncelemeler ve Öneri Planları"),
+        )
+        self.assertLess(
+            page.text.index("İncelemeler ve Öneri Planları"),
+            page.text.index("Nora'yı besle"),
         )
         self.assertLess(
             page.text.index("Son 24 saat AI kullanımı"),
             page.text.index("Son 50 AI API isteği"),
         )
         self.assertIn('id="operationActivityFeed"', page.text)
-        self.assertIn("Sistem içi hareketler (son 100)", page.text)
+        self.assertIn("Sistem hareketleri ve canlı akış", page.text)
         self.assertIn("id=\"mailDraftCard\"", page.text)
         self.assertIn('id="adminPlanForm"', page.text)
         self.assertIn('id="adminSheetForm"', page.text)
