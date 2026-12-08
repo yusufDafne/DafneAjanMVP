@@ -171,6 +171,9 @@ function renderAIProviderSettings(config) {
       geminiTarget.appendChild(label);
     }
   }
+  document.querySelector('#routingEnabled').checked = Boolean(config.routing);
+  renderRoutingGrid(config.routing);
+  document.querySelector('#routingGrid').hidden = !config.routing;
   const hasClaude = Boolean(config.claude?.enabled);
   const hasGemini = Boolean(gemini.modelIds?.length);
   const hasGeminiPriority = Boolean(gemini.enabled && hasGemini);
@@ -181,6 +184,75 @@ function renderAIProviderSettings(config) {
       : hasGeminiPriority
         ? 'AI kullanılabilir. Basit isteklerde seçili Gemini modelleri önceliklidir; başarısız olursa Claude denenir.'
         : 'AI kullanılabilir. Claude modelleri kullanılır; Gemini basit istek önceliği kapalı.';
+}
+
+const ROUTING_CELLS = [
+  ['business', 'simple', 'Mesai saati · basit istek'],
+  ['business', 'complex', 'Mesai saati · kompleks istek'],
+  ['off', 'simple', 'Mesai dışı · basit istek'],
+  ['off', 'complex', 'Mesai dışı · kompleks istek']
+];
+
+function openModelChoices() {
+  return Array.from(document.querySelectorAll(
+    '#claudeModelChoices input:checked, #geminiModelChoices input:checked'
+  )).map(input => ({id: input.value, name: input.parentElement.textContent.trim()}));
+}
+
+function collectRouting() {
+  const routing = {};
+  for (const row of document.querySelectorAll('#routingGrid [data-period]')) {
+    const {period, category} = row.dataset;
+    routing[period] = routing[period] || {};
+    routing[period][category] = {
+      models: Array.from(row.querySelectorAll('input:checked')).map(i => i.value),
+      primary: row.querySelector('select').value
+    };
+  }
+  return routing;
+}
+
+function syncRoutingPrimary(row) {
+  const select = row.querySelector('select');
+  const previous = select.value;
+  select.replaceChildren();
+  for (const input of row.querySelectorAll('input:checked')) {
+    const option = new Option(input.parentElement.textContent.trim(), input.value);
+    select.add(option);
+  }
+  if ([...select.options].some(o => o.value === previous)) select.value = previous;
+}
+
+function renderRoutingGrid(policy) {
+  const grid = document.querySelector('#routingGrid');
+  const models = openModelChoices();
+  grid.replaceChildren();
+  if (!models.length) {
+    grid.textContent = 'Önce en az bir model açın.';
+    return;
+  }
+  for (const [period, category, title] of ROUTING_CELLS) {
+    const cell = policy?.[period]?.[category];
+    const row = document.createElement('div');
+    row.dataset.period = period;
+    row.dataset.category = category;
+    row.append(Object.assign(document.createElement('strong'), {textContent: title}));
+    for (const model of models) {
+      const label = document.createElement('label');
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.value = model.id;
+      checkbox.checked = cell ? cell.models.includes(model.id) : true;
+      label.append(checkbox, document.createTextNode(` ${model.name}`));
+      row.appendChild(label);
+    }
+    const select = document.createElement('select');
+    select.setAttribute('aria-label', `${title} öncelikli model`);
+    row.append(Object.assign(document.createElement('span'), {textContent: 'Öncelikli model:'}), select);
+    grid.appendChild(row);
+    syncRoutingPrimary(row);
+    if (cell?.primary) select.value = cell.primary;
+  }
 }
 
 async function saveAIProviderSettings() {
@@ -198,7 +270,10 @@ async function saveAIProviderSettings() {
     const config = await adminRequest('/api/v1/admin/ai-providers', 'PUT', {
       enabledClaudeModels,
       geminiEnabled: document.querySelector('#geminiEnabled').checked,
-      geminiEnabledModelIds: enabledGeminiModelIds
+      geminiEnabledModelIds: enabledGeminiModelIds,
+      routing: document.querySelector('#routingEnabled').checked
+        ? collectRouting()
+        : {}
     });
     renderAIProviderSettings(config);
     state.textContent = 'AI sağlayıcı ayarları kaydedildi.';
@@ -2169,6 +2244,18 @@ if (IS_ADMIN) {
       }
     }
   );
+  document.querySelector('#routingGrid').addEventListener('change', event => {
+    const row = event.target.closest('[data-period]');
+    if (row) syncRoutingPrimary(row);
+  });
+  document.querySelector('#routingEnabled').addEventListener('change', event => {
+    document.querySelector('#routingGrid').hidden = !event.target.checked;
+  });
+  for (const id of ['#claudeModelChoices', '#geminiModelChoices']) {
+    document.querySelector(id).addEventListener('change', () => {
+      renderRoutingGrid(collectRouting());
+    });
+  }
   document.querySelector('#saveAIProviderSettings').addEventListener(
     'click',
     saveAIProviderSettings

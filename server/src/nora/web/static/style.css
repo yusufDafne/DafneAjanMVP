@@ -446,6 +446,9 @@ aside { overflow:auto; background:linear-gradient(180deg,#0b1a10,#07120b); }
 #aiProviderCard legend { padding:0 5px; color:var(--muted); font-size:12px; }
 #claudeModelChoices, #geminiModelChoices { display:grid; gap:7px; }
 #claudeModelChoices label, #geminiModelChoices label,
+#routingGrid { display:grid; gap:10px; }
+#routingGrid > div { display:grid; gap:6px; }
+#routingGrid[hidden] { display:none; }
 #aiProviderCard fieldset > label {
   display:flex;
   align-items:flex-start;

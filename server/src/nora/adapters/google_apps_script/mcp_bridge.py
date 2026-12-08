@@ -80,6 +80,9 @@ GAS_ACTION_NAMES = {
     "sheet_get_date_summary": "sheets.date_summary",
     "sheet_matrix_summary": "sheets.matrix_summary",
     "sheet_long_table_summary": "sheets.long_table_summary",
+    "sheet_attendance_describe": "sheets.attendance.describe",
+    "sheet_attendance_aggregate": "sheets.attendance.aggregate",
+    "sheet_attendance_person": "sheets.attendance.person",
     "procurement_get_latest": "sheets.procurement.latest",
     "procurement_quality_summary": "sheets.procurement.quality_summary",
     "sheet_export_csv": "sheets.export_csv",
@@ -111,7 +114,14 @@ GAS_SHEET_METADATA_TIMEOUT_SECONDS = 180.0
 GAS_CONNECT_TIMEOUT_SECONDS = 10.0
 GAS_READ_RETRY_ACTIONS = {"gmail_search_inbox"}
 # Büyük okuma yapan eylemler (metadata + analiz betikleri) uzun zaman aşımı kullanır.
-GAS_LONG_ACTIONS = {"sheet_get_metadata", "sheet_matrix_summary", "sheet_long_table_summary"}
+GAS_LONG_ACTIONS = {
+    "sheet_get_metadata",
+    "sheet_matrix_summary",
+    "sheet_long_table_summary",
+    "sheet_attendance_describe",
+    "sheet_attendance_aggregate",
+    "sheet_attendance_person",
+}
 
 
 class GasClient:
@@ -233,6 +243,9 @@ class GasClient:
             "sheet_get_date_summary",
             "sheet_matrix_summary",
             "sheet_long_table_summary",
+            "sheet_attendance_describe",
+            "sheet_attendance_aggregate",
+            "sheet_attendance_person",
             "sheet_export_csv",
             "procurement_get_latest",
             "procurement_quality_summary",

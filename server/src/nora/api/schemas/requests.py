@@ -24,6 +24,8 @@ class AIProviderSettingsRequest(BaseModel):
         alias="geminiModelId",
         max_length=200,
     )
+    # None: mevcut kural korunur; {}: kurallar temizlenir.
+    routing: dict | None = None
 
 
 class ClaspDeployRequest(BaseModel):

@@ -183,7 +183,7 @@
       </div>
       <div data-col="0" class="card" id="aiProviderCard">
         <h3>AI sağlayıcıları ve modeller</h3>
-        <p>Basit ve düşük riskli isteklerde Gemini; diğer isteklerde etkin Claude modelleri kullanılır.</p>
+        <p>Açık olan modeller istek türüne ve çalışma zamanına göre aşağıdaki kurallarla seçilir.</p>
         <fieldset>
           <legend>Claude modelleri</legend>
           <div id="claudeModelChoices">Model ayarları yükleniyor...</div>
@@ -196,6 +196,15 @@
           </label>
           <p id="geminiKeyStatus" class="usage-note"></p>
           <div id="geminiModelChoices">Model ayarları yükleniyor...</div>
+        </fieldset>
+        <fieldset id="routingFieldset">
+          <legend>Yönlendirme kuralları</legend>
+          <label>
+            <input id="routingEnabled" type="checkbox">
+            Kuralları kullan (kapalıysa varsayılan yönlendirme çalışır)
+          </label>
+          <p class="usage-note">Mesai saati 08:30–19:00 arasıdır, diğer saatler mesai dışıdır. Öncelikli model önce denenir; geçici hatada seçili diğer modeller sırayla denenir. Her satırda en az bir açık model seçilmelidir.</p>
+          <div id="routingGrid"></div>
         </fieldset>
         <p id="aiProviderStatus" role="status" aria-live="polite">AI sağlayıcı ayarları yükleniyor...</p>
         <button id="saveAIProviderSettings" type="button">AI ayarlarını kaydet</button>

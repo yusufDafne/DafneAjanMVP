@@ -376,6 +376,7 @@ async def update_ai_provider_settings(
             enabled_claude_models=body.enabled_claude_models,
             gemini_enabled=body.gemini_enabled,
             gemini_model_ids=gemini_model_ids,
+            routing=body.routing,
         )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

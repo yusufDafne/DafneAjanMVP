@@ -14,7 +14,14 @@ from google.genai.errors import APIError
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 
 from nora.adapters.claude.model_router import ClaudeModelRouter
-from nora.adapters.claude.messages import Content, GenerateContentConfig, Part
+from nora.adapters.claude.messages import (
+    Content,
+    FunctionCall,
+    FunctionDeclaration,
+    GenerateContentConfig,
+    Part,
+    Tool,
+)
 from nora.adapters.gemini.model_adapter import GeminiModelAdapter
 from nora.adapters.provider_model_router import AIModelRouter
 from nora.adapters.google_apps_script import mcp_bridge
@@ -284,6 +291,169 @@ class AIModelRouterTests(unittest.TestCase):
         self.assertIn('"text":"Merhaba."', normalized.response_content)
         self.assertIn('"name":"lookup_source"', normalized.response_content)
         self.assertIn('"query":"satın alma"', normalized.response_content)
+
+    def test_gemini_function_call_keeps_thought_signature(self):
+        from google.genai import types as genai_types
+
+        call = Part(
+            function_call=FunctionCall("find_registered_sources", {"q": "x"}, "id"),
+            thought_signature=b"sig",
+        )
+        converted = GeminiModelAdapter._to_gemini_contents(
+            [Content(role="model", parts=[call])]
+        )
+        self.assertEqual(converted[0]["parts"][0]["thought_signature"], b"sig")
+        genai_types.Content.model_validate(converted[0])
+
+    def test_gemini_config_forwards_tool_declarations(self):
+        from google.genai import types as genai_types
+
+        schema = {"type": "object", "properties": {"query": {"type": "string"}}}
+        config = GenerateContentConfig(
+            system_instruction="Nora",
+            tools=[Tool([
+                FunctionDeclaration("find_registered_sources", "Kaynak bul", schema),
+                FunctionDeclaration("ping", "Boş şema", {}),
+            ])],
+        )
+
+        values = GeminiModelAdapter._generation_config(config)
+
+        self.assertEqual(values["tools"], [{"function_declarations": [
+            {
+                "name": "find_registered_sources",
+                "description": "Kaynak bul",
+                "parameters_json_schema": schema,
+            },
+            {"name": "ping", "description": "Boş şema"},
+        ]}])
+        # SDK'nın gerçekten kabul ettiği biçim olduğunu doğrula.
+        parsed = genai_types.GenerateContentConfig(**values)
+        self.assertEqual(
+            parsed.tools[0].function_declarations[0].parameters_json_schema,
+            schema,
+        )
+
+    @staticmethod
+    def full_routing(models, primary=None):
+        cell = {"models": models, "primary": primary or models[0]}
+        return {
+            period: {"simple": dict(cell), "complex": dict(cell)}
+            for period in ("business", "off")
+        }
+
+    def test_routing_validation_rejects_logic_errors_and_saves_nothing(self):
+        enabled = ["claude-haiku-5-5", "gemini-a"]
+        valid = self.full_routing(enabled)
+        self.assertEqual(
+            AIModelRouter.validate_routing(valid, enabled)["off"]["simple"]["primary"],
+            "claude-haiku-5-5",
+        )
+        empty = self.full_routing(enabled)
+        empty["off"]["complex"] = {"models": [], "primary": ""}
+        closed = self.full_routing(["claude-sonnet-5-5"])
+        bad_primary = self.full_routing(enabled, primary="claude-haiku-5-5")
+        bad_primary["business"]["simple"] = {"models": ["gemini-a"], "primary": "claude-haiku-5-5"}
+        for routing, expected in (
+            (empty, "Mesai dışı / kompleks istek: en az bir model"),
+            (closed, "açık olmayan model"),
+            (bad_primary, "öncelikli model"),
+            ({}, "en az bir model"),
+        ):
+            with self.subTest(expected=expected):
+                with self.assertRaisesRegex(ValueError, expected):
+                    AIModelRouter.validate_routing(routing, enabled)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            router, _, _, store = self.make_router(Path(temporary) / "p.sqlite3")
+            with self.patch_provider_keys():
+                with self.assertRaisesRegex(ValueError, "Mantık hatası"):
+                    router.update_provider_configuration(
+                        ["claude-haiku-5-5"], False, [], routing=empty,
+                    )
+            self.assertIsNone(store.routing_policy())
+            self.assertIsNone(store.enabled_claude_models())
+
+    def test_routing_selects_models_by_period_and_category(self):
+        from datetime import datetime
+
+        with tempfile.TemporaryDirectory() as temporary:
+            router, _, _, store = self.make_router(Path(temporary) / "p.sqlite3")
+            store.save_claude_models(["claude-haiku-5-5"])
+            store.save_gemini_settings(False, ["gemini-a"])
+            policy = self.full_routing(["claude-haiku-5-5", "gemini-a"], primary="gemini-a")
+            policy["off"]["complex"] = {
+                "models": ["claude-haiku-5-5"],
+                "primary": "claude-haiku-5-5",
+            }
+            store.save_routing_policy(policy)
+            day = datetime(2026, 12, 7, 11, 0).astimezone()
+            night = datetime(2026, 12, 7, 22, 0).astimezone()
+
+            with self.patch_provider_keys("g-key", ("gemini-a",)):
+                self.assertEqual(
+                    router.routed_model_ids("simple", day),
+                    ["gemini-a", "claude-haiku-5-5"],
+                )
+                self.assertEqual(
+                    router.routed_model_ids("standard", night),
+                    ["claude-haiku-5-5"],
+                )
+                store.save_gemini_settings(False, [])
+                self.assertEqual(
+                    router.routed_model_ids("simple", day), ["claude-haiku-5-5"]
+                )
+                store.save_routing_policy(None)
+                self.assertIsNone(router.routed_model_ids("simple", day))
+
+    def test_gemini_model_name_is_reused_on_gemini_for_tool_loops(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            router, claude, gemini, _ = self.make_router(Path(temporary) / "p.sqlite3")
+            router._generate_gemini = Mock(return_value="gemini-response")
+            claude.generate_content = Mock()
+            with self.patch_provider_keys("g-key", ("gemini-a",)):
+                router.settings_store.save_gemini_settings(True, ["gemini-a"])
+                result = router.generate_content(
+                    client=None,
+                    contents=[],
+                    config=object(),
+                    complexity="standard",
+                    model_name="gemini-a",
+                )
+            self.assertEqual(result, ("gemini-response", "gemini-a"))
+            claude.generate_content.assert_not_called()
+
+    def test_tool_loop_moves_to_next_gemini_model_on_quota_error(self):
+        from google.genai.errors import APIError
+
+        with tempfile.TemporaryDirectory() as temporary:
+            router, _, _, _ = self.make_router(Path(temporary) / "p.sqlite3")
+            seen = []
+
+            def fake(model, contents, config):
+                seen.append((model, contents))
+                if model == "gemini-a":
+                    raise APIError(429, {"error": {"message": "RESOURCE_EXHAUSTED"}})
+                return "ok"
+
+            router._generate_gemini = fake
+            call = Part(
+                function_call=FunctionCall("t", {}, "id"), thought_signature=b"old"
+            )
+            with self.patch_provider_keys("g-key", ("gemini-a", "gemini-b")):
+                router.settings_store.save_gemini_settings(
+                    True, ["gemini-a", "gemini-b"]
+                )
+                result = router.generate_content(
+                    client=None,
+                    contents=[Content(role="model", parts=[call])],
+                    config=object(),
+                    complexity="standard",
+                    model_name="gemini-a",
+                )
+            self.assertEqual(result, ("ok", "gemini-b"))
+            sent = seen[-1][1][0].parts[0].thought_signature
+            self.assertEqual(sent, b"skip_thought_signature_validator")
 
     def test_only_enabled_claude_family_handles_both_complexity_levels(self):
         with tempfile.TemporaryDirectory() as temporary:

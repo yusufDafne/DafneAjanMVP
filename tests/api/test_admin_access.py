@@ -407,6 +407,7 @@ class AdminAccessTests(unittest.TestCase):
             enabled_claude_models=["claude-haiku-5-5"],
             gemini_enabled=False,
             gemini_model_ids=["gemini-3.1-flash-lite"],
+            routing=None,
         )
 
     def test_admin_can_select_discovery_intensity_and_invalid_values_are_rejected(self):

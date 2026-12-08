@@ -21,6 +21,8 @@ class Part:
     text: str | None = None
     function_call: FunctionCall | None = None
     function_response: FunctionResponse | None = None
+    # Gemini 3 araç çağrısını geri gönderirken bu imzayı ister.
+    thought_signature: bytes | None = None
 
 
 @dataclass

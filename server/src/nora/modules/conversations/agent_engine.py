@@ -7,8 +7,10 @@ import secrets
 import sqlite3
 import time
 import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from functools import wraps
+from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +34,14 @@ from nora.modules.contacts.contact_store import (
 from nora.modules.conversations.agent_identity import load_agent_identity
 from nora.modules.conversations.capability_store import AgentCapabilityStore
 from nora.modules.conversations.conversation_store import ConversationStore
+from nora.modules.conversations.puantaj_tools import (
+    PUANTAJ_PROMPT,
+    PUANTAJ_RENDERED_TOOLS,
+    PUANTAJ_RESULT_NOTE,
+    PUANTAJ_TOOLS,
+    puantaj_declarations,
+    render_puantaj_answer,
+)
 from nora.modules.mail.email_policy import validate_email_content, validate_internal_email
 from nora.modules.monitoring.knowledge_notes import KnowledgeStore
 from nora.modules.monitoring.source_context_index import SheetContextIndex
@@ -209,6 +219,73 @@ PUBLIC_INTERNAL_TERMS = (
 )
 
 
+_RAW_TOOL_CALL = re.compile(r"[A-Za-z_]\w*\(.*\)", re.S)
+
+
+def looks_like_raw_tool_call(answer: str) -> bool:
+    """Model araç çağrısını gerçek function_call yerine metin olarak yazdıysa True."""
+    text = re.sub(r"^```\w*\s*|\s*```$", "", answer.strip()).strip()
+    if _RAW_TOOL_CALL.fullmatch(text):
+        return True
+    try:
+        return isinstance(json.loads(text), (dict, list))
+    except ValueError:
+        return False
+
+DATA_READ_TOOLS = {
+    "sheet_read_range",
+    "sheet_get_date_summary",
+    "procurement_get_latest",
+    *PUANTAJ_TOOLS,
+    "create_analysis_document",
+    "create_analysis_spreadsheet",
+}
+_BOLD_NAME = re.compile(r"\*\*([^*\d\n]{3,60}?)\*\*")
+
+
+def _fold(text: str) -> str:
+    plain = unicodedata.normalize("NFKD", str(text))
+    return "".join(c for c in plain if not unicodedata.combining(c)).casefold().replace("ı", "i")
+
+
+def ungrounded_names(answer: str, sources: list[str]) -> list[str]:
+    """Yanıtta kalın yazılmış ad-soyadlardan hiçbir araç sonucunda/istekte geçmeyenleri döndürür."""
+    known = set(re.findall(r"\w+", _fold(" ".join(sources))))
+    missing = []
+    for name in _BOLD_NAME.findall(answer):
+        words = name.split()
+        if 2 <= len(words) <= 4 and all(w[0].isupper() and w.isalpha() for w in words):
+            if not all(word in known for word in re.findall(r"\w+", _fold(name))):
+                missing.append(name.strip())
+    return missing
+
+
+_MATRIX_TABS = {"Mesai_Puantaj", "IdariKadro"}
+MATRIX_READ_MAX_CELLS = 200
+_A1_RANGE = re.compile(r"\s*([A-Za-z]{1,3})(\d+)(?::([A-Za-z]{1,3})(\d+))?\s*")
+
+
+def blocked_matrix_read(args: dict) -> bool:
+    """Puantaj matrislerinde kişi verisi taraması yapan geniş ham okumaları engeller."""
+    if str(args.get("sheetName", "")).strip() not in _MATRIX_TABS:
+        return False
+    match = _A1_RANGE.fullmatch(str(args.get("rangeA1", "")))
+    if not match:
+        return True
+
+    def column(letters: str) -> int:
+        number = 0
+        for char in letters.upper():
+            number = number * 26 + ord(char) - 64
+        return number
+
+    first_col, first_row = column(match[1]), int(match[2])
+    last_col = column(match[3]) if match[3] else first_col
+    last_row = int(match[4]) if match[4] else first_row
+    cells = (abs(last_col - first_col) + 1) * (abs(last_row - first_row) + 1)
+    return cells > MATRIX_READ_MAX_CELLS
+
+
 def sanitize_public_answer(answer: str) -> str:
     text = str(answer or "").strip()
     text = re.sub(
@@ -286,39 +363,6 @@ class AgentEngine:
             estimated_tokens=estimate_request_tokens(contents, config),
             model_name=model_name,
         )
-        has_tool_call = any(
-            getattr(part, "function_call", None)
-            for candidate in response.candidates
-            for part in candidate.content.parts
-        )
-        selected_provider = self.model_router.model_provider(selected_model)
-        if (
-            has_tool_call
-            and selected_provider == "gemini"
-            and not self.model_router.has_enabled_claude_models
-        ):
-            raise RuntimeError(
-                "Gemini proposed a tool call, but no Claude model is enabled "
-                "to review it"
-            )
-        if (
-            has_tool_call
-            and (
-                selected_provider == "gemini"
-                or (
-                    complexity == "simple"
-                    and self.model_router.model_family(client, selected_model)
-                    == "haiku"
-                )
-            )
-        ):
-            response, selected_model = self.model_router.generate_content(
-                client=client,
-                contents=contents,
-                config=config,
-                complexity="standard",
-                estimated_tokens=estimate_request_tokens(contents, config),
-            )
         self.active_model_name = selected_model
         self.last_trace.append({
             "step": "model_selected",
@@ -515,6 +559,9 @@ class AgentEngine:
             "çalışma anında değiştirdiğini veya dağıttığını iddia etme."
         )
         parts.append(
+            PUANTAJ_PROMPT
+        )
+        parts.append(
             "# Satın Alma Son Kayıtları\n"
             "'En son ne aldık' veya en son alımın tutarı sorulduğunda izinli "
             "satın alma kaynağını kaynak listesi içinde bul; `Data_Proc` sekmesi "
@@ -663,6 +710,16 @@ class AgentEngine:
                 + json.dumps(revoked_sheets, ensure_ascii=False)
             )
         return "\n\n".join(parts)
+
+    def _puantaj_source_id(self) -> str | None:
+        """Kayıtlı, test olmayan ve birimi 'Puantaj' olan tek kaynağın ID'si."""
+        matches = [
+            sheet["spreadsheetId"]
+            for sheet in self.admin_registry.list_sheets(limit=100)
+            if str(sheet.get("businessUnit") or "").strip().casefold() == "puantaj"
+            and sheet.get("sourceKind") != "test"
+        ]
+        return matches[0] if len(matches) == 1 else None
 
     def _authorized_sheet_call_args(
         self,
@@ -2096,6 +2153,9 @@ class AgentEngine:
             raise RuntimeError(
                 "Chat returned no email content after removing greeting/sign-off"
             )
+        if looks_like_raw_tool_call(answer):
+            # Hata sayılır; tekrarlarda mail NEEDS_REVIEW'e düşer, kullanıcıya gitmez.
+            raise RuntimeError("Chat returned a raw tool call as email content")
         if plan_saved:
             answer = (
                 "Bu isteği mevcut yetenek ve yetki sınırları içinde "
@@ -3167,6 +3227,7 @@ class AgentEngine:
                             },
                         )
                     )
+                function_declarations.extend(puantaj_declarations(types))
                 tools = [types.Tool(function_declarations=function_declarations)]
                 contents = build_chat_contents(types, prior_context, message)
                 complexity = classify_request(message)
@@ -3209,6 +3270,11 @@ class AgentEngine:
                     complexity,
                 )
                 request_model_name = self.active_model_name
+                grounding = [message]
+                tools_called: set[str] = set()
+                # (araç, ölçü, kişi) başına son çağrının şablonu geçerli: model parametreyi düzeltirse eski cevap düşer.
+                rendered_answers: dict[tuple, str] = {}
+                nudged = False
 
                 for _ in range(10):
                     calls = [
@@ -3217,11 +3283,39 @@ class AgentEngine:
                         if getattr(part, "function_call", None)
                     ]
                     if not calls:
+                        # Kaynak bulup veriyi okumadan "inceleniyor" diyen yanıt ihtiyacı karşılamaz.
+                        if (
+                            "find_registered_sources" in tools_called
+                            and not tools_called & DATA_READ_TOOLS
+                            and not nudged
+                        ):
+                            nudged = True
+                            self.last_trace.append({"step": "no_data_read_retry"})
+                            contents.append(response.candidates[0].content)
+                            contents.append(types.Content(
+                                role="user",
+                                parts=[types.Part(text=(
+                                    "Kaynağı buldun ama veriyi okumadın. Sonucu sonra "
+                                    "iletmeyi vaat etme; sheet_read_range, "
+                                    "sheet_get_date_summary gibi araçlarla veriyi şimdi "
+                                    "oku ve hesaplanmış sonucu yaz. Okuyamıyorsan "
+                                    "nedenini açıkça söyle."
+                                ))],
+                            ))
+                            response = self._generate_content(
+                                client,
+                                contents,
+                                config,
+                                complexity,
+                                model_name=request_model_name,
+                            )
+                            continue
                         break
 
                     function_responses = []
                     for call in calls:
                         name = call.name
+                        tools_called.add(name)
                         args = dict(call.args or {})
                         trace_args = args
                         if name == "schedule_reminder":
@@ -3250,6 +3344,8 @@ class AgentEngine:
                             "sheet_get_date_summary",
                         }:
                             trace_args = {"idea": "[redacted]"}
+                        elif name == "puantaj_person":
+                            trace_args = {"person": "[redacted]"}
                         elif name == "get_contact_profile":
                             trace_args = {"contact": "[redacted]"}
                         elif name == "set_maintenance_mode":
@@ -3279,6 +3375,7 @@ class AgentEngine:
                                     "set_maintenance_mode",
                                     "start_sheet_template_index",
                                     "sheet_get_date_summary",
+                                    "puantaj_person",
                                 }
                                 else args
                             )
@@ -3437,6 +3534,14 @@ class AgentEngine:
                                         gas_args,
                                         force_refresh=False,
                                     )
+                        elif name == "sheet_read_range" and blocked_matrix_read(args):
+                            result = {
+                                "error": (
+                                    "Puantaj/mesai matrisinde geniş okuma kapalı; "
+                                    "puantaj_aggregate, puantaj_person veya "
+                                    "puantaj_describe araçlarını kullan."
+                                )
+                            }
                         elif name == "sheet_read_range":
                             gas_args = await self._check_authorized_sheet_access(
                                 args,
@@ -3494,6 +3599,38 @@ class AgentEngine:
                                 current_service = "GAS"
                                 result = await gas.call(name, args)
                                 current_service = "Claude"
+                        elif name in PUANTAJ_TOOLS:
+                            source_id = self._puantaj_source_id()
+                            gas_args = (
+                                await self._check_authorized_sheet_access(
+                                    {**args, "spreadsheetId": source_id},
+                                    public_user,
+                                )
+                                if source_id
+                                else None
+                            )
+                            if gas_args is None:
+                                result = {
+                                    "error": "Puantaj kaynağı kayıtlı kaynaklarda tek ve izinli olarak bulunamadı."
+                                }
+                            else:
+                                current_service = "GAS"
+                                try:
+                                    result = await gas.call(PUANTAJ_TOOLS[name], gas_args)
+                                except Exception as error:
+                                    result = {"error": f"Puantaj sorgusu başarısız: {error}"}
+                                current_service = "Claude"
+                            rendered = (
+                                render_puantaj_answer(name, result)
+                                if name in PUANTAJ_RENDERED_TOOLS
+                                else None
+                            )
+                            if rendered:
+                                rendered_answers[(name, args.get("measure"), args.get("person"))] = rendered
+                                result = {
+                                    **result,
+                                    "sistemNotu": PUANTAJ_RESULT_NOTE,
+                                }
                         elif name == "procurement_get_latest":
                             gas_args = await self._check_authorized_sheet_access(
                                 args,
@@ -3885,6 +4022,7 @@ class AgentEngine:
                                     result = {"error": str(error)}
                         else:
                             result = {"error": "Unknown tool"}
+                        grounding.append(json.dumps(result, ensure_ascii=False, default=str))
                         function_responses.append(types.Part(
                             function_response=types.FunctionResponse(
                                 name=name,
@@ -3914,6 +4052,11 @@ class AgentEngine:
                     part.text for part in final_parts
                     if getattr(part, "text", None)
                 ).strip()
+                # Puantaj sonuçlarının metnini model değil şablon yazar; model araç
+                # seçer, nihai yanıt şablonlardır.
+                if rendered_answers:
+                    self.last_trace.append({"step": "puantaj_rendered_answer"})
+                    answer = "\n\n".join(rendered_answers.values())
                 if not answer:
                     # Boş yanıtta (ör. max_tokens/yalnızca düşünme bloğu) araç
                     # kullanmadan nihai yanıt için tek yeniden deneme yapılır.
@@ -3952,6 +4095,37 @@ class AgentEngine:
                             f"retry_stop_reason="
                             f"{getattr(response, 'stop_reason', None)})"
                         )
+                # Araç sonuçlarında geçmeyen kişi adı uydurulmuş sayılır.
+                invented = ungrounded_names(answer, grounding)
+                if invented:
+                    self.last_trace.append({
+                        "step": "ungrounded_names_retry",
+                        "detail": ", ".join(invented),
+                    })
+                    contents.append(response.candidates[0].content)
+                    contents.append(types.Content(
+                        role="user",
+                        parts=[types.Part(text=(
+                            "Yanıtındaki şu kişi adları araç sonuçlarında geçmiyor: "
+                            + ", ".join(invented)
+                            + ". Veride olmayan kişi, sayı veya tarih yazma. Gerekli "
+                            "veriyi araçlarla oku; okuyamıyorsan bunu açıkça söyle."
+                        ))],
+                    ))
+                    response = self._generate_content(
+                        client,
+                        contents,
+                        config,
+                        complexity,
+                        model_name=request_model_name,
+                    )
+                    answer = "\n".join(
+                        part.text
+                        for part in (response.candidates[0].content.parts if response.candidates else [])
+                        if getattr(part, "text", None)
+                    ).strip()
+                    if ungrounded_names(answer, grounding):
+                        raise RuntimeError("Reply names people absent from tool results")
             except Exception as error:
                 if email_mode:
                     self.last_trace.append({

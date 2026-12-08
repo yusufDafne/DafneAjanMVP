@@ -116,3 +116,35 @@ class AIProviderSettingsStore:
                     ),
                 )
         self._history.record_provider_setting("gemini", enabled, normalized)
+
+    def routing_policy(self) -> dict | None:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            row = connection.execute(
+                """
+                SELECT enabled_models_json FROM ai_provider_settings
+                WHERE provider = 'routing'
+                """
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            policy = json.loads(row[0])
+        except json.JSONDecodeError as error:
+            raise RuntimeError("Stored routing policy is invalid JSON") from error
+        return policy if isinstance(policy, dict) and policy else None
+
+    def save_routing_policy(self, policy: dict | None) -> None:
+        # Boş/None politika kuralları temizler (eski davranışa döner).
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                connection.execute(
+                    """
+                    INSERT INTO ai_provider_settings (
+                        provider, enabled, model_id, enabled_models_json
+                    ) VALUES ('routing', ?, NULL, ?)
+                    ON CONFLICT(provider) DO UPDATE SET
+                        enabled = excluded.enabled,
+                        enabled_models_json = excluded.enabled_models_json
+                    """,
+                    (int(bool(policy)), json.dumps(policy or {})),
+                )

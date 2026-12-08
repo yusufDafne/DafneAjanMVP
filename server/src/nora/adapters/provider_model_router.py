@@ -1,11 +1,14 @@
 import logging
 import time
+from dataclasses import replace
+from datetime import datetime
 from typing import Any
 
 from anthropic import Anthropic
 from google.genai.errors import APIError as GeminiAPIError
 from httpx import TransportError
 
+from nora.adapters.claude.messages import Content
 from nora.adapters.claude.model_router import ClaudeModelRouter
 from nora.adapters.gemini.model_adapter import GeminiModelAdapter
 from nora.modules.administration.ai_provider_settings import (
@@ -148,6 +151,192 @@ class AIModelRouter:
                 return selected
         raise RuntimeError("No enabled Haiku or Sonnet model is accessible")
 
+    ROUTING_PERIODS = {
+        "business": "Mesai saati",
+        "off": "Mesai dışı",
+    }
+    ROUTING_CATEGORIES = {"simple": "basit", "complex": "kompleks"}
+
+    @staticmethod
+    def routing_cell_for(complexity: str, now=None) -> tuple[str, str]:
+        # Mesai saati posta işlemesiyle aynı pencereyi kullanır.
+        from nora.modules.mail.scheduled_mail import BUSINESS_END, BUSINESS_START
+
+        current = (now or datetime.now().astimezone()).astimezone()
+        period = "business" if BUSINESS_START <= current.time() < BUSINESS_END else "off"
+        # Mevcut "standard" sınıfı kompleks sayılır: yalnızca açıkça basit olanlar simple.
+        return period, "simple" if complexity == "simple" else "complex"
+
+    def enabled_model_ids(self) -> list[str]:
+        """Şu an açık olan tüm model kimlikleri (Claude önce, panel sırasıyla)."""
+        enabled: list[str] = []
+        if self.has_enabled_claude_models:
+            allowed = set(settings.anthropic_model_ids)
+            stored = self.settings_store.enabled_claude_models()
+            enabled += [
+                model_id
+                for model_id in (stored if stored is not None else settings.anthropic_model_ids)
+                if model_id in allowed
+            ]
+        if self.has_enabled_gemini_models:
+            allowed = set(settings.gemini_model_ids)
+            enabled += [
+                model_id
+                for model_id in (self.settings_store.gemini_settings()["modelIds"] or [])
+                if model_id in allowed
+            ]
+        return list(dict.fromkeys(enabled))
+
+    @classmethod
+    def validate_routing(cls, routing: dict, enabled_ids: list[str]) -> dict:
+        """Mantık hatasında ValueError fırlatır; temiz politikayı döndürür."""
+        errors = []
+        unknown = set(routing) - set(cls.ROUTING_PERIODS)
+        if unknown:
+            errors.append("Bilinmeyen çalışma zamanı: " + ", ".join(sorted(unknown)))
+        clean: dict = {}
+        for period, period_name in cls.ROUTING_PERIODS.items():
+            for category, category_name in cls.ROUTING_CATEGORIES.items():
+                where = f"{period_name} / {category_name} istek"
+                cell = (routing.get(period) or {}).get(category)
+                models = list(dict.fromkeys(
+                    str(model_id) for model_id in ((cell or {}).get("models") or [])
+                ))
+                primary = (cell or {}).get("primary")
+                if not models:
+                    errors.append(f"{where}: en az bir model seçilmeli.")
+                    continue
+                closed = [model_id for model_id in models if model_id not in enabled_ids]
+                if closed:
+                    errors.append(
+                        f"{where}: açık olmayan model seçilmiş ({', '.join(closed)})."
+                    )
+                if primary not in models:
+                    errors.append(
+                        f"{where}: öncelikli model seçilen modellerden biri olmalı."
+                    )
+                clean.setdefault(period, {})[category] = {
+                    "models": models,
+                    "primary": primary,
+                }
+        if errors:
+            raise ValueError("Mantık hatası: " + " ".join(errors))
+        return clean
+
+    def routed_model_ids(self, complexity: str, now=None) -> list[str] | None:
+        """Politikaya göre sıralı aday modeller; politika yoksa/aday yoksa None."""
+        policy = self.settings_store.routing_policy()
+        if not policy:
+            return None
+        period, category = self.routing_cell_for(complexity, now)
+        cell = (policy.get(period) or {}).get(category) or {}
+        enabled = set(self.enabled_model_ids())
+        ordered = [cell.get("primary")] + list(cell.get("models") or [])
+        candidates = [
+            model_id
+            for model_id in dict.fromkeys(ordered)
+            if model_id in enabled
+        ]
+        if not candidates:
+            logger.warning(
+                "Routing cell %s/%s has no enabled model; using default routing",
+                period,
+                category,
+            )
+            return None
+        return candidates
+
+    def _generate_gemini(self, selected_model: str, contents, config):
+        exchange_started = time.monotonic()
+        exchange_store = AIExchangeStore(self.claude.db_path)
+        exchange_tools = [
+            declaration
+            for tool in (getattr(config, "tools", None) or [])
+            for declaration in (getattr(tool, "function_declarations", None) or [])
+        ]
+        system_text = str(getattr(config, "system_instruction", "") or "")
+        try:
+            response = self.gemini.generate_content(
+                model_name=selected_model,
+                contents=contents,
+                config=config,
+            )
+        except Exception as gemini_error:
+            exchange_store.record_exchange(
+                provider="gemini",
+                model=selected_model,
+                system_text=system_text,
+                tools=exchange_tools,
+                messages=contents,
+                error=gemini_error,
+                duration_ms=int((time.monotonic() - exchange_started) * 1000),
+            )
+            raise
+        usage = response.usage_metadata
+        exchange_store.record_exchange(
+            provider="gemini",
+            model=selected_model,
+            system_text=system_text,
+            tools=exchange_tools,
+            messages=contents,
+            response=getattr(response, "response_content", None),
+            stop_reason=getattr(response, "stop_reason", None),
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            duration_ms=int((time.monotonic() - exchange_started) * 1000),
+        )
+        self.claude.record_usage(
+            selected_model,
+            usage.input_tokens,
+            usage.output_tokens,
+            provider="gemini",
+            response_content=getattr(response, "response_content", None),
+        )
+        return response
+
+    def _gemini_candidates(self, complexity: str) -> list[str]:
+        routed = self.routed_model_ids(complexity) or []
+        selected = self.settings_store.gemini_settings()["modelIds"] or []
+        allowed = set(settings.gemini_model_ids)
+        return [
+            model_id
+            for model_id in dict.fromkeys([*routed, *selected])
+            if self.model_provider(model_id) == "gemini"
+            and (model_id in routed or model_id in allowed)
+        ]
+
+    @staticmethod
+    def _bypass_thought_signatures(contents):
+        """Başka modelin imzası geçersiz olur; Gemini'nin belgelediği atlama imzasını kullan."""
+        result = []
+        for content in contents:
+            parts = [
+                replace(part, thought_signature=b"skip_thought_signature_validator")
+                if getattr(part, "function_call", None) is not None
+                else part
+                for part in getattr(content, "parts", [])
+            ]
+            result.append(Content(role=content.role, parts=parts))
+        return result
+
+    def _try_gemini_models(self, models: list[str], contents, config):
+        """Sırayla dener; geçici hatada sonrakine geçer. (yanıt, model) ya da (None, hata)."""
+        last_error = None
+        for selected_model in models:
+            try:
+                return self._generate_gemini(selected_model, contents, config), selected_model
+            except (GeminiAPIError, TransportError) as error:
+                if not self._is_retryable_gemini_error(error):
+                    raise
+                last_error = error
+                logger.warning(
+                    "Gemini model %s is unavailable (status %s); trying the "
+                    "next selected model",
+                    selected_model,
+                    getattr(error, "code", "connection"),
+                )
+        return None, last_error
+
     def generate_content(
         self,
         client,
@@ -164,10 +353,72 @@ class AIModelRouter:
             raise RuntimeError(
                 "Background work is Gemini-only but no Gemini model is enabled"
             )
+
+        def claude_call(selected_model: str):
+            if selected_model not in self._enabled_claude_models(
+                self.claude.list_models(client)
+            ):
+                raise ValueError(f"Claude model is disabled: {selected_model}")
+            return self.claude.generate_content(
+                client=client,
+                contents=contents,
+                config=config,
+                complexity=complexity,
+                available_models=available_models,
+                estimated_tokens=estimated_tokens,
+                model_name=selected_model,
+            )
+
+        # Araç döngüsü aynı modelle sürer; Gemini adı Claude yoluna düşmemeli.
+        if model_name and self.model_provider(model_name) == "gemini":
+            try:
+                return self._generate_gemini(model_name, contents, config), model_name
+            except (GeminiAPIError, TransportError) as error:
+                if not self._is_retryable_gemini_error(error):
+                    raise
+                others = [
+                    model_id
+                    for model_id in self._gemini_candidates(complexity)
+                    if model_id != model_name
+                ]
+                if not others:
+                    raise
+                logger.warning(
+                    "Gemini model %s is unavailable (status %s) mid-conversation; "
+                    "continuing on another model",
+                    model_name,
+                    getattr(error, "code", "connection"),
+                )
+                response, outcome = self._try_gemini_models(
+                    others, self._bypass_thought_signatures(contents), config
+                )
+                if response is None:
+                    raise RuntimeError(
+                        "All enabled Gemini models are unavailable"
+                    ) from outcome
+                return response, outcome
+        if model_name:
+            return claude_call(model_name)
+
+        routed = None if gemini_only else self.routed_model_ids(complexity)
+        if routed:
+            last_error = None
+            for selected_model in routed:
+                if self.model_provider(selected_model) == "anthropic":
+                    return claude_call(selected_model)
+                response, outcome = self._try_gemini_models(
+                    [selected_model], contents, config
+                )
+                if response is not None:
+                    return response, outcome
+                last_error = outcome
+            raise RuntimeError(
+                "All models for this route are unavailable"
+            ) from last_error
+
         gemini_settings = self.settings_store.gemini_settings()
         use_gemini = (
-            model_name is None
-            and self.has_enabled_gemini_models
+            self.has_enabled_gemini_models
             and (
                 gemini_only
                 or not self.has_enabled_claude_models
@@ -194,93 +445,21 @@ class AIModelRouter:
                 raise RuntimeError(
                     "Gemini is enabled without a selected allowed model"
                 )
+            response, outcome = self._try_gemini_models(
+                selected_models, contents, config
+            )
+            if response is not None:
+                return response, outcome
+            if gemini_only or not self.has_enabled_claude_models:
+                raise RuntimeError(
+                    "All enabled Gemini models are unavailable"
+                ) from outcome
+            logger.warning(
+                "All selected Gemini models are unavailable; falling back to "
+                "Claude for this request"
+            )
 
-            last_error: GeminiAPIError | TransportError | None = None
-            for selected_model in selected_models:
-                exchange_started = time.monotonic()
-                exchange_store = AIExchangeStore(self.claude.db_path)
-                exchange_tools = [
-                    declaration
-                    for tool in (getattr(config, "tools", None) or [])
-                    for declaration in (
-                        getattr(tool, "function_declarations", None) or []
-                    )
-                ]
-                try:
-                    response = self.gemini.generate_content(
-                        model_name=selected_model,
-                        contents=contents,
-                        config=config,
-                    )
-                except Exception as gemini_error:
-                    exchange_store.record_exchange(
-                        provider="gemini",
-                        model=selected_model,
-                        system_text=str(getattr(config, "system_instruction", "") or ""),
-                        tools=exchange_tools,
-                        messages=contents,
-                        error=gemini_error,
-                        duration_ms=int((time.monotonic() - exchange_started) * 1000),
-                    )
-                    if not isinstance(gemini_error, (GeminiAPIError, TransportError)):
-                        raise
-                    error = gemini_error
-                    if not self._is_retryable_gemini_error(error):
-                        raise
-                    last_error = error
-                    logger.warning(
-                        "Gemini model %s is unavailable (status %s); trying the "
-                        "next selected model",
-                        selected_model,
-                        getattr(error, "code", "connection"),
-                    )
-                    continue
-                usage = response.usage_metadata
-                exchange_store.record_exchange(
-                    provider="gemini",
-                    model=selected_model,
-                    system_text=str(getattr(config, "system_instruction", "") or ""),
-                    tools=exchange_tools,
-                    messages=contents,
-                    response=getattr(response, "response_content", None),
-                    stop_reason=getattr(response, "stop_reason", None),
-                    input_tokens=usage.input_tokens,
-                    output_tokens=usage.output_tokens,
-                    duration_ms=int((time.monotonic() - exchange_started) * 1000),
-                )
-                self.claude.record_usage(
-                    selected_model,
-                    usage.input_tokens,
-                    usage.output_tokens,
-                    provider="gemini",
-                    response_content=getattr(response, "response_content", None),
-                )
-                return response, selected_model
-
-            if last_error is not None:
-                if gemini_only or not self.has_enabled_claude_models:
-                    raise RuntimeError(
-                        "All enabled Gemini models are unavailable"
-                    ) from last_error
-                logger.warning(
-                    "All selected Gemini models are unavailable; falling back to "
-                    "Claude for this request"
-                )
-
-        selected_model = model_name or self.select_claude_model(client, complexity)
-        if selected_model not in self._enabled_claude_models(
-            self.claude.list_models(client)
-        ):
-            raise ValueError(f"Claude model is disabled: {selected_model}")
-        return self.claude.generate_content(
-            client=client,
-            contents=contents,
-            config=config,
-            complexity=complexity,
-            available_models=available_models,
-            estimated_tokens=estimated_tokens,
-            model_name=selected_model,
-        )
+        return claude_call(self.select_claude_model(client, complexity))
 
     @staticmethod
     def _is_retryable_gemini_error(
@@ -365,6 +544,7 @@ class AIModelRouter:
         ]
         return {
             "aiAvailable": self.has_enabled_models,
+            "routing": self.settings_store.routing_policy(),
             "claude": {
                 "configured": bool(settings.anthropic_api_key),
                 "allowlistConfigured": bool(settings.anthropic_model_ids),
@@ -400,6 +580,7 @@ class AIModelRouter:
         enabled_claude_models: list[str],
         gemini_enabled: bool,
         gemini_model_ids: list[str],
+        routing: dict | None = None,
     ) -> dict[str, Any]:
         claude_models = []
         if settings.anthropic_api_key:
@@ -448,9 +629,23 @@ class AIModelRouter:
                 if model_id in available_gemini
             ]
 
+        # Kayıttan önce doğrulanır: mantık hatasında hiçbir ayar yazılmaz.
+        # routing=None mevcut kuralı korur ama yeni model seçimine karşı yine doğrular.
+        enabled_ids = list(dict.fromkeys(
+            [*enabled_claude_models, *(
+                model_id
+                for model_id in selected_gemini_models
+                if model_id in available_gemini
+            )]
+        ))
+        policy = self.settings_store.routing_policy() if routing is None else routing
+        if policy:
+            policy = self.validate_routing(policy, enabled_ids)
+
         self.settings_store.save_claude_models(enabled_claude_models)
         self.settings_store.save_gemini_settings(
             gemini_enabled,
             selected_gemini_models,
         )
+        self.settings_store.save_routing_policy(policy)
         return self.provider_configuration()

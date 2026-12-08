@@ -8,7 +8,10 @@ from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 
-from nora.modules.conversations.agent_engine import AgentEngine
+from nora.modules.conversations.agent_engine import (
+    AgentEngine,
+    looks_like_raw_tool_call,
+)
 from nora.modules.planning.email_capability_plans import EmailCapabilityPlanStore
 
 
@@ -120,6 +123,36 @@ class InboundEmailProcessingTests(unittest.IsolatedAsyncioTestCase):
                 "affiliation": "internal",
             })
 
+    async def test_raw_tool_call_text_is_never_sent_as_a_reply(self):
+        raw_answers = [
+            'find_registered_sources(query="puantaj")',
+            '```json\n{"action": "find_registered_sources", '
+            '"action_input": {"query": "puantaj"}}\n```',
+            '```json\n{\n  "search_query": "puantaj"\n}\n```',
+        ]
+        for raw in raw_answers:
+            with self.subTest(raw=raw):
+                agent = AgentEngine.__new__(AgentEngine)
+                agent.chat = AsyncMock(return_value={"answer": raw, "trace": []})
+
+                with self.assertRaisesRegex(RuntimeError, "raw tool call"):
+                    await agent.process_inbound_email({
+                        "message_id": "message-raw",
+                        "from_name": "Yusuf",
+                        "subject": "puantaj",
+                        "body": "Bu ay kaç puantaj var?",
+                        "affiliation": "internal",
+                    })
+
+    def test_normal_answers_are_not_mistaken_for_tool_calls(self):
+        for text in (
+            "Toplam tutar 7.470,26 TL (KDV dahil).",
+            "En son kayıt 30.11.2026 tarihli.",
+            "Lütfen kaynağın adını belirtir misiniz? (örn. Puantaj ana veri)",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(looks_like_raw_tool_call(text))
+
     async def test_external_email_keeps_existing_draft_generator(self):
         agent = AgentEngine.__new__(AgentEngine)
         agent.draft_inbound_email_reply = AsyncMock(return_value={"decision": "escalate"})
@@ -209,3 +242,14 @@ class InboundEmailProcessingTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UngroundedNamesTests(unittest.TestCase):
+    def test_names_must_appear_in_tool_results(self):
+        from nora.modules.conversations.agent_engine import ungrounded_names
+
+        answer = "En çok mesai: **Zahid Zaim** (112 saat), **Ayşe Çelik** 90 saat."
+        sources = ['{"rows": [["ÇELİK AYŞE", 90]]}']
+        self.assertEqual(ungrounded_names(answer, sources), ["Zahid Zaim"])
+        self.assertEqual(ungrounded_names(answer, []), ["Zahid Zaim", "Ayşe Çelik"])
+        self.assertEqual(ungrounded_names("**Not:** `Mesai_Puantaj` okundu", []), [])

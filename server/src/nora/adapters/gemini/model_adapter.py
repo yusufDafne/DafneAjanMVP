@@ -75,12 +75,16 @@ class GeminiModelAdapter:
                     parts.append({"text": str(text)})
                 call = getattr(part, "function_call", None)
                 if call is not None:
-                    parts.append({
+                    item = {
                         "function_call": {
                             "name": str(call.name),
                             "args": dict(call.args or {}),
                         }
-                    })
+                    }
+                    signature = getattr(part, "thought_signature", None)
+                    if signature:
+                        item["thought_signature"] = signature
+                    parts.append(item)
                 result = getattr(part, "function_response", None)
                 if result is not None:
                     parts.append({
@@ -111,6 +115,19 @@ class GeminiModelAdapter:
         response_mime_type = getattr(config, "response_mime_type", None)
         if response_mime_type:
             values["response_mime_type"] = response_mime_type
+        # Araçlar iletilmezse model çağrıyı gerçek function_call yerine metin olarak yazar.
+        declarations = []
+        for tool in getattr(config, "tools", None) or []:
+            for declaration in getattr(tool, "function_declarations", None) or []:
+                item = {
+                    "name": declaration.name,
+                    "description": declaration.description,
+                }
+                if declaration.parameters:
+                    item["parameters_json_schema"] = declaration.parameters
+                declarations.append(item)
+        if declarations:
+            values["tools"] = [{"function_declarations": declarations}]
         return values
 
     def generate_content(
@@ -143,7 +160,8 @@ class GeminiModelAdapter:
                                 name=str(function_call.name),
                                 args=dict(function_call.args or {}),
                                 id=f"gemini-{uuid4().hex}-{index}",
-                            )
+                            ),
+                            thought_signature=getattr(part, "thought_signature", None),
                         )
                     )
 
