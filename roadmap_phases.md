@@ -1,6 +1,6 @@
 # Kurumsal Hibrit AI Ajan — Birleşik Geliştirme Yol Haritası
 
-Bu, `kurumsal-ajan-mvp` projesinin tek yetkili yol haritasıdır. Önceki üst dizin
+Bu, projenin (eski adıyla `kurumsal-ajan-mvp`, şimdiki dizin `AGENT_workspace`) tek yetkili yol haritasıdır. Güncel durum, riskler ve geliştirme notları kök `AGENT.md`'dedir; bu dosya faz listesidir. Önceki üst dizin
 yol haritasındaki ana fazları, buradaki güncel açık başlıkları ve geliştirme
 fikirlerini bir araya getirir. Yol haritasındaki bir madde kendi başına geliştirme,
 veri erişimi, commit, push veya dağıtım onayı değildir. Kod değişikliği için
@@ -145,8 +145,10 @@ operatörün açık isteği ve ilgili proje güvenlik kuralları geçerlidir.
 
 ## 3. Yerel geliştirme fikirleri
 
-Detaylı açıklamalar SQLite geliştirme kuyruğunda tutulur. Bu maddeler öncelik
-veya uygulama onayı anlamına gelmez.
+Detaylı açıklamalar `workspace/agentic_reviews/` altındaki Markdown fikir
+dosyalarında tutulur (SQLite'ta değil; bkz. kök `AGENT.md` R2: dosya adı uyumsuzluğu
+nedeniyle bu dosyalar şu an kod tarafından görülmüyor). Bu maddeler öncelik veya
+uygulama onayı anlamına gelmez.
 
 - Malzeme teslimat gecikme takibi ve kalite özeti modülü.
 - Satın alma–irsaliye–fatura uyuşmazlığının izinli alanlarla salt-okunur

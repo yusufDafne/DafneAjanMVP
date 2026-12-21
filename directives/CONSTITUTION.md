@@ -27,7 +27,7 @@
 - Ajan yalnızca kendi oluşturduğu `KURUMSAL_AJAN_YONETIM` dosyasındaki `AGENT_SCHEDULER` ve `AGENT_AUDIT_LOG` sekmelerine yazabilir; kullanıcıya ait mevcut dosyaları değiştiremez. İzinli kaynak Sheet'e yalnızca açıkça talep edilmiş olay trigger'ı bağlanabilir; bu, hücrelere yazma yetkisi vermez.
 - Python sunucusu durdurulamaz veya kapatılamaz.
 - `.env` okunamaz ve paylaşılmaz.
-- Claude sohbet ajanı `gas_project/src/core_*.js` dosyalarını kendi başına değiştiremez veya dağıtamaz. Sistem sahibi/developer değişiklikleri gözden geçirip operatör onayıyla dağıtabilir.
+- Claude sohbet ajanı `gas_project/src/` altındaki GAS dosyalarını kendi başına değiştiremez veya dağıtamaz. Sistem sahibi/developer değişiklikleri gözden geçirip operatör onayıyla dağıtabilir.
 - Claude'un yeni GAS özellik önerileri fikir/plan olarak sunulur; kodu geliştirme oturumunda `gas_project/src/modules/` altına kalıcı modül olarak yazılır, test edilir ve dağıtılır (`gas_project/AGENT.md`). Çalışma zamanı sohbet ajanı kendi başına GAS kodu yazamaz veya dağıtamaz.
 
 ## YASAKLI_EPOSTALAR

@@ -37,7 +37,7 @@ Tablo verisini katalogda kopyalama. Şema parmak izi ve başlık anlamı yeterli
 
 ## Kaynak ve yük seçimi
 
-- Basit sayım/toplamlar için mümkünse tek bir sınırlı Sheets formülü veya kompakt GAS özeti kullan; büyük veri kümelerinde izinli CSV'yi Python/pandas ile işle.
+- Basit sayım/toplamlar için mümkünse tek bir sınırlı Sheets formülü veya kompakt GAS özeti kullan; büyük veri kümelerinde ham veriyi taşımak yerine GAS tarafında hesaplanan sınırlı özetleri (deterministik araçlar, analiz betikleri) kullan.
 - GAS action'ları açık ad, doğrulanan parametreler, erişim allowlist'i, sonuç satır/süre sınırı ve hata sözleşmesi taşımalı. Tam tabloyu veya ham e-posta gövdesini gereksiz yere döndürme.
 - Mevcut Gmail başlık taraması `gmail_search_inbox` action'ını kullanır ve 24/7 rastgele aralıklarla devam eder; admin'in elle kontrolü de aynı action'la hemen tarar. Yeni ve bekleyen iletiler yalnızca her gün sunucunun yerel saatine göre 08:30–19:00 arasında, bakım modu kapalıyken işlenir. Mesai dışında/bakımda kurum içi gönderene bir kez bilgilendirme verilir; bakım/mesai koşulları uygun olunca kuyruk devam eder. Kurum içi gövdeler en fazla 6.000 karakter olarak SQLite'ta 90 gün saklanır, ardından silinir; audit/log, genel sohbet hafızası ve agentic planlarda ham gövde tutulmaz. Kurum içi talepler mevcut sohbet araçlarıyla normal kullanıcı yetkilerinde işlenir. Yetenek/yetki açığı sınırlı agentic plan olarak kaydedilir; plan otomatik uygulama yetkisi vermez. Kurum dışı gövdeler saklanmaz ve e-posta yanıtı admin onay akışında kalır. Mevcut `gmail_search_inbox` response'una thread kimliği eklenir; yeni GAS endpoint'i gerekmez, fakat bu alanın canlı akışta kullanılabilmesi için mevcut GAS dağıtımının ayrıca güncellenmesi gerekir.
 - Yeni bir GAS veya harici servis action'ı ancak veri sağlayıcısının şeması ve erişim sözleşmesi bilindikten sonra tasarlanır. Entegrasyon yokken uydurma kolon, endpoint veya alıcı oluşturulmaz. Her yeni canlı yazma için ayrıca onay gerekir.
@@ -57,4 +57,4 @@ Mevcut sabit/salt-okunur izleme ve gece fikir değerlendirmesi başlangıç alty
 4. Gerçek iş örneklerinde sonuç doğruluğu, kullanıcıya dönüş süresi, token/GAS maliyeti ve yanlış alarm oranını ölç.
 5. Doğrulanmış ilgili kişi listesi ve bildirim politikası geldikten sonra alıcı yönlendirmesini etkinleştir; aylık/üç aylık incelemeyi onaylı rapor olarak ekle.
 
-Şimdilik ilgili kişi listesi ve dış analiz servisinin sözleşmesi olmadığı için bu iki entegrasyon beklemededir. Bu nedenle yeni GAS endpoint'i yayınlanmamıştır; var olan posta tarama action'ı kullanılır.
+Durum (2026-12-08): 1. ve 2. adımlar uygulandı (SQLite iş kuyruğu ve iş türleri: `server/AGENT.md`). İlgili kişi listesi ve dış analiz servisi sözleşmesi bu yazıda hâlâ yok varsayılır (kodda doğrulanmadı), bu iki entegrasyon beklemededir. GAS action listesi artık posta taramasından geniştir (puantaj, analiz betikleri); güncel liste için `gas_project/AGENT.md` action haritasına bak.

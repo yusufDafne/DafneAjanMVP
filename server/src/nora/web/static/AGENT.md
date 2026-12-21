@@ -1,7 +1,10 @@
 # Arayüz çalışma notları
 
+> Son doğrulama: 2026-12-08 · Sınıf: S · `app.js` ≈2.675 satır, `style.css` ≈590, `index.html` ≈346 — büyük dosyalarda önce `Grep`, sonra aralık oku.
+
 Bu rehber `server/src/nora/web/static/` içindir; üst kurallar için
-[../../../../AGENT.md](../../../../AGENT.md) ve [../../../../../AGENT.md](../../../../../AGENT.md)'yi oku.
+[../../../../AGENT.md](../../../../AGENT.md) (server) ve [../../../../../AGENT.md](../../../../../AGENT.md) (kök)'yi oku.
+Sunucu tarafı gizli bağımlılık: `api/routes/ui.py` `<!-- ADMIN_PANEL_START -->…<!-- ADMIN_PANEL_END -->` bloğunu admin olmayan istekten regex ile siler ve `__IS_ADMIN__` yer tutucusunu değiştirir; blok işaretçilerini silme/yeniden adlandırma (yoksa `RuntimeError`).
 
 - Arayüz üç dosyadır: `index.html` (yapı), `style.css`, `app.js`; `/static/` altından servis edilir; API alanlarıyla sözleşme değişirse `server/src/nora/api/` ve testleriyle eşleştir.
 - Admin alanı `ADMIN_PANEL_START` / `ADMIN_PANEL_END` bloğudur. Sunucu admin olmayanlara bu bloğu HTML'den kaldırır; admin kontrollerini dışarı taşırma.

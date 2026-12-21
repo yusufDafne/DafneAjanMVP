@@ -1,71 +1,216 @@
-# Kurumsal Ajan MVP — çalışma rehberi
+# AGENT.md — Nora (Dafne kurumsal ajanı) · kök rehber
 
-Bu rehber yalnızca `kurumsal-ajan-mvp/` içindeki işler içindir. Kod ile belge çelişirse çalışan kod ve testler doğrudur; bu rehberi düzelt. Önce bu özeti ve ilgili alt dizindeki `AGENT.md` dosyasını oku; yalnızca görev için gerekli kaynakları aç.
+> Son doğrulama: 2026-12-08 · Sınıf: L · Test durumu: `pytest tests` 353 geçti; `npm test` (gas_project) 64 geçti / 1 kaldı (bilinen, bkz. R9)
+> Kök dizin adı `AGENT_workspace` (eski ad `kurumsal-ajan-mvp`; README'de hâlâ geçer, bkz. R15). GitHub: `yusufDafne/DafneAjanMVP`, dal `main`.
+
+Bu dosya tüm repo için geçerlidir; alt dizinlerin `AGENT.md` dosyaları buna **ek**tir (yalnızca o dizinde çalışırken oku). Okuyucular: (1) bu repoya ilk kez gelen model, (2) operatör, (3) gelecekteki geliştirme oturumları. **Kod ve testler doğrudur**; belge çelişirse belgeyi düzelt ve günlüğe yaz. Doğrulanmayan bilgi `(doğrulanmadı)`, çıkarım `(varsayım)`, operatörden gelen `(operatör kararı, tarih)` etiketiyle yazılır.
 
 ## TL;DR
 
-- FastAPI, yerel SQLite ve Apps Script geçidi üzerinden kurumsal ajan sunulur. Çalıştırma, kurulum ve veri izinlerinin güncel özeti [README.md](README.md)'dedir.
-- Uygulamanın tek etkin SQLite veritabanı `settings.database_path`'tir; varsayılan `workspace/nora.sqlite3`, `NORA_DATABASE_PATH` ile değiştirilebilir. Modüller için ayrı SQLite dosyaları oluşturma.
-- `workspace/agentic_reviews/` geliştirme fikirlerinin tek kayıt kaynağıdır: her fikir `YYYY-MM-DD-NN-review.md` adıyla saklanır; sıra numarası gün içinde kümülatiftir ve durum/değerlendirme aynı dosyada tutulur. Fikir kayıtları SQLite'ta tutulmaz. `workspace/agentic_plans/` insan incelemesi bekleyen plan önerilerini; proje kökündeki `AgentPlans/` Sheet keşfinin bulgularını tutar. Uygulanan Sheet planları `UygulananPlanlar.md` geçmişine taşınır. Admin paneli Markdown fikirlerini ve planları `/api/v1/review-plan-feed` üzerinden gösterir. Hiçbir plan uygulama izni değildir. `workspace/escalations/` GAS köprüsü tarafından ticket yazmak, admin API tarafından okumak için kullanılır; boş görünseler bile bu dizinleri kaldırma.
-- Yönetici cihazı `192.168.1.54`'tür. Yetki sunucuda kaynak IP ile doğrulanır; `X-Forwarded-For` kimlik kanıtı değildir.
-- Sohbet, `spreadsheet_sources` kayıt defterindeki dinamik tam ID kaynaklarını okuyabilir. İzin kaldırılırsa kayıt ve SQLite erişim geçmişi güncellenir; önceki kaynağa istek gönderilmez. Diğer Drive dosyalarında yalnızca ad araması yapılabilir.
-- Ajanın tekrar kullanılabilir analiz playbook'ları SQLite'ta sürümlü yetenek kayıtlarıdır. Ajan yeni yöntem önerebilir; öneri yönetici etkinleştirene kadar aktif değildir. Kaynak kodu veya keyfi kod ajan tarafından çalışma anında değiştirilmez/çalıştırılmaz.
-- Kullanıcının açıkça istediği e-postalar yalnızca kişi defterinde doğrulanmış `@dafneconstruction.com` alıcılarına doğrudan gönderilebilir; token veya ikinci onay istenmez. Kurum dışı alıcılara otomatik gönderim yoktur, belirsiz thread'ler incelemede kalır. Mevcut kullanıcı dosyalarına yazma ve dağıtım için operatör onayı gerekir; kullanıcı açıkça isterse yalnızca yeni sınırlı analiz çıktıları oluşturulabilir.
-- Gece worker'ı fikirleri değerlendirir, rapor/plan yazar ve bildirim gönderebilir; kaynak kodu harici modele vermez, kod veya komut çalıştırmaz, commit/push/deploy yapmaz.
-- Arka plan işleri (kuyruk, gece incelemesi, keşif, fikir üretimi) yalnızca Gemini kullanır, Claude'a düşmez; Claude yalnızca e-posta/sohbettedir. Claude modelleri panelde açık değilse hiçbir yerde kullanılmaz; sohbet ve e-posta yalnızca açık olan modellerle çalışır, araç çağrıları için model türüne göre ek onay/yeniden üretim adımı yoktur (modele göre iş akışı ileride ayrıca planlanacak). Merkezi kayıt `agent_runs` + `ai_exchanges` + `api_response_logs` tablolarındadır; tam içerik kaydı geçici operatör kararıdır, redaksiyon/retention henüz yok (bkz. `server/AGENT.md`).
-- Aşamalı geliştirme: aşama 0-3 (teşhis, merkezi kayıt, keşif oturumu, bilgi notları) tamam; sıradaki aşama 4 (chat/mail'de `knowledge_notes` sorgusu), sonra aşama 5 (migration temizliği, MVP denemesi). Açık inceleme bulguları `docs/ponytail_review_2026-12-04.md`'de, henüz uygulanmadı.
-- `workspace/` yerel çalışma verisi içerir. Veritabanlarını, logları, kimlik bilgilerini veya kullanıcı içeriğini commit etme.
-- Eski modül-özel veritabanları 2026-11-30'da ana DB'ye uzlaştırıldı ve kaldırıldı. İzinli kaynaklarla eşleşmeyen eski izleme metadata'sı taşınmadı; erişim kaydı olmayan dosyaların izleme durumunu yeniden etkinleştirme.
+- **Nora**, Dafne Mühendislik'in firma ajanıdır; hedef: çok kapsamlı **raporlama, analiz ve bildirim**. Mimari bu yüzden yatay (yeni tablo/kaynak/birim) ve dikey (yeni araç/analiz/rapor/bildirim katmanı) genişlemeye göre okunmalıdır (bkz. "Genişletme rehberi").
+- Parçalar: **FastAPI API + arayüz** (`uvicorn`, port 7000) · **ayrı worker süreci** (`python -m nora.worker`) · **Apps Script (GAS) Web App geçidi** (`gas_project/`) · **tek SQLite** (`workspace/nora.sqlite3`). Kurulum/çalıştırma ayrıntısı [README.md](README.md).
+- Hangi süreç ne çalıştırır → "Mimari / Süreç modeli". Arka plan işleri kuyrukta (`work_items`) ve API'nin lifespan görevlerinde olmak üzere **iki yerde** koşar; birini değiştirirken diğerini unutma.
+- **Yönetici** = kaynak IP `192.168.1.54` (`admin_access.ADMIN_IP`), sunucuda `transport peer` ile doğrulanır; `X-Forwarded-For` ve `localhost` kimlik değildir.
+- **Veri erişimi**: sohbet yalnızca admin kayıt defterindeki (`spreadsheet_sources`) tam-ID kaynakları **okur**. Diğer Drive dosyalarında yalnızca ad araması. **GAS kullanıcı dosyalarına asla yazmaz**; yazma yalnızca Nora'nın kendi çıktı/yönetim/log dosyalarında.
+- **AI yönlendirme**: sohbet/e-posta Claude+Gemini (panelden açılanlar); **arka plan işleri yalnızca Gemini** (Claude'a düşmez). Merkezi kayıt `agent_runs` + `ai_exchanges` + `api_response_logs`.
+- Ajan kaynak kodu/komut/keyfi kod çalıştırmaz, commit/push/deploy yapmaz; plan ve öneriler uygulama izni değildir. Kendi yeteneği yalnızca admin onaylı SQLite playbook'larıdır.
+- **Fikirlerin tek kayıt kaynağı** `workspace/agentic_reviews/*.md` (SQLite'ta değil). ⚠️ Şu an diskteki 20 dosyanın hiçbiri koddaki dosya adı desenine uymuyor → kod onları görmüyor (R2).
+- Aşama durumu: 0–3 tamam (teşhis, merkezi kayıt, keşif oturumu, bilgi notları); sırada 4 (chat/mail'de `knowledge_notes` sorgusu), sonra 5 (MVP denemesi).
+- `workspace/` yerel çalışma verisidir (85 MB SQLite dahil). DB, log, kimlik bilgisi, kullanıcı içeriği commit edilmez.
+
+## Oturum başlangıç protokolü (her agentic oturumda)
+
+1. Bu dosyanın **TL;DR → Görev tablosu → Riskli noktalar → Geliştirme notları** kısmını oku; çalışacağın dizinin alt `AGENT.md`'sini ekle. Başka belge okuma (README 41 KB, docs/ geçmiştir; yalnızca ilgili konuda aç).
+2. Notlara körü körüne güvenme: dosya/fonksiyon adını kullanmadan önce `Grep` ile doğrula. Bu repoda belgelerin kodla ayrışma geçmişi var (bkz. günlük 2026-12-08).
+3. Büyük dosyalar — tamamını açma, önce `Grep` ile imza çıkar, sonra aralık oku: `agent_engine.py` (4145 sat.), `scheduled_mail.py` (2776), `autonomous_discovery.py` (2599), `source_context_index.py` (2058), `web/static/app.js` (2675), `admin_registry.py` (1038), `admin.py` (928).
+4. `workspace/nora.sqlite3`'e sorgu: yalnızca `SELECT ... LIMIT`; `ai_exchanges`, `inbound_mail`, `conversation_messages` içeriğini dökme (özel veri). Yazma gerekiyorsa önce yedek (scratchpad); çalışan servis varken yalnızca güvenli yazılar (hint/kayıt defteri).
+5. Oturum sonunda "Kendini geliştirme protokolü"nü uygula (güncelle: günlük, riskler, notlar).
 
 ## Görev → önce bak
 
-### Gece kaynak keşfi
-
-- `AgentPlans/` gece keşfinin ayrı mini plan dosyaları için görünür çıktı dizinidir. Bekleyen/uygulanmamış planları commit etme. `AgentPlans/` içindeki herhangi bir plan (gece keşfi veya yönetici talebi) başarıyla uygulanıp doğrulandığında, ayrıca hatırlatma beklemeden, tam içeriğini veya özetini `AgentPlans/UygulananPlanlar.md` geçmiş dosyasına rapor et ve bağımsız plan dosyasını sil; kısmen uygulanan ya da yönetici adımı bekleyen planın dosyasını silme; birleşik geçmiş normal dokümantasyon gibi commit edilebilir.
-- Keşif worker'ı yerel saate göre 19:00–07:00 arasında, ayrıca admin bakım modu açıkken (zamanlayıcı aralıkları ve günlük sınırlar: `server/AGENT.md` "Discovery session schedule"), yalnızca SQLite `spreadsheet_sources` allowlist'indeki kaynakları tarar. Kaynak başına değişiklik zamanı ve kullanılan aralık karşılaştırılır; değişmemiş dosya CSV olarak yeniden indirilmez.
-- Tarama sıklığı 30 dakika–48 saat aralığında uyarlanır; gecelik 20 kaynak, çevrim başına 3 kaynak, 10 AI isteği ve 50.000 tahmini token üst sınırı vardır.
-- Snapshot'lar ham hücre değerlerini değil satır hash'lerini ve aggregate sayımları saklar. Claude'a ham satırlar gönderilmez; şema başlıkları güvenilmeyen girdi sayılır. Özel rapor yalnızca katalogdaki kolon önkoşulları doğrulanınca çağrılır.
-- Gece worker'ı öneri ve bildirim üretebilir ancak kaynak kodu değiştirmez, kod/komut çalıştırmaz veya commit/push/deploy yapmaz. Admin bakım modundaki self-patch yalnızca onaylı SQLite davranış/playbook kayıtlarıdır; kaynak kodu otomatik değiştirme yetkisi değildir.
-
 | İş | Önce bak | Kritik sınır |
 |---|---|---|
-| API, admin erişimi, sohbet | `server/src/nora/api/` | IP denetimini ve kamu/admin yanıt farkını koru |
-| Model, araçlar, posta, profil, Drive çıktıları | `server/src/nora/modules/conversations/`, `server/src/nora/adapters/` | İçerik ve kimlik bilgisini loglara/harici çağrılara taşımama; çıktıyı yalnızca kullanıcı isterse oluştur |
-| Gece değerlendirmesi ve rapor | `server/src/nora/modules/planning/` | Rapor/plan uygulama yetkisi değildir |
-| Bakım modu | `server/src/nora/modules/administration/maintenance_mode.py`, `tests/administration/test_maintenance_mode.py` | Yönetim uçları admin-only; kamu durumu yalnızca mesaj ve etkinlik |
-| Arayüz | `server/src/nora/web/static/index.html` | Güvenilmeyen metni `textContent` ile göster; admin paneli sunucuda kaldırılır |
-| Apps Script | `gas_project/AGENT.md`, sonra `gas_project/src/` | Kullanıcı Sheet'lerine yazma yok (yalnızca okuma); stabil Web App deployment'ı; dağıtım izni için bkz. "GAS projesi ve ajan optimizasyonu" |
-| İç analiz/iş planlama yöntemi | `directives/INTERNAL_ANALYSIS.md` | Ham düşünce zinciri değil; özet, kanıt, varsayım, güven ve maliyet kaydı |
-| Veri/kişi/posta kuralları | `directives/` | İlgili yönergeyi oku; alıcı ve veri kapsamını genişletme |
-| Testler | `tests/AGENT.md` | Yerel sunucuyu başlatmadan `TestClient` ve geçici DB kullan |
+| API, admin erişimi, sohbet uçları | `server/src/nora/api/` (`routes/`, `dependencies.py`, `services.py`) | IP denetimini ve kamu/admin yanıt farkını koru; yeni admin ucu `Depends(require_admin)` |
+| Sohbet davranışı, araçlar, sistem promptu | `modules/conversations/agent_engine.py` (`load_system_instruction`, `chat`) | Araç bildirimi ve dağıtım `chat()` içinde satır içi (R4); kamu/admin ayrımı `public_user` |
+| Puantaj/mesai sorusu | `conversations/puantaj_tools.py` + GAS `sheets/attendance_tools.js` | Model sayı hesaplamaz; yanıt şablonla yazılır |
+| Yeni tablo/sekme tanıtmak | `.claude/skills/ajan-gelistir/SKILL.md` | Kod değil **hafıza** işi (hint/kayıt defteri); yazma yok |
+| Keşif, profil, bilgi notları | `modules/monitoring/`, `modules/planning/discovery_session.py`, `worker.py` | Ham hücre değeri saklanmaz/gönderilmez; günlük kotalar |
+| Fikir üretimi, gece değerlendirmesi | `modules/planning/autonomous_jobs.py`, `development_backlog.py` | Rapor/plan uygulama yetkisi değildir; R2 |
+| Gelen/giden e-posta | `modules/mail/`, `agent_engine.process_inbound_email` | Yalnızca doğrulanmış `@dafneconstruction.com`; gövde 90 gün |
+| Hatırlatma, tablo satır uyarısı | `modules/work/`, GAS `scheduler/sheet_event_alerts.js` | Zamanlama Python'da; GAS yalnızca teslimat/trigger |
+| Bakım modu | `administration/maintenance_mode.py` | Yönetim uçları admin-only; kamu durumu yalnızca mesaj+etkinlik |
+| AI sağlayıcı/model yönlendirme | `adapters/provider_model_router.py`, `adapters/claude/`, `adapters/gemini/` | Arka plan Gemini-only (`platform/ai_preference.py`) |
+| Kuyruk, worker, run kaydı | `platform/queue/`, `platform/ai_exchange_log.py`, `worker.py` | Yeni iş türü 3 yerde kayıtlıdır (bkz. Genişletme) |
+| Şema/tablo | `platform/database/schema.py` **ve** ilgili store | Tablolar tek yerde değil (R5); sütun eklemek elle `ALTER` |
+| Apps Script | `gas_project/AGENT.md` → `src/` | Yazma yolu açılmaz; `npm test`; deploy izni aşağıda |
+| Arayüz | `web/static/` (+ kendi `AGENT.md`) | Güvenilmeyen metin `textContent`; admin bloğu sunucuda kaldırılır |
+| Yönerge/politika (prompt) | `directives/AGENT.md` | CONSTITUTION/CAPABILITIES_GAS/ESCALATION **canlı prompt'a girer** (R11) |
+| Test | `tests/AGENT.md`, `gas_project/tests/AGENT.md` | Canlı sunucu/gerçek DB yok; geçici DB |
+| Plan/fikir dosyaları | `workspace/agentic_reviews/`, `workspace/agentic_plans/`, `AgentPlans/` | Hiçbir plan uygulama izni değildir |
 
-## Kullanıcı kararları ve tekrarlayan tuzaklar
+## Çalışma kuralları ve kullanıcı kararları
 
-- Kullanıcı, geliştirme fikirlerinin `workspace/agentic_reviews/` altında tekil ve numaralı Markdown dosyaları olarak saklanmasını; dosyanın fikir ve durum için tek kaynak olmasını istedi. Büyük işler için sınırlı planlar `workspace/agentic_plans/` altındadır; denetimsiz kaynak değişikliği ve yayına çıkış yoktur.
-- Nora yalnızca açık kullanıcı talebiyle yeni analiz Sheet/Docs dosyalarını sabit çıktı klasöründe oluşturabilir. Var olan Drive dosyalarına yazamaz; paylaşım varsayılan kapalıdır ve yalnızca doğrulanmış kurum içi kişiye açık istekle verilir (Sheet düzenleyici, Docs görüntüleyici).
-- Admin panelinde Sheet kaydı için tam Spreadsheet ID, açıklama ve isteğe bağlı dosya sahibi bilgisi alınır. GAS bu tek ID'yi açarak dosya adını ve sekme metadata'sını alır; içerik kaydetme sırasında okunmaz. Doğrulanan kaynak, bütün sohbet kullanıcıları için salt-okunur allowlist'e girer. Kayıt kaldırıldığında erişim geçmişi `revoked` kabul edilir. Tüm Drive veya paylaşılan dosyaların keşfi devre dışıdır.
-- Kaynak birimi ve kişi defterindeki unvan/birim/çalışma alanları dosya sahibinden bağımsızdır; analiz bildirimlerinin yönlendirmesi iş birimi ve doğrulanmış temas kaydına dayanır. Geçici kişi kayıtları `isTemporary` ile işaretlenip admin panelinden kaldırılabilir.
-- Bakım kalıcı manuel kip veya zaman aralığı olabilir. Normal kullanıcı bakımdaysa `503` ve bakım mesajı alır; admin sohbeti açık kalır. Bakım, Python sürecini kapatmak değildir.
-- Yerel sunucunun `7000` portundaki mevcut örneğini kullanıcı açıkça istemeden başlatma, durdurma veya yeniden başlatma. Testleri ayrı süreçle ve geçici kaynaklarla yürüt. İstisna: 2026-12-04'te operatör canlı test için yerel API/worker başlatmayı ve GAS dağıtımını onayladı; ayrıntı ve yöntem `server/AGENT.md` ve `gas_project/AGENT.md` içinde. Bakım/keşif modunu test sonunda eski haline getir; operatör uzun keşif oturumu için açık bırakmışsa kapatma.
-- 2026-12-04'te operatör aşama 0-3 commit'ini istedi (`e82165b`, mesaj İngilizce yazıldı; kural Türkçe, sonraki commit'leri Türkçe yaz). Commit mesajlarını Türkçe, kısa ve oturumdaki geliştirmeleri özetleyecek biçimde yaz. Repo post-commit hook'u upstream varsa push dener. Kullanıcı açıkça istemedikçe commit/push çalıştırma; inceleme için değişiklikleri çalışma ağacında bırak. GAS dağıtımı bu kuralın istisnasıdır (aşağıdaki bölüm).
-- Geçici API anahtarı, kaynak kodu üçüncü taraf AI servisine göndermek veya otonom kod çalıştırmak için izin sayılmaz.
-- Yeni kişisel bilgi, e-posta gövdesi, sır veya ham hata ayrıntısını rapor/telemetriye ekleme.
+**Veri ve yetki**
+- Kullanıcı dosyalarına yazma yok (GAS yalnızca okur); dağıtım izni bu kuralı gevşetmez; yazma yolu açan veya kullanıcı dosyası ID'si alan araç eklenmez (operatör, 2026-12-04).
+- Nora yalnızca **açık kullanıcı talebiyle** yeni analiz Sheet/Docs dosyasını sabit çıktı klasöründe (`Nora - Kullanıcı Çıktıları`) oluşturabilir; paylaşım varsayılan kapalı, yalnızca doğrulanmış kurum içi kişiye ve açık istekle (Sheet düzenleyici, Docs görüntüleyici). Mevcut Drive dosyaları değiştirilemez.
+- Admin Sheet kaydı: tam Spreadsheet ID + açıklama (+ isteğe bağlı iş birimi/dosya sahibi). GAS yalnızca o ID'yi açıp ad ve sekme metadata'sını doğrular, içerik okunmaz. Kayıt kalkınca erişim geçmişi `revoked`; kaynağa istek gitmez. Tüm Drive keşfi kapalı.
+- Kaynak birimi/kişi defteri unvanı dosya sahibinden bağımsızdır; bildirim yönlendirmesi iş birimi + doğrulanmış temas kaydına dayanır. Geçici kişiler `isTemporary` ile işaretlenir.
+- E-posta: kullanıcının açıkça istediği e-posta yalnızca kişi defterinde doğrulanmış `@dafneconstruction.com` alıcısına doğrudan gider (token/ikinci onay yok; CC/BCC/ek yok). Kurum dışına otomatik gönderim yok; belirsiz thread incelemede kalır. Gelen kurum içi e-posta: yalnızca 08:30–19:00 yerel, bakım kapalıyken; gövde ≤6.000 karakter, 90 gün sonra silinir.
+- Geçici API anahtarı, kaynak kodu üçüncü taraf AI'ya göndermek veya otonom kod çalıştırmak için izin sayılmaz. Yeni kişisel bilgi, e-posta gövdesi, sır veya ham hata ayrıntısını rapor/telemetriye ekleme.
+- Tam AI içerik kaydı (`ai_exchanges`, `api_response_logs`) **geçici operatör kararıdır** (2026-12-04); redaksiyon/retention yok. Veritabanını paylaşmadan veya admin erişimini genişletmeden önce geri getir (R6).
 
-## GAS projesi ve ajan optimizasyonu (operatör kararı, 2026-12-04)
+**Tablo gerçeği (operatör kararı, 2026-12-08)**
+- Tablolar çoğunlukla son kullanıcıya göre tasarlandı: başlıksız sayfalar, geçici/raporlama sayfaları, C3 gibi bir hücreden başlayan tablolar olağandır. `headerCompleteness`/`incompleteHeaderTabs` hata veya kalite sinyali **değildir**; keşif, profil ve fikir üretimi bu yapıya dirençli olmalı, başlık eksikliğini düzeltilecek sorun olarak üretmemelidir. Kod tarafı uygulaması **bir sonraki ajan geliştirme seansındadır** (yapılmadı; bkz. Geliştirme notları).
 
-- `gas_project/` ajanın kendi optimizasyon alanıdır. Operatör `gas_project/deploy.ps1`'i geliştirme (agentic) oturumlarına bağladı: bu oturumlarda GAS kodunu geliştirebilir, test edebilir (`npm test`) ve `deploy.ps1` ile mevcut deployment'ı ayrıca onay istemeden güncelleyebilirsin. clasp oturumu/hesap kullanımı için `gas_project/AGENT.md`'ye bak. Yeni deployment oluşturma, script ID veya deployment ID değiştirme, script property ayarlama bu iznin dışındadır.
-- Değişmeyen sınır: GAS **kullanıcıların Sheet/Drive dosyalarına asla yazmaz**, yalnızca okur; yazma yalnızca Nora'nın kendi oluşturduğu çıktı/yönetim/log dosyalarında olabilir. Dağıtım izni bu kuralı gevşetmez; yazma yolu açan veya kullanıcı dosyası ID'si alan araç eklenmez.
-- Hedef yön: ham veriyi çekmek yerine GAS içinde analiz betiği çalıştırıp küçük, ham hücre içermeyen sonuç almak (toplam, sayı, aralık, son dolu sütun vb.); sonuçlar `knowledge_notes` hafızasına ölçülmüş gerçek olarak yazılır. Doğrulanmış betik kataloğu (önkoşul, parametre ve çıktı şeması); yeni betik geçici değil kalıcı modüldür (`gas_project/src/modules/`, test + dağıtım) ve `dynamic/` klasörü yoktur. İleride ajanın kendisi ihtiyacına göre betik yazıp yerleştirecek, dağıtacak ve kullanacak; bunun için daha güçlü bir model (Claude Sonnet/Opus) entegre edilmesi planlı. **Bugünkü arka plan modeli (Gemini) bu yeteneği kullanmaz:** gece worker'ı ve çalışma zamanı ajanı kod yazmaz, dağıtmaz; yetkiyi o entegrasyon ve operatör kararıyla ayrıca aç.
-- Uygulandı: salt-okuma analiz betikleri `matrix_summary` ve `long_table_summary` (GAS `analysis_scripts.js`); keşiften sonra `knowledge_analysis` işi profile göre uygun sekmede çalıştırır, sonucu `analysis:*` sistem notu olarak hafızaya yazar ve sohbet kaynak aramasında `measuredFacts` olarak sunulur. - GAS yetenekleri geliştirme fikirlerine dahildir: `build_idea_discovery_context` `gasCapabilities` (katalog betik adları, ne ölçtükleri, uygun/güncel analizli/bekleyen/betiği olmayan büyük sekme sayıları) ve `gas:large_tab_without_script` sinyalini ekler (bekleyen analiz yalnızca kapsam sayısıdır, sinyal değildir); yalnızca sayı ve katalog metni gider, kaynak adı/kimliği ve kaynak kodu harici modele verilmez.
+**Süreç ve git**
+- Port 7000'deki yerel örneği kullanıcı istemeden başlatma/durdurma/yeniden başlatma. Test ayrı süreç ve geçici kaynakla. İstisna (operatör, 2026-12-04): canlı test için `server/start_agent.ps1`/`stop_agent.ps1`; bakım/keşif modunu test sonunda eski haline getir (operatör uzun oturum için açık bıraktıysa kapatma).
+- Commit/push yalnızca kullanıcı isterse. İstenirse mesajı **Türkçe**, kısa, oturumu özetleyen yaz (aşama 0–3 commit'i `e82165b` İngilizce yazıldı; kural Türkçe). `.githooks/post-commit` upstream varsa **otomatik push** eder (uzak: GitHub `origin`). `.env.example` değişiklikleri commit edilmez (R1). GAS dağıtımı bu kuralın istisnasıdır.
+- Bakım kalıcı manuel kip veya zaman aralığı olabilir; normal kullanıcı `503` + bakım mesajı alır, admin sohbeti açık kalır. Bakım Python sürecini kapatmak değildir.
+- Dil: kod adları ve yorumlar Türkçe; tanımlayıcılar olduğu gibi kalır.
 
-## Tablo şekilleri: puantaj ve mesai matrisi
+**GAS geliştirme ve dağıtım (operatör, 2026-12-04)**
+- `gas_project/` ajanın kendi optimizasyon alanıdır. Agentic oturumlarda GAS kodunu geliştirebilir, `npm test` çalıştırabilir ve `deploy.ps1` ile **mevcut** deployment'ı ayrıca onay istemeden güncelleyebilirsin. Dışında: yeni deployment, script/deployment ID değişikliği, script property ayarı. clasp oturumu ve hesap kullanımı: `gas_project/AGENT.md`.
+- Hedef yön: ham veri çekmek yerine GAS içinde analiz betiği çalıştırıp küçük, ham hücre içermeyen sonuç almak; sonuçlar `knowledge_notes`'a ölçülmüş gerçek olarak yazılır. Yeni betik kalıcı modüldür (`gas_project/src/modules/`, test + dağıtım); `dynamic/` klasörü yoktur. İleride ajanın kendisi betik yazıp dağıtacak (daha güçlü model — Claude Sonnet/Opus — planlı); **bugünkü arka plan modeli (Gemini) bunu yapmaz**, yetki o entegrasyonla ve operatör kararıyla ayrıca açılır.
 
-- Puantaj ve mesai matris biçimindedir: başlık satırı 1; A–L personel özlük (statik) alanları, **M sütunundan itibaren tarih sütunları**. Mesai matrisi puantajla aynı sütun düzenine sahiptir. Şu an yaklaşık 500 tarih sütunu var, proje yarı yolda olduğu için yaklaşık 1.000'e büyümesi beklenir (günler sağa eklenir); matris satırı yaklaşık 350 personeldir. Ham puantaj ise uzun tablodur (yaklaşık 35 bin satır × 10–15 sütun) ve hem dikey hem yatay büyüyebilir.
-- Bu düzen sabit koda gömülmemelidir: ajan statik/tarih sütun sınırını başlıklardan (tarih deseni) kendisi keşfedip zamanla güncellemeli, okuma aralığını (satır/sütun şeridi) tablonun şekline ve büyüme yönüne göre hafızasından seçmelidir. Profil artık sekme adına bakmadan çalışır: tek hücre bütçesiyle (satır×sütun ≤ 250.000) satır bloğu × sütun şeridi planlanır (2.000 sütuna kadar), başlığı tarih olan ardışık sütunlar (≥7) tek `tarih sütunları` serisine indirgenir (ilk/son tarih, gün sayısı, son dolu gün); statik/tarih sınırı her keşifte yeniden bulunur. GAS `matrixLayout` (yalnızca `IdariKadro`/`Mesai_Puantaj`, 12 sütun) adla bağlı metadata'dır; profil kullanmaz ama sohbet ajanı tarih sütunu aralığı için kullanır (`agent_engine`, kayıt defteri araması), bu yüzden silme. Artımlı okuma: yalnızca satır eklenen, tarih serisi olmayan uzun tablolarda eklenen satırlar okunup kayıtlı profile eklenir (son tam okumadan 7 gün sonra veya admin "tam yenile" ile baştan okunur). Matris sekmeleri her zaman tam okunur: günler mevcut satırlara yazılarak dolduğu için artımlı okuma bunu kaçırır, zaten 1–2 çağrıdır. Büyüme yönü (`growth`: rows/columns/both, eklenen sayılar) profile ve sekme bağlam metnine yazılır. Hücre bütçesi (250.000) çağrı güvenliğidir, veri sınırı değil; yoğun ham veriyi okumak yerine GAS içinde çalışan analiz fonksiyonlarıyla ihtiyaca yönelik sorgula. Ölçüm: çağrı süresi büyük ölçüde sabit (`openById` ≈ 4–5 sn), satır sayısına zayıf bağlı; 2.500 satır × 18 sütun ≈ 11 sn.
-- Puantaj/mesai sorularında veri modele okutulup analiz ettirilmez: `puantaj_aggregate`, `puantaj_person`, `puantaj_describe` araçları GAS'ta (`sheets.attendance.*`) deterministik hesaplar; yanıt metnini model değil Python şablonu (`puantaj_tools.py`) yazar. `Mesai_Puantaj` = mesai saati, `IdariKadro` = gün puantajı; `PUANTAJ` uzun tablosu ayrı rapordur. `sheet_read_range` bu iki matriste 200 hücreyi aşan okumayı reddeder. Sonuçta yalnızca ad-soyad ve DFN dönebilir.
+**Plan dosyaları**
+- `AgentPlans/` Sheet keşfinin görünür çıktısıdır; bekleyen planları commit etme. Bir plan (keşif veya yönetici talebi) uygulanıp doğrulanınca, hatırlatma beklemeden içeriğini `AgentPlans/UygulananPlanlar.md`'ye taşı ve bağımsız dosyayı sil; kısmen uygulanan/yönetici adımı bekleyen planı silme. `UygulananPlanlar.md` normal commit edilebilir.
+- `workspace/escalations/` GAS köprüsünün ticket kuyruğu, admin API okur; boş görünse de silme. `workspace/agentic_plans/` insan incelemesi bekleyen plan önerileri.
 
-## Bu rehberi güncelle
+## Mimari
 
-- Erişim, veri izinleri, posta/yayın politikası veya worker davranışı değişince ilgili kuralı ve alt rehberi eşleştir.
-- Yeni modül eklenince görev tablosunu ve sahip dizindeki rehberi güncelle; `workspace/` içine rehber koyma, runtime verisiyle karıştırma.
-- Doğrulanmamış davranışı gerçek gibi yazma. Çözülen sorunları silmek yerine karar/öğrenim olarak kısa biçimde koru.
+### Süreç modeli
+
+| Süreç | Başlatma | Ne çalıştırır |
+|---|---|---|
+| **API** | `uvicorn nora.api.app:app --app-dir server/src` (Görev Zamanlayıcı `KurumsalAjanFastAPI`) | HTTP rotaları + arayüz + **lifespan görevleri**: `NightlyImprovementWorker` (19:00 gece değerlendirmesi), `ProactiveDataQualityMonitor`, `AutonomousSheetDiscoveryWorker`, `MorningMailWorker` (gelen posta), `DiscoverySessionScheduler` (kuyruğa iş atar) |
+| **Worker** | `python -m nora.worker` (`KurumsalAjanWorker`) | `WorkWorker` kuyruk işleri (`development_review`, `idea_generation`, `sheet_template_index`, `knowledge_deepen`, `knowledge_quality`, `knowledge_analysis`) + `LocalReminderScheduler` + heartbeat (`operation_events`) |
+| **GAS** | Web App `/exec` (tek deployment) | `doPost` → tek geçit, `{version, action, requestId, params, secret}`; yanıt `{version, requestId, status, body, error}` |
+
+`server/start_agent.ps1 [all|api|worker]` görevleri yönetir. İki süreç aynı SQLite dosyasını paylaşır (WAL).
+
+### Katmanlar (`server/src/nora/`)
+
+`api/` (HTTP, şema, bağımlılık) → `modules/<alan>/` (iş kuralları + store'lar) → `adapters/` (GAS, Claude, Gemini) ve `platform/` (config, DB, kuyruk, operasyon/AI kaydı). `bootstrap.py` uygulamayı kurar, `api/services.py` bağımlılıkları bağlar (`build_services`). Modüller: `administration`, `contacts`, `conversations`, `mail`, `monitoring`, `planning`, `work`. **Eski planlardaki `modules/sources`, `modules/reports`, `adapters/windows`, `platform/observability` fiilen yoktur** (boş/çok küçük; bkz. `docs/architecture-plan.md` "Gerçekleşen durum").
+
+### Akışlar (özet)
+
+- **Sohbet:** `POST /api/v1/chat` → `AgentEngine.chat` → sistem promptu (`load_system_instruction`: tarih, kimlik, directives 3 dosya, `MEMORY_LOG.md`, playbook'lar, kayıt defteri) → `AIModelRouter.generate_content` → araç döngüsü (GAS çağrıları `mcp_bridge.gas`) → yanıt. Normal kullanıcı `public_user`: araç seti ve kaynak erişimi kısıtlı.
+- **Keşif/hafıza:** admin kayıt defteri → `sheet_template_index` işi (GAS `sheets.profile_batch`) → profil/sütun tabloları → `knowledge_deepen` (AI bağlam/ilişki notları) → `knowledge_quality` (metadata kontrolü, AI yok) → `knowledge_analysis` (GAS analiz betiği → `analysis:*` notu) → sohbette `hint` + `measuredFacts` (`agent_engine._bounded_sheet_agent_context`).
+- **Gece/fikir:** keşif bağlamı → `idea_generation` (Gemini) → `agentic_reviews/*.md`; 19:00 `NightlyImprovementWorker` açık fikirleri değerlendirir, plan üretir, Yusuf'a bildirir.
+- **Posta:** `MorningMailWorker` 24/7 rastgele 0–23 dk aralıkla başlık tarar (`gmail.inbox.search`); işleme yalnızca mesai+bakım kapalı; kurum içi → otomatik yanıt, dış → admin incelemesi.
+
+Tablo/limit/sabit ayrıntısı → `server/AGENT.md`; GAS action haritası → `gas_project/AGENT.md`.
+
+## Genişletme rehberi (yatay ve dikey)
+
+Aşağıdaki "reçeteler" gerçek kodu izler. Her satırdaki **hepsi** birlikte değişmezse sessizce bozulur.
+
+**Yatay (daha çok veri/birim/kullanıcı)**
+
+| Eklemek istediğin | Dokun | Dikkat |
+|---|---|---|
+| Yeni tablo/Sheet/sekme | Kod **değil**: admin kayıt defteri (`/admin/sheets`) + hint (`/admin/hints`) + `ajan-gelistir` skill | Profil sekme adına bakmaz; ama **ada bağlı** yerler: GAS `ATTENDANCE_MEASURES` (`Mesai_Puantaj`/`IdariKadro`), `matrixLayout` (aynı iki ad), `_puantaj_source_id` (tekil kaynak seçer), `procurement` (`Data_Proc`). Aynı sekme adı ikinci kaynakta çıkarsa bunlar bozulur |
+| Yeni birim/alıcı/kişi | `modules/contacts/contact_store.py` (admin `/admin/contacts`) | Bildirim yönlendirmesi doğrulanmış birim/unvan alanından; alıcı tahmin edilmez |
+| Büyüyen tablo (satır/sütun) | Profil planı `_profile_plan` (hücre bütçesi 250.000); GAS `PROFILE_BATCH_MAX_CELLS` | İki sabit eşleşmeli; önce GAS, sonra Python deploy et |
+| Daha fazla eşzamanlı iş | Kuyruk worker'ı tek; kapasite sınıfları yok | Önce DB boyutu/yazma kilidini ölç (R6) |
+
+**Dikey (yeni yetenek katmanı)**
+
+| Eklemek istediğin | Dokun (sırayla) |
+|---|---|
+| **Deterministik sorgu aracı** (puantaj kalıbı; rapor/analiz için tercih edilen yol) | 1) GAS `modules/sheets/<x>_tools.js` (salt okuma, sınırlı çıktı) 2) `web_app.js` handler tablosu 3) `mcp_bridge.GAS_ACTION_NAMES` (+ uzun sürerse `GAS_LONG_ACTIONS`) 4) Python `modules/conversations/<x>_tools.py` (declarations + prompt + şablon) 5) `agent_engine.chat` içinde `function_declarations` + `elif name == ...` dağıtımı (R4) 6) GAS testi `gas_project/tests/` + `tests/api/` 7) `npm test` + `deploy.ps1` |
+| **Analiz betiği** (hafızaya ölçülmüş gerçek) | `gas_project/src/modules/sheets/analysis_scripts.js` + `monitoring/analysis_scripts.py` (`SCRIPT_CATALOG`, `SCRIPT_VERSION` ↑) + test; fikir bağlamı `capability_coverage` kataloğu otomatik görür |
+| **Arka plan iş türü** | `worker.py` işleyici sözlüğü + `discovery_session.py` (gün sınırı/aralık) + `api/routes/admin.py` iş türü listeleri (`/admin/runs` filtreleri, ~satır 208) + `tests/planning/` |
+| **Rapor çıktısı** (Sheet/Doc) | GAS `drive/outputs.js` (`create_analysis_*`: ≤5 sekme, 1000 sat./50 sütun, 50.000 hücre; belge ≤50.000 karakter); Python tarafı `send_internal_email`/araç; paylaşım kuralı Anayasa'da |
+| **Zamanlanmış rapor / bildirim** | Zamanlayıcı Python'da (`modules/work/reminder_scheduler.py` kalıbı; GAS trigger/polling yok); alıcı kişi defterinden; kritik uyarı `ESCALATION_PROTOCOL` + `notify_*` (`agent_engine`); `modules/reports` henüz yok — açılacaksa burada |
+| **Yeni playbook/yetenek** | `AgentCapabilityStore` + `record_agent_capability`; admin etkinleştirir; kod gerekmez |
+| **Yeni AI sağlayıcı/model** | `adapters/<sağlayıcı>/` + `provider_model_router.py` + `ai_provider_settings` + `.env` allowlist |
+| **Yeni HTTP ucu** | `api/routes/<x>.py` + `api/routes/__init__.py` kaydı + `schemas/` + admin ise `require_admin` + `tests/api/` |
+| **Yeni tablo (DB)** | Store içinde veya `schema.py`'de `CREATE TABLE IF NOT EXISTS`; mevcut tabloya sütun = elle `ALTER` (R5) |
+
+**Genişlemeyi zorlaştıran yerler** (düzeltme önerileri Geliştirme notlarında): `agent_engine.chat()` tek metot içinde araç bildirimi+dağıtım (R4); şema dağınıklığı (R5); aynı özelliğin API lifespan'ı ve worker'da iki kopya kurulması (`NightlyImprovementWorker` iki yerde oluşturulur: `api/services.py` ve `worker.py`, parametreleri farklı).
+
+## Tablo şekilleri: puantaj ve mesai matrisi (özet)
+
+- `Mesai_Puantaj` (mesai saati) ve `IdariKadro` (gün puantajı) matristir: başlık satırı 1, A–L statik, **M'den itibaren tarih sütunları** (~500, ~1.000'e büyüyecek; ~350 personel); `PUANTAJ` uzun tablosu ayrı rapordur (~35 bin satır). Düzen koda gömülmez, başlık desenine göre her keşifte bulunur; `matrixLayout` ada bağlıdır ve **sohbet ajanı kullandığı için silinmez**.
+- Puantaj/mesai sorusu: model hesaplamaz; `puantaj_aggregate|person|describe` (GAS `sheets.attendance.*`) hesaplar, **yanıt metnini Python şablonu yazar**; yalnızca ad-soyad ve DFN dönebilir. Tam metin (okuma bütçesi, artımlı okuma, ölçümler): [server/AGENT.md](server/AGENT.md) "Tablo şekilleri".
+
+## Riskli noktalar (doğrulandı 2026-12-08)
+
+| # | Risk | Kanıt | Durum / öneri |
+|---|---|---|---|
+| R1 | **Sır sızıntısı**: `.env.example` içinde gerçek görünümlü `GAS_LOG_SECRET_KEY` değeri commit `e82165b`'de repoda ve `origin` GitHub'a push edilmiş olabilir; çalışma kopyasında ayrıca `GAS_SECRET_KEY` doldurulmuş (commit edilmedi) | `git log -S`, `git diff .env.example` | **Operatör**: anahtarları döndür (GAS script property + `.env`), `.env.example`'ı boş şablona çevir, geçmiş temizliğini sen karar ver. Değerleri belgeye yazma |
+| R2 | **Fikir dosyaları kod tarafından görülmüyor**: `IDEA_FILE_PATTERN` yalnızca `…-NN-review.md` kabul eder; `fikir-tekillestir` skill'i birleşenleri `…-NNN-adet[-N].md` adlandırıyor; diskte 20 dosya var, 20'si `-adet`, eşleşen 0 | `development_backlog.py:14`, store `open_count()==0` | Açık. Gece değerlendirmesi, `/development-ideas`, `/review-plan-feed` ve fikir sıra numarası bu dosyaları yok sayar; ya desen `-adet`'i kabul etmeli ya skill adlandırmayı değiştirmeli (karar operatörün) |
+| R3 | **GAS_Log'a yetkisiz yazma**: `doPost` `finally`'de yetkiden bağımsız log satırı yazar; 5000 satırda en eski 1000 silinir; `action`/`requestId` uzunluğu sınırsız | `web_app.js` (`writeGasLog_`), ponytail #1 | Açık. Düzeltme: yetki geçince yaz, 80 karakter sınır (`docs/ponytail_review_2026-12-04.md`) |
+| R4 | **`AgentEngine` tanrı nesnesi**: 4145 satır; `chat()` ≈ 1650 satır, araç bildirimleri (~2668–3231) ve `elif` dağıtımı (~3321–4000) satır içi; sohbet+e-posta+keşif incelemesi+fikir üretimi aynı sınıfta | `agent_engine.py` | Genişlemenin ana darboğazı; "araç kayıt defteri" önerisi aşağıda |
+| R5 | **Şema tek yerde değil**: `schema.py` 14 tablo kurar; ~28 tablo store'ların kendi `CREATE TABLE IF NOT EXISTS`'ında (`admin_registry`, `scheduled_mail`, `sheet_discovery`, `system_monitor`, `reminder_scheduler`, `ai_exchange_log` …). Eski belgeler "tek şema" diyordu | `grep CREATE TABLE` | Belgeler düzeltildi; sütun ekleme elle `ALTER`, bütün tablo envanteri `server/AGENT.md` |
+| R6 | **Retention yok**: `ai_exchanges` (mail başına ~1 MB; araç döngüsü konuşmayı yeniden gönderir) ve `api_response_logs` sınırsız büyür; DB şu an 85 MB; admin `/admin/runs/{id}/exchanges` limitsiz döner | `ai_exchange_log.py`, ponytail #4 | Açık (operatörün geçici kararı). Zamanlamayı genişletmeden önce tablo boyutlarını ölç |
+| R7 | **Gece otomatik keşif/fikir bakım olmadan başlar**: `off_hours` tek başına `ideaEnabled/discoveryEnabled`'i true yapar; README bunu bilinçli davranış diye anlatıyor, ponytail #6 istenmeyen sayıyor | `maintenance_mode.py` (`off_hours`), `discovery_session.py` | **Operatör niyeti belirsiz** (README ↔ ponytail çelişiyor); karar al, sonra tek tarafı düzelt |
+| R8 | **Run kaydı ve posta sayacı**: yeniden denenen iş `INSERT OR REPLACE` ile ilk hata kaydını ezer (`run_id=item.id`); posta yanıt üretimi 2 hatada kalıcı `NEEDS_REVIEW` (zaman penceresi yok) | `worker.py:75`, `ai_exchange_log.py:182`, `scheduled_mail.py:1199`, ponytail #2,#5 | Açık. Ponytail #3, #7, #8 bu oturumda **doğrulanmadı** |
+| R9 | **GAS testi kırık**: `registered_sheets.test.js` "date-header summary distinguishes a blank future header…" (0 !== 1). `deploy.ps1` testi çalıştırmaz; kural "dağıtmadan önce `npm test`" elle uygulanır | `npm test` 2026-12-08 | Açık; neden araştırılmadı. Bu test kırmızıyken deploy etme ya da önce düzelt |
+| R10 | **clasp oturumu ~24 saatte düşer**; kalıcı çözüm yok | `gas_project/AGENT.md` | Operatör `clasp login`; hesap haritası `~/.clasp-accounts` |
+| R11 | **Canlı prompt'a giren yönergeler koddan kayabilir** (`CONSTITUTION`, `CAPABILITIES_GAS`, `ESCALATION_PROTOCOL`, `MEMORY_LOG.md`). 2026-12-08'de düzeltildi: gece incelemesi 19:00/Gemini, CSV+pandas satırı, `core_*.js` atfı. Bilerek kalan: "GAS kod değiştirme etkin değil" bölümü (sohbet ajanı için doğru). README'deki "09:00–18:00" hâlâ eski (kod 08–18, öğle arası hariç) | `directives/`, `agent_engine.py:432` | Bu dosyalardaki her düzenleme çalışan ajanı anında etkiler; kodla çelişen satırı koda göre düzelt ve `directives/AGENT.md` listesini güncelle |
+| R12 | **Admin kimliği tek sabit IP** (`ADMIN_IP`): cihazın IP'si değişirse (DHCP) panel kilitlenir; paylaşılan IP'de herkes admin olur | `admin_access.py` | Kabul edilmiş tasarım; kullanıcı hesapları Roadmap Faz 5 |
+| R13 | **GAS geniş yetki**: anonim Web App + `drive`, `mail.google.com`, `documents`, `spreadsheets`, `script.scriptapp` kapsamları; tek paylaşılan secret ile korunur | `appsscript.json` | Kabul edilmiş; kapsamı genişletme, yazma kodunu yalnızca `drive/outputs.js`, `scheduler/`, `system/gas_log.js`'te tut |
+| R14 | **Eşleşen sabitler iki dilde**: GAS `PROFILE_BATCH_MAX_CELLS` ↔ Python `PROFILE_BATCH_MAX_CELLS`; `SCRIPT_VERSION` ↔ `analysis_scripts.js`; `GAS_ACTION_NAMES` ↔ `web_app.js` işleyici tablosu; `tests/integrations/test_gas_contract.py` bunları kısmen korur | kod | Değişirken ikisini birlikte güncelle; önce GAS deploy |
+| R15 | **Belge borcu**: README `cd .\kurumsal-ajan-mvp` yolları ve eski anlatım (`kurumsal-ajan-mvp/.env.example`); `roadmap_phases.md` "SQLite geliştirme kuyruğu" ifadesi | belge | README gövdesi bu oturumda yeniden yazılmadı; yalnızca roadmap ve mimari plan senkronlandı |
+
+## Geliştirme notları ve fikirleri (yapılmadı)
+
+Öncelik sırası önerisi: **R1 → R2 → R3 → R4 → başlık-direnci → aşama 4**.
+
+- [ ] **R1 sır döndürme** — yalnızca operatör yapabilir (script property). Ardından `.env.example` temizliği.
+- [ ] **R2 fikir dosyası adı uyumu** — seçenek A: `IDEA_FILE_PATTERN`'a `-adet(-N)?` ekle (store `add_idea` sıra hesabı ve `ID` biçimi buna göre test edilmeli); seçenek B: skill'i `-review` adına döndür. Uygulamadan önce `tests/planning/test_development_backlog.py` desenleri incelenmeli.
+- [ ] **Başlık-direnci** (operatör kararı 2026-12-08): `headerCompleteness`/`incompleteHeaderTabs` fikir üretimi bağlamından ve `quality_finding`/değerlendirme sinyallerinden çıkarılmalı; fikir promptlarına "başlık eksikliği hata değildir" kuralı eklenmeli; `merge_clusters.py` zaten bu ilkeyi küme açıklamasına yazıyor. Uygulama bir sonraki ajan geliştirme seansında.
+- [ ] **Araç kayıt defteri (R4)** — `puantaj_tools.py` şablonunu genelle: her araç (bildirim + işleyici + `public_user` kuralı + prompt) tek modülde, `chat()` yalnızca kayıt defterini dolaşsın. Davranış değişmeden, araç araç taşı; her adımda `tests/conversations` + `tests/api/test_puantaj_tools.py`.
+- [ ] **Aşama 4**: chat/mail'de `knowledge_notes` sorgusu. Not: `hint` ve `analysis:*` zaten kaynak aramasında geliyor (`_bounded_sheet_agent_context`); eksik olan serbest sorgu/derinlik katmanı (`relationships`, `quality_finding`) kullanımı. Aşama 5: MVP denemesi (migration temizliği tamam).
+- [ ] **Rapor ve bildirim katmanı** (nihai hedef): zamanlanmış rapor talebi (roadmap örnek talebi: pazartesi 08:30 geciken işler özeti), rapor şablonları, birim bazlı alıcı yönlendirme. Önce deterministik araç + `create_analysis_*` çıktısı, sonra zamanlayıcı; `modules/reports/` bu iş için açılabilir.
+- [ ] **Retention/redaksiyon** (R6): `ai_exchanges` yalnızca yeni mesajları sakla veya 30 gün sil; `exchanges` ucuna `limit`.
+- [ ] **Ponytail #1, #2, #5, #6** (R3, R8, R7) — `docs/ponytail_review_2026-12-04.md`; #3, #7, #8 önce doğrula.
+- [ ] **Şema birleştirme** (R5): store'ların `CREATE TABLE`'larını `schema.py`'ye toplamak veya (daha ucuz) tablo envanterini `server/AGENT.md`'de güncel tutmak.
+- [ ] **Çift kurulum** (`NightlyImprovementWorker` API'de ve worker'da): hangisinin gerçekten çalıştığını/ikisinin gerekliliğini doğrula (doğrulanmadı).
+- [ ] **Kullanıcı hesapları/RBAC** (roadmap Faz 5), **kalıcı clasp kimlik doğrulaması** (R10), **Claude ile ajan-yazımı GAS betikleri** (Faz 4; yetki ayrıca açılır).
+- [ ] `.claude/` (skill'ler) şu an izlenmiyor (`git status` ?? ); commit edilip edilmeyeceği operatör kararı.
+
+## Karar kayıtları
+
+- **Tek SQLite** (2026-11-30): modül başına ayrı DB yok; eski DB'ler uzlaştırılıp silindi. Veri taşıma = açık migration + doğrulama.
+- **Migration dizini kaldırıldı** (2026-12-04): şema `CREATE TABLE IF NOT EXISTS`; üretim öncesi sıfırdan kurulum varsayımı (`docs/architecture-plan.md`).
+- **Modüler monolit** (mimari plan): mikroservis ve boş adapter yok; kuyruk/DB gerekirse PostgreSQL + harici kuyruğa taşınır (açık genişleme noktası: `platform/queue`).
+- **Arka plan = Gemini-only** (2026-12-04): ücretli sağlayıcıda token yakmamak için sessiz Claude düşüşü yok; arka plan giriş noktaları `ensure_ai_available()` çağırır, `ensure_claude_available()` yalnızca posta taslağında.
+- **GAS tek proje, `dynamic/` yok** (2026-12-04): kalıcı modüller; yeni yetenek = kod + test + deploy.
+- **Puantaj deterministik** (2026-12-08): model veriyi okuyup yorumlamaz; araç hesaplar, Python şablonu yazar.
+- **Fikir kayıtları Markdown** (operatör): SQLite'a yazılmaz; dosya durum+değerlendirme için tek kaynak.
+- **Tablo başlıkları kalite sinyali değil** (operatör, 2026-12-08): bkz. "Tablo gerçeği".
+- **Neden `matrixLayout` silinmez**: profil kullanmasa da sohbet ajanı tarih sütunu aralığı için kullanıyor.
+
+## Değişiklik günlüğü
+
+- 2026-12-08 — **belge kodla senkronlandı**: kök ve alt `AGENT.md` dosyaları şablona göre yeniden kuruldu; "tek şema" iddiası, "Anthropic-only adapter" tanımı, İngilizce/Türkçe karışımı, eksik süreç modeli, eksik riskler düzeltildi; `docs/architecture-plan.md`'e "Gerçekleşen durum", `roadmap_phases.md`'ye düzeltmeler eklendi. Koda dokunulmadı. Canlı: —
+- 2026-12-08 `58a2868` — Puantaj deterministik GAS araçları, Gemini model geçişi, yönlendirme kuralları.
+- 2026-12-04 `4b14f70`…`e82165b` (7 commit) — GAS yetenek özeti/`dynamic/` kaldırma, sütun şeridi + artımlı profil + analiz betikleri, admin panel ayrımı/hafıza kartı, migration → tek şema, merkezi AI/GAS kayıt + Gemini-only keşif + bilgi notları (aşama 0–3).
+- 2026-12-02/03 (`04b0f61`…`301ff58`) — Gemini→Claude geçişi, çoklu sağlayıcı yönlendirme, audit/plan görünürlüğü. 2026-11-30 — modül-özel DB'ler ana DB'ye uzlaştırıldı.
+
+## Derin referans — yalnızca ilgili konuda çalışırken oku
+
+- `server/AGENT.md`: tablo envanteri, iş türleri ve kotalar, keşif/profil planı, posta işleme sınırları, canlı test yöntemi, bilgi notu derinlik katmanları.
+- `gas_project/AGENT.md`: action haritası, yeni action reçetesi, deploy/clasp, analiz betiği ve puantaj sözleşmeleri.
+- [README.md](README.md): kurulum, çalıştırma, güvenlik duvarı, e-posta ve GAS davranışı (tarihli ve yer yer eski; kodla doğrula).
+- [docs/architecture-plan.md](docs/architecture-plan.md): hedef mimari ve gerçekleşen durum tablosu. [roadmap_phases.md](roadmap_phases.md): faz listesi (onay değildir). [docs/ponytail_review_2026-12-04.md](docs/ponytail_review_2026-12-04.md): açık inceleme bulguları.
+- `directives/`: canlı politika ve prompt kaynakları.
+
+## Bu dosyayı ne zaman güncelle
+
+- Süreç/zamanlayıcı/iş türü/kota/tablo, erişim ve veri izni, posta/yayın politikası veya GAS action değişince ilgili kuralı **ve** alt rehberi eşleştir.
+- Risk çözülünce silme: ~~üstünü çiz~~ **DÜZELTİLDİ (tarih)** + günlüğe tek satır; yeni risk bulunca R-numarası ver.
+- Yeni modül/dizin eklenince Görev tablosunu, Genişletme rehberini ve sahip dizindeki rehberi güncelle; `workspace/` içine rehber koyma.
+- Kozmetik/CSS/metin değişiklikleri belgeyi etkilemez. Kod ile çelişirse kodu doğru say, belgeyi düzelt, günlüğe `belge kodla senkronlandı` satırı ekle.
+- "Son doğrulama" tarihini yalnızca gerçekten doğruladıysan yükselt.
+
+## Kendini geliştirme protokolü (oturum sonu)
+
+1. Bu oturumda öğrendiğin pahalı bilgiyi (gizli bağımlılık, yanlış teşhis, operatör kararı) ilgili bölüme ekle; kodu okuyunca 10 saniyede anlaşılanı yazma.
+2. Riskler: yeni bulgu ekle, çözüleni çiz, doğrulanmayanı etiketle.
+3. Geliştirme notları: yapılanı işaretle (`[x]` + tarih), yeni fikri ekle, önceliği güncelle.
+4. Günlüğe tek satır (tarih · ne · dosyalar · canlı mı).
+5. Dosya ~30 KB'ı aşarsa (katı sınır değil, bölme işareti): tarihçeyi "Derin referans"a veya alt `AGENT.md`'ye taşı; TL;DR + Görev tablosu + Riskler üstte kalmalı.

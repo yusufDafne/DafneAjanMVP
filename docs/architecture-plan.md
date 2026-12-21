@@ -1,5 +1,25 @@
 # Nora server ve Apps Script mimarisi
 
+## Gerçekleşen durum (2026-12-08, kodla doğrulandı)
+
+Bu belge **hedef planı** ve alınan kararların gerekçesini anlatır; aşağıdaki bölümler planlanan ağacı gösterir, fiili ağaç değildir. Güncel yerleşim ve kurallar için kök [AGENT.md](../AGENT.md), [server/AGENT.md](../server/AGENT.md), [gas_project/AGENT.md](../gas_project/AGENT.md) esas alınır. Kod ile bu belge çelişirse kod doğrudur.
+
+| Planlanan | Fiili durum |
+|---|---|
+| `modules/sources/`, `modules/reports/` | **Yok.** Kaynak kataloğu işi `administration/admin_registry.py` (`spreadsheet_sources`) + `monitoring/` içinde; rapor/analiz çıktısı GAS `drive/outputs.js` + sohbet araçları. `reports/` rapor/bildirim hedefi için açılabilir |
+| `adapters/windows/` | Yok; Windows entegrasyonu `server/*.ps1` (Görev Zamanlayıcı görevleri `KurumsalAjanFastAPI`, `KurumsalAjanWorker`) |
+| `adapters/claude/` yalnız | Bunun yanında `adapters/gemini/` ve `adapters/provider_model_router.py` (çok sağlayıcı yönlendirme); arka plan Gemini-only |
+| `platform/auth/`, `platform/observability/` | Neredeyse boş (`auth/request_context.py` 7 satır, `observability/` boş); yetki `api/dependencies.py` + `administration/admin_access.py` (sabit admin IP); günlük `platform/operation_log.py` + `platform/ai_exchange_log.py` |
+| "Tek şema/sürümlü migration" | Migration dizini kaldırıldı (2026-12-04); tablolar `platform/database/schema.py` (14) **ve** store'ların kendi `CREATE TABLE IF NOT EXISTS`'ında (~28) kurulur |
+| `tests/unit|integration|contract|end_to_end` | Modül dizinleri: `tests/api|administration|contacts|conversations|mail|monitoring|planning|work|integrations` (pytest 353 geçer) |
+| "Modüller birbirinin iç fonksiyonlarına erişmez" | Uygulanmıyor: `agent_engine.py` (4145 sat.) çoğu modülün store'unu doğrudan içe aktarır; sohbet+posta+keşif incelemesi+fikir üretimi tek sınıfta (kök R4) |
+| API/scheduler/worker ayrı süreçler | Kısmen: iki süreç var — API (lifespan'da 5 arka plan görevi) ve worker (kuyruk + hatırlatma); ikisi aynı SQLite'ı paylaşır |
+| GAS `platform/` (authentication/response/validation) | **Yok**; doğrulama/zarf `entrypoints/web_app.js` içinde satır içi; ek olarak `modules/system/gas_log.js` var |
+| GAS `tests/unit|contract` | `gas_project/tests/drive|gmail|sheets|scheduler|system` + `helpers/` |
+| Kuyruk: öncelik, lease, idempotency, iptal, onay | Öncelik/lease/deneme/iptal/onay var; idempotency anahtarı ve "etkileşimli sohbet ayrı kapasite sınıfı" belgedeki gibi değil (doğrulanmadı) |
+
+Planın "geriye dönük uyumluluk yok / üretim öncesi" varsayımı artık **kısmen geçersiz**: `workspace/nora.sqlite3` gerçek kullanım verisi (posta gövdeleri, AI kayıtları, kayıt defteri) içeriyor; şema değişiklikleri için kök `AGENT.md` R5/R6'ya bak.
+
 ## Mimari kararı
 
 Bu çalışma üretim öncesi mimari yenileme olarak ele alınacaktır. Plan, veritabanı

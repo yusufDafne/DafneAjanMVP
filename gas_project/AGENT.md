@@ -1,23 +1,96 @@
-# Apps Script dağıtım notları
+# gas_project/AGENT.md — Apps Script geçidi (GAS)
 
-Bu rehber `gas_project/` içindir; üst güvenlik ve veri kuralları [../AGENT.md](../AGENT.md)'dedir.
+> Son doğrulama: 2026-12-08 · Sınıf: M/L · scriptId `1I9oUCngwsWeVL-DhdCfHvWQWfjyljQCMVzGhT05hRriW-HIgAeVxAL-o` (`.clasp.json`, `deploy.ps1` doğrular) · Test: `npm test` 64 geçti / **1 kaldı** (R9)
+> Bu dosya yalnızca `gas_project/` için geçerlidir; veri/güvenlik kuralları ve riskler [../AGENT.md](../AGENT.md)'dedir. Kod doğrudur.
 
-- **EN KRİTİK KURAL:** Nora, kendi oluşturduğu dosyalar (Nora çıktı klasöründeki analiz Sheet/Doc'ları, yönetim ve log Sheet'leri) dışında kullanıcıların Sheet'lerine veya diğer Drive dosyalarına **asla yazma yapmaz** (`setValue(s)`, `appendRow`, `deleteRows`, `insertSheet`, `setName`, `setFormula`, `moveTo`, `setTrashed`, paylaşım vb.). Kullanıcı Sheet'lerine erişim yalnızca okumadır. Bu kuralı gevşeten, yazma yolu açan veya kullanıcı dosyası ID'si alan yeni action/araç eklenmez; yazma yapan her kod yalnızca Nora'nın kendi oluşturduğu dosyayı hedefleyebilmelidir.
-- `.clasp.json`, tüm iç içe `.js` kaynakları içeren tek `src/` kökü ve `deploy.ps1` aynı Apps Script projesi/dağıtım akışının parçalarıdır. Tek script ID, manifest ve global scope'u; mevcut Web App deployment ID'sini sabit tut.
-- Değişiklik öncesi `src/appsscript.json`, `CAPABILITIES_GAS.md`, `CONSTITUTION.md` ve ilgili `src/` dosyasını oku; kapsamın dışındaki GAS araçlarına erişim ekleme.
-- Var olan Drive dosyalarını değiştirme. Yalnızca kayıtlı içerik allowlist'indeki tam Spreadsheet ID'ler `sheet_inspect_by_id`, metadata ve okuma araçlarıyla açılabilir. Diğer dosyalar için Drive adı araması serbesttir ancak sonuç yalnızca dosya adlarını içerebilir; ID, metadata, sekme veya içerik kullanıcıya döndürülmez. Admin worker'ın `drive.shared_drives.list` ve `drive.inventory.page` keşfi, dosya adları/türleri/konum kimlikleri/değişiklik zamanları gibi metadatayı yalnızca iç SQLite envanterine kaydeder; dosya içeriğini açmaz ve dosyayı içerik allowlist'ine eklemez. Yeni analiz çıktılarını yalnızca sabit Nora çıktı klasöründe oluştur; paylaşım için açık kullanıcı isteği ve sunucu tarafında kişi defteri doğrulaması zorunludur. Gmail gönderimi yalnızca sunucu tarafından doğrulanmış alıcı ve isteklerle yapılır; Apps Script yalnızca `@dafneconstruction.com` adreslerine izin verir.
-- Drive envanteri yalnızca Web App'i deploy eden Google hesabının görebildiği My Drive ve Shared Drive öğelerini kapsar; domain genelinde yönetici erişimi varsayma. Envanter için `appsscript.json` içindeki Advanced Drive API v3 hizmeti ve ilgili Google Cloud projesinde Drive API etkin olmalıdır. İlk kullanımda Apps Script yeniden yetkilendirme isteyebilir. `deploy.ps1` mevcut Web App deployment'ını günceller; geliştirme (agentic) oturumlarında operatör onayı beklemeden çalıştırılabilir (aşağıdaki dağıtım maddesine bak).
-- Genel Sheet metadata'sı stabil tab `sheetId`, gerçek kullanılan satır/sütun sayısı ve Drive `modifiedAt` bilgisini taşır. `IdariKadro` ve `Mesai_Puantaj` sekmelerinde `matrixLayout` bulunur: başlık satırı 1, veri satırı 2, ilk 12 kolon statik alanlar ve tarih kolonları M'den başlar (adla bağlı eski metadata; profil artık kullanmaz, tarih serisini başlık desenine göre Python tarafı bulur, bkz. [../AGENT.md](../AGENT.md) "Tablo şekilleri"). `sheet_profile_batch` `startColumn`/`columnCount` ile sütun şeridi okur (en çok 2.000 sütun, satır×sütun ≤ 250.000 hücre, 5.000 satır); parametresiz çağrı eski davranışı (ilk 100 sütun) korur ve `timingMs` döndürür. Bu iki sekmede generic `headers` yalnızca ilk 12 kolonu döndürür; tarih başlıklarını tek tek metadata'ya ekleme, `sheet_get_date_summary` kullan. Metadata üretirken range-level korumaları tek tek tarama; büyük/korumalı tablolarda bu çağrı çok yavaşlayabilir ve kaynak keşfi için gerekli değildir. `sheet_export_csv` isteği `maxCells`/`maxCharacters` sınırı verirse değerleri GAS tarafında, hücreleri okumadan önce doğrula ve aşımda açık hata üret. Kaynak kimliği veya dosya adı koda eklenmez.
-- Tüm Web App yanıtları `{version, requestId, status, body, error}` zarfını kullanır. Başarıda `status: "ok"`, sonuç `body` içinde ve `error: null`; hatada `status: "error"`, `body: null` ve `{code, type, message}` alanlı `error` döner. Python istemcisi geçiş süresince eski dağıtımlardaki `data` alanını da okuyabilir.
-- GAS yanıt zarfları Python sunucusunun yerel SQLite veritabanında tam gövde olarak 60 gün saklanır. İstek içeriği bu kayıt tablosuna yazılmaz; yanıtlar Gmail veya Sheet içeriği taşıyabileceğinden tabloyu genel operasyon olaylarıyla veya kullanıcıya açık loglarla birleştirme.
-- Gmail history retrieval is limited to the exact queued message's `threadId`; do not search Gmail for prior messages. Return at most 8 preceding messages, keep chronological order, omit the current message from history, and expose bodies only for internal senders. Thread-history failure must not discard an available current message. Replies must target that message and the same thread. Reply-all is allowed only after the server and GAS both validate the original To/Cc and thread participants as permitted internal recipients, excluding Nora's own addresses; external or unverifiable participants must not receive an automatic reply. Validate the internal-recipient allowlist and reply target; no manual approval flag or token is used.
-- Analiz betikleri (`src/modules/sheets/analysis_scripts.js`, `sheets.matrix_summary` / `sheets.long_table_summary`): salt okuma, çağrı başına en çok 1.000.000 hücre (aşımda açık hata, değer okunmadan). Ham hücre döndürme: yalnızca sayı, aralık, toplam ve kısa kod sıklığı (matriste ≤8 karakter, uzun tabloda yalnızca ≤20 çeşitli sütunlarda ≤20 karakter, en az 3 tekrar); kişi adı gibi serbest metin sonuca girmez. Yeni betik eklerken aynı sözleşmeyi koru, Python tarafındaki `SCRIPT_VERSION`'ı (`monitoring/analysis_scripts.py`) yükselt ve `tests/sheets/analysis_scripts.test.js` benzeri test yaz. Ölçüm: 400×499 matris ≈12 sn, 30.592×18 uzun tablo ≈46 sn (Python tarafında 180 sn zaman aşımı).
-- **Puantaj sorguları (`src/modules/sheets/attendance_tools.js`, `sheets.attendance.describe|aggregate|person`):** salt okuma, deterministik; model sayı hesaplamaz, yalnızca araç ve parametre seçer, yanıt metnini Python şablonu yazar (`conversations/puantaj_tools.py`). `measure` yalnızca `overtime_hours` (`Mesai_Puantaj`) ve `attendance_days` (`IdariKadro`); sekme adı yalnızca `ATTENDANCE_MEASURES`'ta tutulur, spreadsheet ID koda girmez. Dönem (`today`, `month:YYYY-MM`, `range:A..B` …) script saat diliminde (`Europe/Istanbul`) çözülür ve sonuçta `periodResolved` ile `dataThroughDate` döner; gelecek tarihli boş sütunlar sayılmaz. **Analiz betiklerindeki 'kişi adı sonuca girmez' kuralının tek istisnası:** bu üç action ad-soyad ve DFN döndürebilir; T.C., sigorta tarihi ve diğer statik alanlar asla dönmez, filtre başlıkları `ATTENDANCE_FILTER_HEADERS` ile sınırlıdır. Kişi eşleşmesi belirsizse tahmin edilmez, adaylar döner. Yeni measure eklerken `tests/sheets/attendance_tools.test.js` ve Python `tests/api/test_puantaj_tools.py` güncellenir.
-- **Dağıtım izni (operatör, 2026-12-04):** `deploy.ps1` agentic geliştirme oturumlarına bağlanmıştır; bu oturumlarda `clasp push` ve mevcut deployment güncellemesi ayrıca onay istemeden yapılabilir, çünkü GAS projesi ajanın kendi optimizasyon alanıdır. İleride ajanın kendisi de ihtiyacı için betik yazıp yerleştirecek, dağıtacak ve kullanacak. Bugünkü arka plan modeli bunu yapmaz; çalışma zamanı ajanına bu yetkiyi ayrıca operatör verir. Yeni deployment oluşturma, script/deployment ID değiştirme ve script property ayarlama izin dışıdır. Dağıtımdan önce `npm test`'i çalıştır; yazma yolu açan hiçbir değişiklik dağıtılmaz. Dağıtım şemayı veya limitleri değiştiriyorsa Python tarafındaki eşleşen sabitleri birlikte güncelle (örn. profil batch sınırı) ve sırayı önce GAS, sonra Python yapılandırması olarak izle.
-- Bu cihazdaki clasp oturumu yaklaşık 24 saatte bir yenilenmelidir. Kimlik doğrulama nedeniyle clasp işlemi başarısız olursa, operatörden `clasp login` çalıştırıp tarayıcıda ilgili Google hesabına yeniden giriş yapmasını iste; sonra işlemi tekrar dene. Kalıcı bir kimlik doğrulama çözümü henüz yoktur ve ayrıca planlanacaktır.
-- GAS kaynak testleri Node tabanlıdır; `npm test` ile aynı global scope altında çalıştır. Python sunucusunu başlatma.
-- GAS testlerini `tests/drive/`, `tests/gmail/`, `tests/sheets/` ve `tests/scheduler/` altında modüle göre tut; ortak kaynak yükleyicisi `tests/helpers/` dizininde kalır.
-- `doPost` writes metadata-only rows to the `GAS_Log` sheet when the script property `GAS_LOG_SPREADSHEET_ID` is set; `system.logs.read` is the only action allowed with `GAS_LOG_SECRET_KEY` (script property, same value as the server `.env`). Without the spreadsheet property logging is a no-op. Set both properties in the Apps Script editor; the agent cannot set script properties.
-- The operator pre-approved `clasp push`/deploy for this logging change, but the clasp login must be valid (`clasp login` by the operator, about every 24 hours) before the agent can run `gas_project/deploy.ps1`.
-- clasp credentials are per directory: in PowerShell run `. "$HOME\.clasp-accounts\clasp-functions.ps1"` first (it wraps `clasp` with `--auth` for the account mapped in `~/.clasp-accounts/map.json`), then run `gas_project\deploy.ps1` from that same session. Plain `clasp login` writes `~/.clasprc.json`, which this setup does not use.
+## TL;DR
 
+- **Tek Apps Script projesi, tek Web App deployment, tek global scope**: `src/` altındaki iç içe `.js` dosyaları clasp ile `SERVER_JS` olarak yüklenir; klasörler yalnızca düzendir (güvenlik/izolasyon sağlamaz, fonksiyon adları çakışabilir).
+- Giriş noktası `entrypoints/web_app.js` → `doPost` → `handleGatewayPost_`: `{version:1, action, requestId, secret, params}` doğrular, handler tablosundan çağırır; yanıt `{version, requestId, status, body, error}`.
+- Web App anonim (`ANYONE_ANONYMOUS`), `executeAs: USER_DEPLOYING`; korunma yalnızca `GAS_SECRET_KEY` (script property). Log okuma ayrı `GAS_LOG_SECRET_KEY` ile.
+- **EN KRİTİK KURAL:** Nora kendi oluşturduğu dosyalar (çıktı klasöründeki analiz Sheet/Doc'ları, yönetim ve log Sheet'leri) dışında kullanıcı Sheet/Drive dosyalarına **asla yazmaz** (`setValue(s)`, `appendRow`, `deleteRows`, `insertSheet`, `setName`, `setFormula`, `moveTo`, `setTrashed`, paylaşım vb.). Bu kuralı gevşeten, yazma yolu açan veya kullanıcı dosyası ID'si alan action/araç eklenmez.
+- Yazma kodu bugün yalnızca `modules/drive/outputs.js` (Nora çıktı klasörü), `modules/scheduler/` (yönetim sayfaları, trigger) ve `modules/system/gas_log.js`'te bulunur; yeni yazma kodunu başka yere koyma.
+- Dağıtmadan önce `npm test` (kırmızıyken deploy etme); dağıtım **mevcut** deployment'ı günceller, yeni deployment/ID/script property izin dışı.
+
+## Görev → bakılacak yer
+
+| İş | Önce bak | Dikkat |
+|---|---|---|
+| Yeni action ekle | `src/modules/<alan>/…js` + `entrypoints/web_app.js` handler tablosu + Python `mcp_bridge.GAS_ACTION_NAMES` | Aşağıdaki "Yeni action reçetesi" |
+| Sheet metadata/profil/okuma | `modules/sheets/sheet_tools.js` | Allowlist: `assertApprovedSpreadsheet`; kaynak ID/dosya adı koda girmez |
+| Analiz betiği (özet, ham hücresiz) | `modules/sheets/analysis_scripts.js` | `SCRIPT_VERSION` Python'da yükselt |
+| Puantaj/mesai sorgusu | `modules/sheets/attendance_tools.js` | `ATTENDANCE_MEASURES` sekme adını tutar; model sayı hesaplamaz |
+| Analiz çıktısı (Sheet/Doc) | `modules/drive/outputs.js` | Yalnızca sabit çıktı klasörü; formül/kapsam sınırları |
+| Drive ad araması / envanter | `modules/drive/search.js`, `inventory.js` | Arama yalnızca ad döndürür; envanter yalnızca metadata |
+| Gmail | `modules/gmail/gmail_tools.js` | Yalnızca `@dafneconstruction.com`; thread/alıcı doğrulaması |
+| Tablo satır uyarısı / trigger | `modules/scheduler/sheet_event_alerts.js`, `scheduler.js` | Tek paylaşılan `onEdit`, 20-trigger kotası, bildirimden sonra temizlik |
+| GAS günlüğü | `modules/system/gas_log.js` | R3: yetkisiz çağrı da satır yazıyor |
+| Deploy / clasp | `deploy.ps1`, `push.ps1`, aşağıdaki "Dağıtım" | clasp oturumu ~24 saatte düşer |
+
+## Action haritası (Python adı → GAS action → handler → dosya)
+
+`entrypoints/web_app.js` handler tablosu ile `mcp_bridge.GAS_ACTION_NAMES` birebir eşleşmelidir (`tests/integrations/test_gas_contract.py` kısmen korur).
+
+| Alan | Action'lar (handler) | Dosya |
+|---|---|---|
+| system | `system.ping` (`ping`), `system.logs.read` (`readGasLogs`) | `web_app.js`, `system/gas_log.js` |
+| drive | `drive.search_files`, `drive.shared_drives.list`, `drive.inventory.page`, `drive.analysis_spreadsheet.create`, `drive.analysis_document.create` | `drive/search.js`, `inventory.js`, `outputs.js` |
+| sheets (genel) | `sheets.metadata`, `sheets.profile_batch`, `sheets.inspect_by_id`, `sheets.read_range`, `sheets.date_summary`, `sheets.export_csv` | `sheets/sheet_tools.js` |
+| sheets (satın alma) | `sheets.procurement.latest`, `sheets.procurement.quality_summary` | `sheets/sheet_tools.js` |
+| sheets (analiz) | `sheets.matrix_summary`, `sheets.long_table_summary` | `sheets/analysis_scripts.js` |
+| sheets (puantaj) | `sheets.attendance.describe`, `.aggregate`, `.person` | `sheets/attendance_tools.js` |
+| monitor | `monitor.spreadsheets.list`, `monitor.sheet_scopes.list`, `monitor.sheet_scope.get` | `sheets/sheet_tools.js` |
+| gmail | `gmail.threads.search`, `gmail.inbox.search`, `gmail.messages.get`, `gmail.email.send` | `gmail/gmail_tools.js` |
+| scheduler | `scheduler.system_sheets.initialize`, `scheduler.master.disable`, `scheduler.sheet_alert.create|list|cancel` | `scheduler/scheduler.js`, `sheet_event_alerts.js` |
+
+## Çalışma kuralları
+
+- `.clasp.json`, tek `src/` kökü ve `deploy.ps1` aynı proje/dağıtım akışıdır: tek script ID, manifest ve global scope; mevcut Web App deployment ID'sini sabit tut.
+- Değişiklik öncesi `src/appsscript.json`, `directives/CAPABILITIES_GAS.md`, `directives/CONSTITUTION.md` ve ilgili `src/` dosyasını oku; kapsamın dışındaki GAS araçlarına erişim ekleme. OAuth kapsamlarını genişletmeden önce gerekçe ve operatör onayı (R13).
+- Var olan Drive dosyalarını değiştirme. Yalnızca kayıtlı içerik allowlist'indeki tam Spreadsheet ID'ler `sheet_inspect_by_id`, metadata ve okuma araçlarıyla açılır. Diğer dosyalarda Drive **ad** araması serbesttir, sonuç yalnızca ad içerir (ID/metadata/sekme/içerik dönmez). `drive.shared_drives.list` ve `drive.inventory.page` (admin worker keşfi) yalnızca metadata'yı (ad, tür, konum kimliği, değişiklik zamanı) iç SQLite envanterine kaydeder; içerik açmaz ve dosyayı allowlist'e eklemez. Yeni analiz çıktısı yalnızca sabit Nora çıktı klasöründe; paylaşım için açık kullanıcı isteği + sunucuda kişi defteri doğrulaması şart. Gmail gönderimi yalnızca sunucunun doğruladığı alıcı/isteklerle; GAS yalnızca `@dafneconstruction.com`'a izin verir.
+- Drive envanteri yalnızca Web App'i deploy eden hesabın görebildiği My Drive/Shared Drive öğelerini kapsar; alan geneli yönetici erişimi varsayma. Envanter için `appsscript.json`'da Advanced Drive API v3 ve ilgili Cloud projesinde Drive API etkin olmalı; ilk kullanımda yeniden yetkilendirme istenebilir.
+- Genel Sheet metadata'sı kararlı tab `sheetId`, gerçek kullanılan satır/sütun sayısı ve Drive `modifiedAt` taşır. `IdariKadro` ve `Mesai_Puantaj`'ta `matrixLayout` bulunur: başlık satırı 1, veri 2, ilk 12 sütun statik, tarih sütunları M'den (ada bağlı eski metadata; profil kullanmaz, sohbet ajanı kullanır — silme; bkz. kök "Tablo şekilleri"). `sheet_profile_batch` `startColumn`/`columnCount` ile sütun şeridi okur (en çok 2.000 sütun, satır×sütun ≤ 250.000, ≤5.000 satır); parametresiz çağrı eski davranışı (ilk 100 sütun) korur ve `timingMs` döndürür. Bu iki sekmede generic `headers` yalnızca ilk 12 sütunu döndürür; tarih başlıklarını tek tek metadata'ya ekleme, `sheet_get_date_summary` kullan. Metadata üretirken range-level korumaları tek tek tarama (büyük/korumalı tabloda çok yavaşlar; keşif için gerekmez). `sheet_export_csv` `maxCells`/`maxCharacters` verirse değerleri hücreleri okumadan **önce** doğrula ve aşımda açık hata üret. Kaynak kimliği veya dosya adı koda eklenmez.
+- Yanıt zarfı: başarıda `status:"ok"`, sonuç `body`, `error:null`; hatada `status:"error"`, `body:null`, `error:{code,type,message}`. Python istemcisi geçiş için eski `data` alanını da okuyabilir.
+- GAS yanıt zarfları Python sunucusunda tam gövde olarak 60 gün saklanır (`api_response_logs`); istek içeriği bu tabloya yazılmaz. Yanıtlar Gmail/Sheet içeriği taşıyabileceğinden tabloyu genel operasyon olaylarıyla veya kullanıcıya açık loglarla birleştirme.
+- **Gmail thread geçmişi:** yalnızca kuyruktaki mesajın tam `threadId`'si; Gmail'de önceki mesaj *arama* yapma. En çok 8 önceki ileti, kronolojik, güncel ileti geçmişten hariç, gövde yalnızca iç göndericilere açılır. Geçmiş alma hatası mevcut iletiyi düşürmemeli. Yanıt aynı ileti/thread'e hedeflenir. "Tümünü yanıtla" yalnızca sunucu **ve** GAS orijinal To/Cc ile thread katılımcılarını izinli iç alıcı olarak doğrularsa, Nora'nın adresleri hariç; harici/doğrulanamayan katılımcıya otomatik yanıt gitmez. Manuel onay bayrağı/token yoktur.
+- **Analiz betikleri** (`sheets.matrix_summary`/`long_table_summary`): salt okuma, çağrı başına ≤1.000.000 hücre (aşımda değer okunmadan açık hata). Ham hücre döndürme: yalnızca sayı, aralık, toplam ve kısa kod sıklığı (matriste ≤8 karakter; uzun tabloda yalnızca ≤20 çeşitli sütunlarda ≤20 karakter, en az 3 tekrar); kişi adı gibi serbest metin sonuca girmez. Yeni betikte aynı sözleşmeyi koru, Python `SCRIPT_VERSION`'ı (`monitoring/analysis_scripts.py`) yükselt, `tests/sheets/analysis_scripts.test.js` benzeri test yaz. Ölçüm: 400×499 matris ≈12 sn; 30.592×18 uzun tablo ≈46 sn (Python zaman aşımı 180 sn).
+- **Puantaj sorguları** (`sheets.attendance.describe|aggregate|person`): salt okuma, deterministik; model yalnızca araç+parametre seçer, metni Python şablonu yazar (`conversations/puantaj_tools.py`). `measure` yalnızca `overtime_hours` (`Mesai_Puantaj`) ve `attendance_days` (`IdariKadro`); sekme adı yalnızca `ATTENDANCE_MEASURES`'ta, spreadsheet ID koda girmez. Dönem (`today`, `month:YYYY-MM`, `range:A..B` …) script saat diliminde (`Europe/Istanbul`) çözülür; sonuçta `periodResolved` ve `dataThroughDate` döner; gelecek tarihli boş sütunlar sayılmaz. **"Kişi adı sonuca girmez" kuralının tek istisnası bu üç action:** ad-soyad ve DFN dönebilir; T.C., sigorta tarihi ve diğer statik alanlar asla; filtre başlıkları `ATTENDANCE_FILTER_HEADERS` ile sınırlı (`AKTIF, FIRMA, GOREV, UYRUK, PROJE, KADRO, POZISYON`). Kişi eşleşmesi belirsizse tahmin edilmez, adaylar döner. Yeni measure: `tests/sheets/attendance_tools.test.js` ve Python `tests/api/test_puantaj_tools.py` güncellenir.
+- **GAS günlüğü:** `doPost` script property `GAS_LOG_SPREADSHEET_ID` varsa `GAS_Log` sayfasına yalnızca metadata satırı yazar (yoksa no-op; en çok 5000 satır). `system.logs.read` tek action'dır ki `GAS_LOG_SECRET_KEY` (script property; sunucu `.env` ile aynı değer) ile çalışır. İki property'yi Apps Script editöründe operatör ayarlar; ajan script property ayarlayamaz. ⚠️ R3: yetkisiz isteklerde de satır yazılır.
+
+## Yeni action reçetesi
+
+1. `src/modules/<alan>/<x>.js`: salt-okuma (veya yalnızca Nora kendi dosyası), parametre doğrulaması, `assertApprovedSpreadsheet` ile ID allowlist, çıktı boyutu/süre sınırı, açık hata. Fonksiyon adlarında global çakışmayı önle (alan öneki, `_` ile biten yardımcılar).
+2. `entrypoints/web_app.js` handler tablosuna action adını ekle.
+3. Python `adapters/google_apps_script/mcp_bridge.py` `GAS_ACTION_NAMES`'e ekle; uzun sürüyorsa `GAS_LONG_ACTIONS`.
+4. Test: `gas_project/tests/<alan>/<x>.test.js` (VM/mock; `helpers/load_gas_sources.js`) + Python taraf (`tests/integrations/test_gas_contract.py` veya araç testi).
+5. Şema/limit değiştiyse Python'daki eşleşen sabiti birlikte güncelle; **önce GAS deploy, sonra Python**.
+6. `npm test` → `deploy.ps1`. OAuth kapsamı değiştiyse `clasp run authorizeNoraCapabilities` ve operatör yetkilendirmesi.
+
+## Dağıtım ve clasp
+
+- **Dağıtım izni (operatör, 2026-12-04):** `deploy.ps1` agentic geliştirme oturumlarına bağlıdır; `clasp push` ve mevcut deployment güncellemesi ayrıca onay istemeden yapılabilir (GAS ajanın optimizasyon alanıdır). İleride ajanın kendisi de betik yazıp dağıtacak; bugünkü arka plan modeli yapmaz, çalışma zamanı ajanına yetkiyi operatör ayrıca verir. Yeni deployment, script/deployment ID değişikliği ve script property ayarı izin dışı. Yazma yolu açan hiçbir değişiklik dağıtılmaz. Dağıtım şemayı/limitleri değiştiriyorsa Python sabitlerini birlikte güncelle (önce GAS).
+- `deploy.ps1` testi çalıştırmaz: önce elle `npm test` (R9).
+- **clasp kimliği (cihaza özgü):** oturum ~24 saatte yenilenmeli. Kimlik hatasıyla clasp başarısız olursa operatörden `clasp login` iste, sonra tekrar dene; kalıcı çözüm yok (planlanacak). **Dizin başına kimlik:** PowerShell'de önce `. "$HOME\.clasp-accounts\clasp-functions.ps1"` (clasp'i `~/.clasp-accounts/map.json`'daki hesapla `--auth` sarar), sonra aynı oturumdan `gas_project\deploy.ps1`. Düz `clasp login` `~/.clasprc.json` yazar, bu kurulum onu kullanmaz.
+- Operatör günlük/`GAS_Log` değişikliği için `clasp push`/deploy'u önceden onayladı; geçerli clasp girişi şart.
+- Testler Node tabanlıdır: `gas_project/` dizininden `npm test` (aynı global scope). Python sunucusunu başlatma. Testler modüle göre `tests/drive|gmail|sheets|scheduler|system/` altındadır; ortak yükleyici `tests/helpers/`.
+
+## Bilinen sorunlar
+
+- **R9** `tests/sheets/registered_sheets.test.js:306` "date-header summary distinguishes a blank future header from latest populated date" kırık (`0 !== 1`, satır 333); neden araştırılmadı, davranış (gelecek boş başlık ↔ son dolu tarih) ya test beklentisi bozuk olabilir (doğrulanmadı).
+- **R3** `GAS_Log`'a yetkisiz yazma (`docs/ponytail_review_2026-12-04.md` madde 1).
+- **R13** geniş OAuth kapsamları + anonim Web App (kabul edilmiş).
+
+## Geliştirme fikirleri (yapılmadı)
+
+- [ ] `writeGasLog_`'u yetki geçtikten sonra çağır (`authorized` bayrağı); `action`/`requestId` 80 karakter.
+- [ ] Mimari plandaki `platform/` (authentication/response/validation) yardımcılarını ayır — şu an yok, doğrulama `web_app.js`'te satır içi.
+- [ ] Analiz betiği ailesini genişlet (rapor/analiz hedefi için): yeni ölçüler önce `analysis_scripts.js`, sonra katalog.
+
+## Değişiklik günlüğü
+
+- 2026-12-08 — belge kodla senkronlandı: action haritası ve yeni action reçetesi eklendi, İngilizce paragraflar Türkçeleştirildi, `system/gas_log.js` modülü ve kırık test kaydedildi. Koda dokunulmadı.
+- 2026-12-04 — dağıtım izni, GAS günlüğü, analiz betikleri, `dynamic/` kaldırıldı.
+
+## Bu dosyayı ne zaman güncelle
+
+Yeni/silinen action, modül dosyası, OAuth kapsamı, limit/sabit (Python ile eşleşen), clasp/deploy akışı veya yazma yolu değişince. Kozmetik değişiklikler etkilemez.
