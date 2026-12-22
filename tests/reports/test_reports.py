@@ -306,6 +306,8 @@ class AuditMailTableTests(unittest.TestCase):
             project="P", sources={}, today=date(2026, 12, 22),
         )
         self.assertEqual(filled["filters"][0]["value"], "2026-12-22")
+        self.assertEqual(
+            fill_template("{today-30}", project="P", sources={}, today=date(2026, 12, 22)), "2026-11-22")
         with tempfile.TemporaryDirectory() as temporary:
             check = ReportCheckStore(Path(temporary) / "db.sqlite3").get("future_dated_invoices")
         self.assertTrue(check["enabled"])

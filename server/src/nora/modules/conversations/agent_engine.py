@@ -42,6 +42,7 @@ from nora.modules.conversations.puantaj_tools import (
     puantaj_declarations,
     render_puantaj_answer,
 )
+from nora.modules.conversations.sensitive_mask import mask_sensitive
 from nora.modules.conversations.table_briefings import (
     BRIEFING_PROMPT,
     BRIEFING_TOOLS,
@@ -4092,6 +4093,10 @@ class AgentEngine:
                                     result = {"error": str(error)}
                         else:
                             result = {"error": "Unknown tool"}
+                        # KVKK: TCKN/IBAN/telefon model bağlamına girmez (yerel maskeleme).
+                        result, masked_count = mask_sensitive(result)
+                        if masked_count:
+                            LOGGER.info("Tool result %s: %d sensitive values masked", name, masked_count)
                         grounding.append(json.dumps(result, ensure_ascii=False, default=str))
                         function_responses.append(types.Part(
                             function_response=types.FunctionResponse(

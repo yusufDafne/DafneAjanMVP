@@ -93,6 +93,45 @@ SEED_CHECKS = [
         "severity": "medium",
     },
     {
+        "id": "delivered_invoice_no_missing",
+        "title": "Teslim alınmış, fatura no girilmemiş",
+        "description": "Data_Proc'ta GELDİ durumundaki, irsaliye tarihi 30 günü geçmiş ve FATURA NO boş kalemler "
+                       "(satın alma–irsaliye–fatura uyuşmazlık planı).",
+        "action": "sheet_table_query",
+        "params": {
+            "spreadsheetId": "{role:satinalma}", "sheetName": "Data_Proc",
+            "filters": _GELDI + [
+                {"column": "İRSALİYE TARİHİ", "op": "lt", "value": "{today-30}"},
+                {"column": "FATURA NO", "op": "empty"},
+            ],
+            "select": ["TALEP NO", "ENVANTER", "TEDARİK EDİLEN FİRMA", "İRSALİYE TARİHİ", "İRSALİYE NO"],
+            "limit": MAX_KEYS, "includeLinks": True,
+        },
+        "rule": {"type": "count_gt", "threshold": 0},
+        "interests": ["satın alma", "procurement", "fatura", "muhasebe"],
+        "severity": "medium",
+    },
+    {
+        "id": "invoice_before_delivery",
+        "title": "Fatura tarihi irsaliye tarihinden önce",
+        "description": "GELDİ kalemlerde fatura tarihi irsaliye tarihinden önce (peşin faturada olağan olabilir; bilgi, mail yok).",
+        "action": "sheet_table_query",
+        "params": {
+            "spreadsheetId": "{role:satinalma}", "sheetName": "Data_Proc",
+            # ISO alt sınır yalnızca gerçek tarih hücrelerini bırakır (GAS tarih koruması).
+            "filters": _GELDI + [
+                {"column": "FATURA TARİHİ", "op": "gt", "value": "2000-01-01"},
+                {"column": "İRSALİYE TARİHİ", "op": "gt", "value": "2000-01-01"},
+                {"column": "FATURA TARİHİ", "op": "ltColumn", "other": "İRSALİYE TARİHİ"},
+            ],
+            "select": ["TALEP NO", "ENVANTER", "TEDARİK EDİLEN FİRMA", "FATURA TARİHİ", "İRSALİYE TARİHİ"],
+            "limit": MAX_KEYS, "includeLinks": True,
+        },
+        "rule": {"type": "info"},
+        "interests": ["satın alma", "procurement", "fatura"],
+        "severity": "low",
+    },
+    {
         "id": "cash_code_mismatch",
         "title": "Kasada karşılığı olmayan satın alma firma/kodu",
         "description": "Data_Proc L (firma) + AC (kod) çifti kasa Data_Cash C + J çiftlerinde yok (HataliKasaKoduMail).",
@@ -220,8 +259,12 @@ def required_roles(template) -> set[str]:
     return found
 
 
+TODAY_OFFSET = re.compile(r"\{today-(\d{1,3})\}")
+
+
 def fill_template(template, *, project: str, sources: dict[str, str], cursor: int = 0, today: date | None = None):
-    """`{role:x}` → kaynak ID, `{project}` → proje adı, `{cursor}` → artımlı satır imleci, `{today}` → ISO tarih."""
+    """`{role:x}` → kaynak ID, `{project}` → proje adı, `{cursor}` → artımlı satır imleci,
+    `{today}` / `{today-N}` → bugünün / N gün öncesinin ISO tarihi."""
     if isinstance(template, dict):
         return {k: fill_template(v, project=project, sources=sources, cursor=cursor, today=today) for k, v in template.items()}
     if isinstance(template, list):
@@ -232,7 +275,9 @@ def fill_template(template, *, project: str, sources: dict[str, str], cursor: in
             return sources[match.group(1)]
         if template == "{cursor}":
             return cursor
-        return template.replace("{project}", project).replace("{today}", (today or date.today()).isoformat())
+        base = today or date.today()
+        text = TODAY_OFFSET.sub(lambda m: (base - timedelta(days=int(m.group(1)))).isoformat(), template)
+        return text.replace("{project}", project).replace("{today}", base.isoformat())
     return template
 
 

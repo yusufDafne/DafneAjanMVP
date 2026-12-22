@@ -325,3 +325,14 @@ Bu dosya tamamlanıp doğrulanmış mini planların içeriklerini geçmiş olara
 - **Uygulanmayanlar:** 004 büyük/gizli sekme önceliklendirme kuyruğu; profil uyum skoru ve görselleştirme paneli.
 - **Durum:** Uygulandı
 
+## 2026-12-22 — Gece agentic planlarının uygulanması (`workspace/agentic_plans`)
+
+- **Uygulandı:**
+  - Yerel hassas veri maskeleme: `conversations/sensitive_mask.py`. Araç sonuçlarında TCKN (sağlama toplamı), IBAN (mod-97) ve TR telefon biçimleri maskelenir; çevrimdışı. Tutar veya geçersiz 11 haneli kod maskelenmez.
+  - Satın alma–irsaliye–fatura uyuşmazlığı: `delivered_invoice_no_missing` (canlı: Libya 39, POG 7) ve `invoice_before_delivery` (bilgi; canlı: Libya 55, POG 0) eklendi; `{today-N}` yer tutucusu da geldi.
+- **Kısmen karşılandı:** kaynak-sekme yapılandırması (`sheets.table.*` başlık tarama ya da `headerRow`, `layout:` notu) ve profil uyumsuzluk modülü (analiz kapsamı 25/25, gürültü filtresi).
+- **Reddedildi:** 3 başlık önerisi/hizalama planı; operatör ilkesi gereği başlık eksikliği hata değildir.
+- **Engelli:** İSG düzeltici faaliyet takibi; kayıtlı İSG kaynağı yok.
+- **Doğrulama:** `pytest tests` 389.
+- **Durum:** Uygulandı
+

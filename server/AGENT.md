@@ -22,6 +22,7 @@
 | Sistem promptu | `agent_engine.load_system_instruction` | `directives/` 3 dosya + `workspace/MEMORY_LOG.md` + etkin playbook'lar buraya girer |
 | Yeni arka plan iş türü | `worker.py` (işleyici sözlüğü ~satır 361), `planning/discovery_session.py` (aralık/gün sınırı), `api/routes/admin.py` (~208 iş türü listeleri) | Gemini-only bağlam (`gemini_only`/`prefer_gemini`); yeni iş `ensure_ai_available()` çağırmalı |
 | Keşif/profil kuralı | `monitoring/autonomous_discovery.py` (`_profile_plan`, kotalar), `monitoring/sheet_discovery.py` (state/snapshot), `monitoring/source_context_index.py` (profil/sütun/bağlam) | Ham değer saklanmaz; GAS limitleriyle eşleşen sabitler |
+| Hassas veri maskeleme | `conversations/sensitive_mask.py` | Araç sonucu modele dönmeden TCKN/IBAN/telefon `[gizli:…]`; yeni araç eklerken ayrıca bir şey gerekmez |
 | Bilgi notu / hafıza | `monitoring/knowledge_notes.py`, `note_quality.py`, `analysis_scripts.py` | Hint bütçesi: prompta kaynak başına son 8 hint, 600 karakter |
 | Admin kayıt defteri/kişi | `administration/admin_registry.py`, `contacts/contact_store.py` | Allowlist tek kapı: GAS çağrısından önce kayıt/erişim geçmişi kontrolü |
 | Posta (gelen/giden) | `mail/scheduled_mail.py` (`MorningMailWorker`, store), `mail/email_policy.py`, `agent_engine.process_inbound_email`/`draft_inbound_email_reply` | Mesai 08:30–19:00, bakım kapalı; iç alıcı doğrulaması |
