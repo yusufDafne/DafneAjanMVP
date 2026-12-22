@@ -903,3 +903,21 @@ class DriveInventoryWorkerTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProfileNoiseFilterTests(unittest.TestCase):
+    def test_sparse_type_flips_and_header_only_changes_are_not_mismatches(self):
+        from nora.modules.monitoring.source_context_index import _profile_mismatches
+
+        def column(index, header, kind, empty, text=1, number=0):
+            return {"index": index, "header": header, "inferredType": kind, "emptyRate": empty,
+                    "errorRate": 0, "typeCounts": {"text": text, "number": number}}
+
+        previous = {"columns": [column(1, "3.3", "mixed", 0.98, 1, 1), column(2, "A", "text", 0.1),
+                                column(3, "Tutar", "number", 0.1, 0, 5)]}
+        current = {"columns": [column(1, "3.3", "text", 0.99), column(2, "B", "text", 0.1),
+                               column(3, "Tutar", "number", 0.5, 0, 5)]}
+        found = {m["columnIndex"]: m["changes"] for m in _profile_mismatches(previous, current)}
+        self.assertNotIn(1, found)  # neredeyse boş sütunda tip oynaması
+        self.assertNotIn(2, found)  # yalnızca başlık değişimi (rapor ekranı)
+        self.assertIn("empty_rate_increased", found[3])

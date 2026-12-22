@@ -823,13 +823,19 @@ class AutonomousDiscoveryWorkerTests(unittest.IsolatedAsyncioTestCase):
             "finding": {
                 "category": "data_quality",
                 "severity": "warning",
-                "title": "Başlık yapısını doğrula",
-                "summary": "Sekmede boş başlıklar bulundu.",
-                "rationale": "Boş başlıklar alan eşleştirmesini belirsiz kılıyor.",
-                "boundedScope": "Yalnızca sekme başlıklarını ve eşlemeyi incele.",
-                "acceptanceCriteria": ["Başlıklar benzersiz ve dolu olur."],
+                "title": "İleri tarihli fatura kaydını doğrula",
+                "summary": "Fatura grubunda ileri tarihli kayıt bulundu.",
+                "rationale": "İleri tarihli fatura bakiye raporlarını etkileyebilir.",
+                "boundedScope": "Yalnızca ilgili sekmenin fatura tarihlerini incele.",
+                "acceptanceCriteria": ["İleri tarihli satır doğrulanır."],
             },
         })
+
+        async def specialized(_source, _change, summary, _cache):
+            # Başlık kanıtı tek başına yetmez; kanıt kapısını özel rapor sayımı geçirir.
+            return {**summary, "specializedReport": {"result": {"fatura": {"futureDateRecordCount": 1}}}}
+
+        self.worker._include_specialized_report = specialized
         tabs = [{
             "name": "Operations",
             "sheetId": "58",
@@ -901,6 +907,31 @@ class AutonomousDiscoveryWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.worker.reviewer.assert_awaited_once()
         self.worker.notify_finding.assert_awaited_once()
 
+    def test_header_only_evidence_is_not_a_finding_but_extreme_layout_is_interpreted(self):
+        from nora.modules.monitoring.autonomous_discovery import _finding_supported, layout_interpretation
+
+        finding = {"category": "data_quality"}
+        header_change = {"duplicateHeaderCount": 4, "blankHeaderCount": 9, "columnCount": 20}
+        self.assertFalse(_finding_supported(finding, header_change, {}))
+        self.assertIsNone(layout_interpretation({"columnCount": 20, "blankHeaderCount": 3}))
+        self.assertIsNone(layout_interpretation({"columnCount": 6, "blankHeaderCount": 6}))
+        note = layout_interpretation({
+            "sheetName": "İlerleme", "columnCount": 20, "rowCount": 10,
+            "blankHeaderCount": 8, "duplicateHeaderCount": 3, "blankCellCount": 150,
+        })
+        self.assertTrue(note["likelyReportScreen"])
+        self.assertEqual(note["blankCellRate"], 0.75)
+        self.assertIn("hata değildir", note["hint"])
+
+    def test_claimed_event_carries_attempts_for_the_retry_path(self):
+        with closing(sqlite3.connect(self.store.db_path)) as connection, connection:
+            connection.execute(
+                "INSERT INTO sheet_discovery_events (event_id, spreadsheet_id, sheet_key, sheet_name, "
+                "change_json, status, attempts, next_attempt_at, created_at, updated_at) "
+                "VALUES ('e1', 's', 'k', 'n', '{}', 'PENDING', 2, 0, 0, 0)"
+            )
+        event = self.store.claim_pending_event(now=10)
+        self.assertEqual(event["attempts"], 3)
 
     def fake_gas(self, modified_at=MODIFIED_AT, data_rows=30601, data_columns=2,
                  headers=None, filled_days=None):

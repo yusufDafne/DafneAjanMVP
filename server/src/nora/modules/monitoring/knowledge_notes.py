@@ -173,13 +173,23 @@ class KnowledgeStore:
         """Analiz betiklerinin ölçülmüş sonuçları (sekme başına en yeni), tek satırlık özetle."""
         from nora.modules.monitoring.analysis_scripts import KIND_PREFIX, fact_line
 
-        latest = {}
+        latest, layouts = {}, {}
         for note in self.list_notes(subject_id=spreadsheet_id, origin="system", limit=500):
             if note["kind"].startswith(KIND_PREFIX):
                 latest.setdefault(note["kind"], note["payload"])
+            elif note["kind"].startswith("layout:"):  # autonomous_discovery.LAYOUT_KIND_PREFIX
+                layouts.setdefault(note["kind"], note["payload"])
         return [
             {"fact": fact_line(p), "analyzedAt": p["analyzedAt"], "script": p["script"]}
             for p in latest.values()
+        ] + [
+            {
+                "fact": f"{p['tab']}: {p['blankHeaders']} boş + {p['duplicateHeaders']} tekrarlı başlık / "
+                        f"{p['columnCount']} sütun. {p['hint']}",
+                "analyzedAt": p["interpretedAt"],
+                "script": "layout",
+            }
+            for p in layouts.values()
         ]
 
     def hint_texts(self, spreadsheet_id: str) -> list[dict]:

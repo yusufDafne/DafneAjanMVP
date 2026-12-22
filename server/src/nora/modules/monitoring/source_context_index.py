@@ -325,6 +325,9 @@ def _quality_signature(profile: dict) -> dict:
     }
 
 
+SPARSE_COLUMN_EMPTY_RATE = 0.95
+
+
 def _profile_mismatches(previous: dict, current: dict) -> list[dict]:
     previous_columns = {
         int(item.get("index", 0)): item
@@ -355,7 +358,7 @@ def _profile_mismatches(previous: dict, current: dict) -> list[dict]:
             changes.append("inferred_type_changed")
         if column.get("series"):
             # Seriye her gün yeni sütun eklenir; oran/dağılım değişimi uyumsuzluk sayılmaz.
-            if changes:
+            if changes and changes != ["header_changed"]:
                 mismatches.append({
                     "columnIndex": index,
                     "header": str(column.get("header") or "")[:200],
@@ -374,6 +377,12 @@ def _profile_mismatches(previous: dict, current: dict) -> list[dict]:
             changes.append("empty_rate_increased")
         if _type_distribution(old) != _type_distribution(column):
             changes.append("type_distribution_changed")
+        # Gürültü: neredeyse boş sütunda tip oynaması ve tek başına başlık değişimi (rapor ekranlarında
+        # başlık kayar) uyumsuzluk değildir; hata/boşluk artışı korunur.
+        if min(old_empty, new_empty) >= SPARSE_COLUMN_EMPTY_RATE:
+            changes = [c for c in changes if c in ("error_rate_increased", "empty_rate_increased")]
+        if changes == ["header_changed"]:
+            changes = []
         if changes:
             mismatches.append({
                 "columnIndex": index,

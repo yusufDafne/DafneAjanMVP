@@ -78,6 +78,21 @@ SEED_CHECKS = [
         "severity": "medium",
     },
     {
+        "id": "future_dated_invoices",
+        "title": "İleri tarihli fatura kaydı",
+        "description": "Data_Proc'ta fatura tarihi bugünden ileri olan kayıtlar; olası veri giriş hatası (keşif planlarındaki futureDateRecordCount bulgusu).",
+        "action": "sheet_table_query",
+        "params": {
+            "spreadsheetId": "{role:satinalma}", "sheetName": "Data_Proc",
+            "filters": [{"column": "FATURA TARİHİ", "op": "gt", "value": "{today}"}],
+            "select": ["TALEP NO", "ENVANTER", "TEDARİK EDİLEN FİRMA", "FATURA TARİHİ", "FATURA NO"],
+            "limit": MAX_KEYS, "includeLinks": True,
+        },
+        "rule": {"type": "count_gt", "threshold": 0},
+        "interests": ["satın alma", "procurement", "fatura", "muhasebe"],
+        "severity": "medium",
+    },
+    {
         "id": "cash_code_mismatch",
         "title": "Kasada karşılığı olmayan satın alma firma/kodu",
         "description": "Data_Proc L (firma) + AC (kod) çifti kasa Data_Cash C + J çiftlerinde yok (HataliKasaKoduMail).",
@@ -205,19 +220,19 @@ def required_roles(template) -> set[str]:
     return found
 
 
-def fill_template(template, *, project: str, sources: dict[str, str], cursor: int = 0):
-    """`{role:x}` → kaynak ID, `{project}` → proje adı, `{cursor}` → artımlı satır imleci."""
+def fill_template(template, *, project: str, sources: dict[str, str], cursor: int = 0, today: date | None = None):
+    """`{role:x}` → kaynak ID, `{project}` → proje adı, `{cursor}` → artımlı satır imleci, `{today}` → ISO tarih."""
     if isinstance(template, dict):
-        return {k: fill_template(v, project=project, sources=sources, cursor=cursor) for k, v in template.items()}
+        return {k: fill_template(v, project=project, sources=sources, cursor=cursor, today=today) for k, v in template.items()}
     if isinstance(template, list):
-        return [fill_template(v, project=project, sources=sources, cursor=cursor) for v in template]
+        return [fill_template(v, project=project, sources=sources, cursor=cursor, today=today) for v in template]
     if isinstance(template, str):
         match = ROLE_PATTERN.match(template)
         if match:
             return sources[match.group(1)]
         if template == "{cursor}":
             return cursor
-        return template.replace("{project}", project)
+        return template.replace("{project}", project).replace("{today}", (today or date.today()).isoformat())
     return template
 
 

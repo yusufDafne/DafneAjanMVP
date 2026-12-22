@@ -404,3 +404,24 @@ class NightlyImprovementWorkerTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MergedIdeaFileTests(unittest.TestCase):
+    def test_merged_adet_files_are_read_but_do_not_shift_new_ids_and_bad_ones_are_skipped(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = DevelopmentIdeaStore(Path(temporary))
+            first = store.add_idea("Birinci", "Açıklama.", source="ai-generated", created_on="2026-12-22")
+            merged = DevelopmentIdeaStore._render_file(
+                {"id": "2026-12-22-018-adet", "status": "SKIPPED", "source": "ai-generated",
+                 "created_at": 1.0, "updated_at": 1.0, "fingerprint": "f" * 24},
+                "Birleşik küme", "Özet.\n\nBirleşen fikirler (1):\n- Eski fikir", "",
+            )
+            (Path(temporary) / "2026-12-22-018-adet.md").write_text(merged, encoding="utf-8")
+            (Path(temporary) / "2026-12-22-002-adet.md").write_text("bozuk", encoding="utf-8")
+            second = store.add_idea("İkinci", "Açıklama.", source="ai-generated", created_on="2026-12-22")
+
+            titles = {idea["title"]: idea["status"] for idea in store.all_ideas(limit=None)}
+            self.assertEqual(first["filename"], "2026-12-22-00-review.md")
+            self.assertEqual(second["filename"], "2026-12-22-01-review.md")
+            self.assertEqual(titles["Birleşik küme"], "SKIPPED")
+            self.assertEqual(store.open_count(), 2)

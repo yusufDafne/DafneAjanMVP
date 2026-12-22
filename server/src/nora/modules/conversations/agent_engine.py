@@ -1121,6 +1121,9 @@ class AgentEngine:
                 "önermek geçerlidir, ancak betiği ajanın kendi yazıp dağıtacağını "
                 "önerme ve betiğin hazır olduğunu iddia etme. Keşif verisinin "
                 "kanıtlamadığı ayrıntıları uydurma. "
+                "Başlık eksikliği ya da düzensizliği hata değildir; e-tablolar rapor ve "
+                "form ekranları da içerir. Başlık tamamlama, başlık tahmini, başlık "
+                "standardizasyonu veya başlık-profil hizalaması önerme. "
                 "discoverySignals alanında yalnızca girdi içindeki "
                 "availableDiscoverySignals değerlerini kullan. Bu liste boşsa "
                 "keşfe dayandığını iddia etme; Nora'nın genel rolüne dayanan yararlı "
@@ -3004,7 +3007,10 @@ class AgentEngine:
                             name="send_internal_email",
                             description=(
                                 "Alıcıyı yerel kişi defterinde doğrula; ad/soyaddan e-posta "
-                                "uydurma. Kayıtlı kurum içi kişiye düz metin e-posta gönder. "
+                                "uydurma. Kayıtlı kurum içi kişiye e-posta gönder; gövde markdown olarak "
+                                "HTML şablona çizilir. Tablosal veriyi (birden çok satır × "
+                                "alan) mutlaka markdown tablosu (| başlık | … | ve |---| "
+                                "ayırıcısı) olarak yaz; satırları ' | ' ile tek satıra yığma. "
                                 "Belirsiz kişi eşleşmesinde numaralı seçim iste; dış alıcı "
                                 "kullanma."
                             ),
@@ -3019,7 +3025,10 @@ class AgentEngine:
                                         ),
                                     },
                                     "subject": {"type": "string"},
-                                    "body": {"type": "string"},
+                                    "body": {
+                                        "type": "string",
+                                        "description": "Markdown gövde; tablo verisi için markdown tablosu",
+                                    },
                                 },
                                 "required": ["recipient", "subject", "body"],
                             },

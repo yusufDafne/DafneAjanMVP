@@ -1921,6 +1921,7 @@ class AutonomousSheetDiscoveryWorker:
 
             source = access["sheet"]
             change = event["change"]
+            self._record_layout_interpretation(event["spreadsheet_id"], change)
             summary = _review_summary(source, change)
             estimated_tokens = min(
                 MAX_NIGHTLY_ESTIMATED_TOKENS,
@@ -2060,6 +2061,22 @@ class AutonomousSheetDiscoveryWorker:
             **summary,
             "specializedReport": result,
         }
+
+    def _record_layout_interpretation(self, spreadsheet_id: str, change: dict) -> None:
+        """Başlıkları absürt derecede zayıf sekmeyi rapor/form ekranı olarak hafızaya yorumlar (AI yok)."""
+        payload = layout_interpretation(change)
+        db_path = getattr(self.store, "db_path", None)
+        if payload is None or db_path is None:
+            return
+        try:
+            knowledge = KnowledgeStore(db_path)
+            kind = LAYOUT_KIND_PREFIX + str(change.get("sheetKey") or change.get("sheetName"))
+            latest = knowledge.list_notes(subject_id=spreadsheet_id, kind=kind, limit=1)
+            if latest and latest[0]["payload"].get("signature") == payload["signature"]:
+                return
+            knowledge.add_note("tab", spreadsheet_id, kind, payload, "system")
+        except Exception as error:  # yorum notu keşif incelemesini durdurmaz
+            LOGGER.warning("Layout interpretation note skipped (%s)", type(error).__name__)
 
     def _save_finding(
         self,
@@ -2491,6 +2508,36 @@ def _validate_finding(finding: object) -> dict:
     return result
 
 
+LAYOUT_KIND_PREFIX = "layout:"
+LAYOUT_MIN_COLUMNS = 10
+LAYOUT_WEAK_HEADER_RATE = 0.5
+
+
+def layout_interpretation(change: dict) -> dict | None:
+    """Boş+tekrarlı başlık sütunların yarısını aşıyorsa sekme muhtemelen rapor/form ekranıdır."""
+    columns = int(change.get("columnCount") or 0)
+    blank = int(change.get("blankHeaderCount") or 0)
+    duplicate = int(change.get("duplicateHeaderCount") or 0)
+    if columns < LAYOUT_MIN_COLUMNS or (blank + duplicate) / columns < LAYOUT_WEAK_HEADER_RATE:
+        return None
+    cells = columns * int(change.get("rowCount") or 0)
+    blank_cell_rate = round(int(change.get("blankCellCount") or 0) / cells, 3) if cells else None
+    return {
+        "tab": str(change.get("sheetName") or "")[:100],
+        "likelyReportScreen": True,
+        "columnCount": columns,
+        "blankHeaders": blank,
+        "duplicateHeaders": duplicate,
+        "blankCellRate": blank_cell_rate,
+        "signature": f"{columns}:{blank}:{duplicate}",
+        "hint": (
+            "Başlıklar zayıf; sekme muhtemelen rapor/form ekranı. Sorguda başlık adı yerine "
+            "sütun harfi ve hücre içeriği kullan; başlık eksikliği hata değildir."
+        ),
+        "interpretedAt": time.time(),
+    }
+
+
 def _finding_supported(finding: object, change: dict, report: dict) -> bool:
     if not isinstance(finding, dict):
         return False
@@ -2501,8 +2548,8 @@ def _finding_supported(finding: object, change: dict, report: dict) -> bool:
         return bool(change.get("schemaChanged"))
     if category != "data_quality":
         return False
-    if change.get("duplicateHeaderCount", 0) or change.get("blankHeaderCount", 0):
-        return True
+    # Operatör ilkesi (2026-12-08/22): başlık eksikliği/düzensizliği tek başına bulgu değildir;
+    # e-tablolar rapor ekranı da içerir. Aşırı durum `layout_interpretation` notu olarak yorumlanır.
     specialized = report.get("specializedReport")
     result = specialized.get("result") if isinstance(specialized, dict) else None
     if not isinstance(result, dict):

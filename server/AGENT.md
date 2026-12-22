@@ -61,7 +61,7 @@
 | `sheet_template_index` | scheduler, admin "Keşfi başlat", admin sohbeti | 2 sa / 4 | kayıtlı kaynakların profili; `modifiedAt`+sekme imzası+profil değişmediyse atlar; `fullRefresh` zorlar |
 | `knowledge_deepen` | scheduler | 30 dk / 6 | öncelik 9, max 2 deneme; seviye 3→4 veya 7 günden eski/yeni admin hint'ten eski seviye-4 notu |
 | `knowledge_quality` | indeks işi bitince | 4 | metadata-only kontrol, AI yok; şüpheli not → `quality_finding` (otomatik düzeltme yok) |
-| `knowledge_analysis` | indeks işi bitince | 4 / ≤12 GAS çağrısı | profile göre betik seçer (tarih serisi→`matrix_summary`, ≥1000 satır→`long_table_summary`); `analysis:<betik>:<sheetId>` sistem notu |
+| `knowledge_analysis` | indeks işi bitince | 4 / ≤12 GAS çağrısı | profile göre betik seçer (tarih serisi→`matrix_summary`, ≥1000 satır→`long_table_summary`); `analysis:<betik>:<sheetId>` sistem notu; keşif incelemesi absürt başlıklı sekmeye `layout:<sekme>` yorum notu yazar (AI yok), ikisi de sohbette `measuredFacts` |
 | `development_review` | admin ucu `POST /admin/work-items/development-review`, gece | — | açık fikirleri değerlendirir |
 | `report_audit` | scheduler (keşif penceresi, 01:00 sonrası; Gemini gerekmez) | günde 1 / ≤40 GAS çağrısı | `modules/reports/audit_session.py`: Projects senkronu → etkin denetimler × uygun projeler → `process`/`project:<ad>`/`audit:<denetim>` notu (+ `cursor:<denetim>`) → yeni/kötüleşen anomali → `reminders` ile sabah özeti (idempotency: alıcı + denetim@parmak izi), en çok 20 mail; AI yok |
 

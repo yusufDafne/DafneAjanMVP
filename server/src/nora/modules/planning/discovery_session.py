@@ -15,7 +15,7 @@ from nora.platform.queue.work_queue import WorkQueue
 
 LOGGER = logging.getLogger(__name__)
 TICK_SECONDS = 60
-IDEA_GAP_SECONDS = 300
+IDEA_GAP_SECONDS = 3600  # günlük sınır geceye yayılır (300 sn'de bir saatte tükeniyordu)
 INDEX_GAP_SECONDS = 2 * 60 * 60
 MAX_IDEAS_PER_DAY = 12
 MAX_INDEX_JOBS_PER_DAY = 4

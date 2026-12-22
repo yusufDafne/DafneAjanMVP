@@ -19,3 +19,6 @@ Kurallar:
 - Keşif (`Kaynak bağlamını incele`) fikirleri sekme bazında (kaynak+sekme adı, boşluk/unicode normalize) tek dosyada birleşir.
 - Durumu `OPEN` dışında olan ya da değerlendirmesi dolu fikirleri birleştirmeden önce kontrol et; değerlendirme metnini kaybetme.
 - Dizin kod tarafından kullanılır; silme, yalnızca bu script'in birleştirdiği dosyaları kaldırır.
+- `DevelopmentIdeaStore` `-adet` dosyalarını da okur (gece incelemesi, üreticinin tekrar kontrolü; "Birleşen fikirler" başlıkları dahil). Meta `id` dosya adıyla aynı olmalı; değilse dosya atlanır.
+- Küme kararı durumla işaretlenir (`IDEA_STATUSES`): uygulandı → `DONE`, operatör ilkesiyle reddedildi/gürültü → `SKIPPED`, teknik olarak imkânsız → `BLOCKED`, sonraki işe kalan → `OPEN`. Gerekçe değerlendirme bölümünün başına `**Operatör kararı (tarih):**` satırıyla yazılır.
+- Operatör ilkesi (2026-12-22): başlık zayıflığı olağandır (rapor/form ekranları); başlık tamamlama/standardizasyon fikirleri `SKIPPED`. Absürt başlık yalnızca `layout:` yorum notu konusudur.

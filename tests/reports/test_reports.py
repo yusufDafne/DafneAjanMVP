@@ -297,3 +297,35 @@ class MultiSourceAllowlistTests(ReportsTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AuditMailTableTests(unittest.TestCase):
+    def test_today_placeholder_and_future_invoice_seed(self):
+        filled = fill_template(
+            {"filters": [{"column": "FATURA TARİHİ", "op": "gt", "value": "{today}"}]},
+            project="P", sources={}, today=date(2026, 12, 22),
+        )
+        self.assertEqual(filled["filters"][0]["value"], "2026-12-22")
+        with tempfile.TemporaryDirectory() as temporary:
+            check = ReportCheckStore(Path(temporary) / "db.sqlite3").get("future_dated_invoices")
+        self.assertTrue(check["enabled"])
+        self.assertEqual(required_roles(check), {"satinalma"})
+
+    def test_alert_markdown_is_a_headed_table_with_links_and_new_marks(self):
+        alert = {
+            "project": "LIBYA", "title": "Eksik/fazla teslimat", "count": 12,
+            "delta": {"previousCount": 11, "newKeys": ["P-3 | Kum | Acme"]},
+            "extra": {"columns": ["TALEP NO", "ENVANTER", "FİRMA", "TALEP"]},
+            "top": [
+                {"row": 4, "values": ["P-3", "Kum", "Acme", 8], "link": "https://docs.google.com/x#gid=1&range=B4"},
+                {"row": 5, "values": ["P-1", "DAFNE | PERSONEL", "Beta", 2]},
+            ],
+        }
+        markdown = audit_session._alert_markdown([alert])
+        self.assertIn("| TALEP NO | ENVANTER | FİRMA | TALEP | Hücre | Durum |", markdown)
+        self.assertIn("| P-3 | Kum | Acme | 8 | [aç](https://docs.google.com/x#gid=1&range=B4) | yeni |", markdown)
+        self.assertIn("DAFNE / PERSONEL", markdown)  # hücredeki '|' tabloyu bölmez
+        self.assertIn("_İlk 2 satır gösterildi._", markdown)
+        balance = dict(alert, top=[{"key": "Çimento", "net": -8.0, "positive": 2.0, "negative": 10.0}],
+                       delta={"previousCount": None, "newKeys": ["Çimento"]})
+        self.assertIn("| Çimento | -8 | 2 | 10 | yeni |", audit_session._alert_markdown([balance]))

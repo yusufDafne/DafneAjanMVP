@@ -31,10 +31,8 @@ IDEA_DISCOVERY_METRICS = (
     "inaccessibleTabs",
     "hiddenTabs",
     "protectedTabs",
-    "headersCompleteTabs",
-    "incompleteHeaderTabs",
+    # Başlık tamamlama metrikleri bilerek yok: başlık eksikliği hata değildir (operatör ilkesi).
     "profileCoveragePercent",
-    "headerCompletenessPercent",
     "accessCoveragePercent",
     "currentAiNotes",
     "dueAiNotes",
@@ -206,6 +204,57 @@ def _safe_count(value: object) -> int:
     return max(0, min(1_000_000_000, int(value)))
 
 
+# Fikir başlıklarında her yerde geçen, ayırt etmeyen kelimeler (benzerlik ölçümünden çıkarılır).
+GENERIC_TITLE_WORDS = {
+    "analiz", "analizi", "analizcisi", "analizörü", "modülü", "modül", "betiği", "betik", "aracı",
+    "tabanlı", "için", "veri", "tablo", "profil", "sütun", "bazlı", "genişletmesi", "mekanizması",
+    "çapraz", "kapsamlı", "entegrasyonu", "tespit", "sistemi", "hesaplayıcısı", "dedektörü",
+}
+NEAR_DUPLICATE_JACCARD = 0.4
+
+
+def _title_tokens(title: str) -> set[str]:
+    return {
+        word for word in re.findall(r"\w+", title.casefold())
+        if len(word) >= 4 and word not in GENERIC_TITLE_WORDS
+    }
+
+
+def _focus_tokens(title: str) -> set[str]:
+    """Üretici başlıklarındaki tırnaklı odak ifadesi ('Büyük Sekme ve …'); temayı taşır."""
+    return _title_tokens(" ".join(re.findall(r"'([^']+)'", title)))
+
+
+def _jaccard(left: set[str], right: set[str]) -> float:
+    union = left | right
+    return len(left & right) / len(union) if union else 0.0
+
+
+def _near_duplicate(title: str, others: list[str]) -> bool:
+    """Birebir aynı, ayırt edici kelimelerde ya da odak ifadesinde yakın başlık tekrar sayılır."""
+    normalized = " ".join(title.split()).casefold()
+    tokens, focus = _title_tokens(title), _focus_tokens(title)
+    for other in others:
+        if normalized == " ".join(other.split()).casefold():
+            return True
+        other_tokens = _title_tokens(other)
+        # kısa başlıkta tek ortak kelime tekrar sayılmasın
+        if min(len(tokens), len(other_tokens)) >= 3 and _jaccard(tokens, other_tokens) >= NEAR_DUPLICATE_JACCARD:
+            return True
+        other_focus = _focus_tokens(other)
+        if focus and other_focus and _jaccard(focus, other_focus) >= 0.5:
+            return True
+    return False
+
+
+def _merged_member_titles(description: object) -> list[str]:
+    """`-adet` küme dosyasındaki "Birleşen fikirler (N):" listesinin başlıkları."""
+    if not isinstance(description, str) or "Birleşen fikirler" not in description:
+        return []
+    tail = description.split("Birleşen fikirler", 1)[1]
+    return [m.strip() for m in re.findall(r"^- (.+)$", tail, re.MULTILINE)][:200]
+
+
 def _safe_existing_title(title: object) -> bool:
     if not isinstance(title, str) or not title.strip() or len(title) > 200:
         return False
@@ -254,13 +303,19 @@ class DevelopmentIdeaGenerationWorker:
 
     async def run_once(self, run_date: str | None = None) -> dict:
         date_key = run_date or date.today().isoformat()
-        existing_titles = [
-            idea["title"]
-            for idea in self.idea_store.all_ideas(limit=500)
+        ai_ideas = [
+            idea
+            for idea in self.idea_store.all_ideas(limit=500)  # en yeni önce
             if idea.get("source") == "ai-generated"
             and _safe_existing_title(idea.get("title"))
         ]
-        existing_titles = existing_titles[:100]
+        existing_titles = [idea["title"] for idea in ai_ideas][:100]
+        # Yakın tekrar kontrolü birleşik kümelerin üye başlıklarını da kapsar (prompt'a girmez).
+        known_titles = [idea["title"] for idea in ai_ideas] + [
+            member
+            for idea in ai_ideas
+            for member in _merged_member_titles(idea.get("description"))
+        ]
         discovery_context = (
             self.discovery_context_provider()
             if self.discovery_context_provider is not None
@@ -273,12 +328,8 @@ class DevelopmentIdeaGenerationWorker:
             candidate_title = candidate.get("title")
             if not isinstance(candidate_title, str) or not candidate_title.strip():
                 raise RuntimeError("Idea generator returned an empty title")
-            normalized_title = " ".join(candidate_title.split()).casefold()
-            if any(
-                normalized_title == " ".join(title.split()).casefold()
-                for title in existing_titles
-            ):
-                existing_titles.append(candidate_title)
+            if _near_duplicate(candidate_title, known_titles + existing_titles):
+                existing_titles.insert(0, candidate_title)
                 continue
             model_name = candidate.get("model")
             if not isinstance(model_name, str) or not model_name.strip():

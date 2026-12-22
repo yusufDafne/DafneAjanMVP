@@ -361,3 +361,24 @@ class NightlyMaintenanceTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NearDuplicateIdeaTitleTests(unittest.TestCase):
+    def test_paraphrased_theme_is_a_duplicate_but_new_theme_is_not(self):
+        from nora.modules.planning.autonomous_jobs import (
+            IDEA_DISCOVERY_METRICS, _merged_member_titles, _near_duplicate,
+        )
+
+        known = [
+            "GAS 'Betiği Olmayan Büyük Sekme' Veri Kalitesi ve Boyut Ön İnceleme Analiz Modülü",
+            "GAS 'Kritik Veri Kalitesi ve Profil Sapma' Eşik Bazlı Uyarı Mekanizması",
+        ]
+        self.assertTrue(_near_duplicate("GAS 'Analiz Edilmemiş Büyük Sekme' Kritik Boşluk Analizcisi", known))
+        self.assertTrue(_near_duplicate(
+            "GAS 'Kritik Veri Kalitesi ve Profil Uyumsuzluk' Çapraz İzolasyon Analizcisi", known))
+        self.assertFalse(_near_duplicate("Toplantı notlarından eylem takibi ve hatırlatma", known))
+        self.assertEqual(
+            _merged_member_titles("Özet.\n\nBirleşen fikirler (2):\n- A fikri\n- B fikri\n"),
+            ["A fikri", "B fikri"],
+        )
+        self.assertNotIn("headerCompletenessPercent", IDEA_DISCOVERY_METRICS)

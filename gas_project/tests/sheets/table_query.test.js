@@ -177,3 +177,20 @@ test("describe flags sensitive columns, missing columns name what exists", () =>
     spreadsheetId: "talep", ...approved("talep"), sheetName: "Onay_listesi", select: ["YOK"],
   }), /Sütun bulunamadı: YOK/);
 });
+
+test("date bounds compare only real dates: text like 'bekleniyor' is not a future date", () => {
+  const INVOICE = sheet([
+    ["TALEP NO", "FATURA TARİHİ"],
+    ["F-1", day("2026-12-30")],
+    ["F-2", day("2026-12-01")],
+    ["F-3", "bekleniyor"],
+    ["F-4", ""],
+  ]);
+  const call = load({S: {Data_Proc: INVOICE}});
+  const out = call("sheetTableQuery", {
+    spreadsheetId: "S", approvedSpreadsheetIds: ["S"], sheetName: "Data_Proc", headerRow: 1,
+    filters: [{column: "FATURA TARİHİ", op: "gt", value: "2026-12-22"}], select: ["TALEP NO"],
+  });
+  assert.equal(out.matchedRows, 1);
+  assert.deepEqual(out.rows.map((r) => r.values[0]), ["F-1"]);
+});

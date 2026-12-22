@@ -306,3 +306,22 @@ Bu dosya tamamlanıp doğrulanmış mini planların içeriklerini geçmiş olara
 - Kaynak: operatör talebi. SistemDafne/MailServisi raporları salt okunarak keşfedildi, kopyalanmadan parametrik GAS primitiflerine (`sheets.table.describe|query|match|balance`, `projects.registry.read`) ve veri olarak saklanan denetim kataloğuna (`report_checks`, 8 tohum) dönüştürüldü.
 - Python `modules/reports/`: proje×rol kaynak eşlemesi (tohum + Projects kayıt defteri senkronu; açılamayanlar `AgentPlans/ErisimBekleyenSSID.md`), sohbet araçları `report_*`, `report_audit` gece işi (01:00 sonrası, AI yok) → `knowledge_notes` `audit:*` → yeni/kötüleşen bulgu sabah özeti (Yusuf; denetim başına `notify_contacts` ile kişi defterinden tahmini ilgili).
 - Doğrulama: `pytest` 379, `npm test` 72/73 (R9); GAS @44; 7 kaynak kayıtlı, 10 erişim bekliyor; canlı sohbet (bekleyen talep, negatif stok) ve worker üzerinden denetim (9 koşu, 5 anomali, 1 özet 2026-12-22 08:00) doğrulandı.
+
+## 2026-12-22 — Tablolu HTML mail, fikir/plan birleştirme ve somut alt küme
+
+- **Amaç:** Tablosal veri içeren maillerin okunaklı olması; tekrar eden fikir ve plan gürültüsünü birleştirip kök nedenini kapatmak.
+- **Uygulama:**
+  - `email_templates`: markdown pipe tablosu → responsive HTML tablo (viewport + media query; inline stil yedeği).
+  - Denetim özeti tablolu; `send_internal_email` ve `CAPABILITIES_GAS` tablo kuralı.
+  - Keşif kanıt kapısı başlık kanıtını tek başına kabul etmez; `layout:<sekme>` yorum notu `measuredFacts`'e girer.
+  - Profil kayması gürültü filtresi.
+  - Fikir üreticisi: başlık metrikleri çıkarıldı, yakın tekrar reddi, saatte bir üretim; `DevelopmentIdeaStore` `-adet` dosyalarını okur.
+  - `future_dated_invoices` denetimi + `{today}`; GAS tarih sınırlı filtre düzeltmesi (@45).
+  - `sheet_discovery` `attempts` KeyError düzeltildi.
+- **Veri:**
+  - 146 fikir dosyası → 26: 5 tema kümesi (029 başlık SKIPPED, 019 profil DONE-kısmen, 006 zaman serisi DONE, 004 büyük sekme OPEN, 003 erişim sıklığı BLOCKED) ve 18 sekme kümesi (9 gerçek değişiklik OPEN, 9 gürültü SKIPPED).
+  - 16 keşif planı → `AgentPlans/birlesik-baslik-yapisi-rapor-ekrani.md` (13, DISMISSED) ve `AgentPlans/birlesik-ileri-tarihli-fatura.md` (3, RESOLVED).
+- **Doğrulama:** `pytest tests` 387; `npm test` 73/74 (R9). Canlı: `future_dated_invoices` Libya 0 / POG 0 (en son fatura 2026-12-17; tarih kıyası doğru).
+- **Uygulanmayanlar:** 004 büyük/gizli sekme önceliklendirme kuyruğu; profil uyum skoru ve görselleştirme paneli.
+- **Durum:** Uygulandı
+

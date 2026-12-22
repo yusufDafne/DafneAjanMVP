@@ -91,6 +91,7 @@
 
 ## Değişiklik günlüğü
 
+- 2026-12-22 — `table_query.js`: `gt`/`lt`/`between` sınırı ISO tarihse yalnızca tarih hücreleri kıyaslanır (metin ileri tarih sayılmaz). @45. `npm test` 73/74 (R9).
 - 2026-12-21 — `sheets/table_query.js`: `sheets.table.describe|query|match|balance` + `projects.registry.read` (proje raporları/gece denetimi için parametrik sorgu). `npm test` 72/73 (R9).
 - 2026-12-08 — belge kodla senkronlandı: action haritası ve yeni action reçetesi eklendi, İngilizce paragraflar Türkçeleştirildi, `system/gas_log.js` modülü ve kırık test kaydedildi. Koda dokunulmadı.
 - 2026-12-04 — dağıtım izni, GAS günlüğü, analiz betikleri, `dynamic/` kaldırıldı.

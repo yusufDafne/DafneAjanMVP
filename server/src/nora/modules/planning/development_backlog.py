@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import os
 import re
 import time
@@ -10,10 +11,13 @@ from pathlib import Path
 from nora.platform.config import WORKSPACE_DIR
 
 
+LOGGER = logging.getLogger(__name__)
 DEFAULT_REVIEW_DIR = WORKSPACE_DIR / "agentic_reviews"
 IDEA_FILE_PATTERN = re.compile(
     r"^(?P<date>\d{4}-\d{2}-\d{2})-(?P<sequence>\d{2,})-review$"
 )
+# fikir-tekillestir birleşik dosyaları; okunur (tekrar kontrolü, gece incelemesi) ama yeni numara üretmez.
+MERGED_IDEA_FILE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{3}-adet(?:-\d+)?$")
 METADATA_PATTERN = re.compile(r"^<!-- nora-idea: (.+) -->\n", re.MULTILINE)
 DESCRIPTION_START = "<!-- nora-idea-description:begin -->"
 DESCRIPTION_END = "<!-- nora-idea-description:end -->"
@@ -247,9 +251,18 @@ class DevelopmentIdeaStore:
         if not self.review_dir.is_dir():
             return ideas
         for path in self.review_dir.iterdir():
-            if not path.is_file() or not IDEA_FILE_PATTERN.fullmatch(path.stem):
+            if not path.is_file() or not (
+                IDEA_FILE_PATTERN.fullmatch(path.stem)
+                or MERGED_IDEA_FILE_PATTERN.fullmatch(path.stem)
+            ):
                 continue
-            ideas.append(self._read_idea(path))
+            try:
+                ideas.append(self._read_idea(path))
+            except ValueError:
+                if not MERGED_IDEA_FILE_PATTERN.fullmatch(path.stem):
+                    raise
+                # elle/araçla birleştirilmiş bozuk dosya tüm fikir deposunu durdurmasın
+                LOGGER.warning("Merged idea file skipped (invalid metadata): %s", path.name)
         return ideas
 
     @staticmethod

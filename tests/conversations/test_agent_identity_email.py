@@ -88,6 +88,29 @@ class AgentIdentityEmailTests(unittest.TestCase):
         self.assertNotIn("##", rendered["body"])
         self.assertNotIn("**", rendered["body"])
 
+    def test_markdown_tables_render_as_responsive_html_tables(self):
+        rendered = render_agent_email({
+            "to": "user@dafneconstruction.com",
+            "subject": "Tablo",
+            "body": (
+                "Özet\n\n| Kalem | Net |\n|---|---:|\n"
+                "| [Çimento](https://example.com/a) | -8 |\n| <b>Kum</b> | 3,5 |\n\nSon satır"
+            ),
+        })
+        html_body = rendered["htmlBody"]
+        self.assertIn('<table class="nora-table"', html_body)
+        self.assertIn(">Kalem</th>", html_body)
+        self.assertIn('<td align="right"', html_body)
+        self.assertIn('href="https://example.com/a"', html_body)
+        self.assertIn("&lt;b&gt;Kum&lt;/b&gt;", html_body)
+        self.assertIn("@media only screen and (max-width:600px)", html_body)
+        self.assertIn('name="viewport"', html_body)
+        self.assertNotIn("|---|", rendered["body"])
+        self.assertIn("| Çimento | -8 |", rendered["body"])
+        plain = render_agent_email({"to": "u@dafneconstruction.com", "subject": "s", "body": "a\n---\nb"})
+        self.assertNotIn("nora-table\"", plain["htmlBody"].split("</style>", 1)[1])
+        self.assertIn("---", plain["body"])
+
     def test_system_instruction_keeps_personalization_subtle_and_does_not_assume_identity(self):
         with patch(
             "nora.modules.conversations.agent_engine.get_contact_profile",

@@ -62,7 +62,7 @@ async def run_check(gas, check: dict, project: str, sources: ProjectSourceStore,
         ids[role] = sid
     subject = project_subject(name)
     cursor_note = _latest(knowledge, subject, CURSOR_KIND_PREFIX + check["id"]) or {}
-    params = fill_template(check["params"], project=name, sources=ids, cursor=int(cursor_note.get("row") or 0))
+    params = fill_template(check["params"], project=name, sources=ids, cursor=int(cursor_note.get("row") or 0), today=today)
     result = await gas.call(check["action"], params)
     finding = evaluate(check, result if isinstance(result, dict) else {}, today=today)
     previous = _latest(knowledge, subject, AUDIT_KIND_PREFIX + check["id"])
@@ -103,28 +103,62 @@ def audit_fact_lines(knowledge, *, limit: int = 12) -> list[str]:
     return lines
 
 
+def _cell(value) -> str:
+    # Hücre metnindeki '|' markdown tablosunu böler.
+    text = f"{value:g}" if isinstance(value, float) else str(value if value is not None else "")
+    return " ".join(text.replace("|", "/").split())[:120]
+
+
+def _md_table(header: list[str], rows: list[list]) -> list[str]:
+    return [
+        "| " + " | ".join(_cell(h) for h in header) + " |",
+        "|" + "---|" * len(header),
+        *("| " + " | ".join(_cell(v) for v in row) + " |" for row in rows),
+    ]
+
+
+def _alert_rows(alert: dict) -> tuple[list[str], list[list]]:
+    """Bulgu satırlarını tablo başlığı + satırlara çevirir; yeni anahtarlar 'yeni' etiketi alır."""
+    new_keys = set(map(str, alert["delta"].get("newKeys") or []))
+    items = [i for i in alert["top"][:10] if isinstance(i, dict)]
+    if not items:
+        return [], []
+    if "gapDays" in items[0]:
+        return ["Son dolu gün", "Girilmeyen gün"], [[i["lastFilledDate"], i["gapDays"]] for i in items]
+    if "net" in items[0]:
+        return ["Kalem", "Net", "Giriş", "Çıkış", "Durum"], [
+            [i["key"], i["net"], i["positive"], i["negative"], "yeni" if str(i["key"]) in new_keys else ""]
+            for i in items
+        ]
+    parsed = []
+    for i in items:
+        values = i.get("values") if "values" in i else i.get("key")
+        values = values if isinstance(values, list) else [values]
+        # anahtar biçimi report_checks._row_key / evaluate ile aynı olmalı
+        key = " | ".join(str(v) for v in (values[:3] if "values" in i else values))
+        tail = [f"[aç]({i['link']})" if i.get("link") else "", "yeni" if key in new_keys else ""]
+        parsed.append((values, tail))
+    width = max(len(values) for values, _ in parsed)
+    columns = list((alert.get("extra") or {}).get("columns") or [])[:width]
+    header = columns + [f"Alan {n + 1}" for n in range(len(columns), width)] + ["Hücre", "Durum"]
+    return header, [values + [""] * (width - len(values)) + tail for values, tail in parsed]
+
+
 def _alert_markdown(alerts: list[dict]) -> str:
     lines = []
     for a in alerts:
         prev = a["delta"].get("previousCount")
+        new_count = len(a["delta"].get("newKeys") or [])
         lines.append(
             f"### {a['project']} — {a['title']}\n"
-            f"Toplam {a['count']}" + (f" (önceki denetim: {prev})" if prev is not None else " (ilk denetim)") + "."
+            f"Toplam **{a['count']}**" + (f" (önceki denetim: {prev})" if prev is not None else " (ilk denetim)")
+            + (f", yeni: {new_count}" if new_count else "") + ".\n"
         )
-        if a["delta"]["newKeys"]:
-            lines.append("Yeni bulgular: " + "; ".join(str(k) for k in a["delta"]["newKeys"][:10]))
-        for item in a["top"][:5]:
-            if not isinstance(item, dict):
-                continue
-            if "gapDays" in item:
-                text = f"Son dolu gün {item['lastFilledDate']} ({item['gapDays']} gün girilmemiş)"
-            elif "net" in item:
-                text = f"{item['key']}: net {item['net']:g} (giriş {item['positive']:g}, çıkış {item['negative']:g})"
-            else:
-                values = item.get("values") or item.get("key") or []
-                text = " | ".join(map(str, values)) if isinstance(values, list) else str(values)
-            link = item.get("link")
-            lines.append(f"- {text}" + (f" ([hücre]({link}))" if link else ""))
+        header, rows = _alert_rows(a)
+        if rows:
+            lines.extend(_md_table(header, rows))
+            if a["count"] > len(rows):
+                lines.append(f"\n_İlk {len(rows)} satır gösterildi._")
         lines.append("")
     return "\n".join(lines)
 

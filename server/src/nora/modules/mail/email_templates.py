@@ -17,6 +17,45 @@ INLINE_MARKDOWN = re.compile(
 HEADING_MARKDOWN = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
 LIST_MARKDOWN = re.compile(r"^\s{0,3}([-*+])\s+(.+?)\s*$")
 ORDERED_LIST_MARKDOWN = re.compile(r"^\s{0,3}\d+[.)]\s+(.+?)\s*$")
+TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+TABLE_SEPARATOR = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+NUMERIC_CELL = re.compile(r"^[-+]?[\d.,]+\s*%?$")
+# <style> kaldıran istemcilerde inline stiller yeterli; media query yalnızca dar ekranda sıkılaştırır.
+RESPONSIVE_STYLE = (
+    "<style>@media only screen and (max-width:600px){"
+    ".nora-outer{padding:12px 6px !important}"
+    ".nora-card{padding:20px 16px 14px !important;font-size:14px !important}"
+    ".nora-table td,.nora-table th{padding:5px 6px !important;font-size:12px !important}"
+    "}</style>"
+)
+
+
+def _table_cells(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _render_table_html(header: list[str], rows: list[list[str]]) -> str:
+    cell = "padding:7px 9px;border-bottom:1px solid #e3ebe7;vertical-align:top;word-break:break-word;"
+    head = "".join(
+        f'<th align="left" style="{cell}background-color:#eef4f1;color:#183f35;'
+        f'font-weight:700;">{_render_inline_markdown(value)}</th>'
+        for value in header
+    )
+    body = []
+    for row in rows:
+        row = (row + [""] * len(header))[: len(header)]
+        body.append("<tr>" + "".join(
+            f'<td align="{"right" if NUMERIC_CELL.match(value) else "left"}" '
+            f'style="{cell}color:#34443f;">{_render_inline_markdown(value)}</td>'
+            for value in row
+        ) + "</tr>")
+    return (
+        '<div style="width:100%;overflow-x:auto;margin:0 0 16px;">'
+        '<table class="nora-table" role="table" width="100%" cellpadding="0" cellspacing="0" '
+        'style="width:100%;border-collapse:collapse;font-size:13px;line-height:1.45;'
+        'border:1px solid #e3ebe7;">'
+        f"<thead><tr>{head}</tr></thead><tbody>{''.join(body)}</tbody></table></div>"
+    )
 
 
 def _render_inline_markdown(text: str) -> str:
@@ -73,7 +112,25 @@ def _render_markdown_html(body: str) -> str:
             paragraph.clear()
 
     lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    for line in lines:
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        if (
+            TABLE_ROW.match(line)
+            and index < len(lines)
+            and TABLE_SEPARATOR.match(lines[index])
+        ):
+            flush_paragraph()
+            close_list()
+            header = _table_cells(line)
+            rows = []
+            index += 1
+            while index < len(lines) and TABLE_ROW.match(lines[index]):
+                rows.append(_table_cells(lines[index]))
+                index += 1
+            blocks.append(_render_table_html(header, rows))
+            continue
         heading = HEADING_MARKDOWN.match(line)
         unordered_item = LIST_MARKDOWN.match(line)
         ordered_item = ORDERED_LIST_MARKDOWN.match(line)
@@ -115,7 +172,11 @@ def _render_markdown_html(body: str) -> str:
 
 
 def _markdown_to_plain_text(body: str) -> str:
-    text = re.sub(r"^\s{0,3}#{1,6}\s+", "", body, flags=re.MULTILINE)
+    text = "\n".join(
+        line for line in body.split("\n")
+        if not ("|" in line and TABLE_SEPARATOR.match(line))
+    )
+    text = re.sub(r"^\s{0,3}#{1,6}\s+", "", text, flags=re.MULTILINE)
     text = re.sub(r"^\s{0,3}[-*+]\s+", "- ", text, flags=re.MULTILINE)
     text = re.sub(r"^\s{0,3}\d+[.)]\s+", "- ", text, flags=re.MULTILINE)
 
@@ -151,13 +212,15 @@ def render_agent_email(params: dict) -> dict:
     escaped_name = html.escape(display_name, quote=True)
     escaped_role = html.escape(identity["role"], quote=True)
     html_body = (
-        '<!doctype html><html><body style="margin:0;padding:0;'
+        '<!doctype html><html><head><meta name="viewport" '
+        'content="width=device-width,initial-scale=1">'
+        f'{RESPONSIVE_STYLE}</head><body style="margin:0;padding:0;'
         'background-color:#f2f6f4;font-family:Arial,Helvetica,sans-serif;'
         'color:#24352f;">'
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
         'border="0" style="width:100%;border-collapse:collapse;'
         'background-color:#f2f6f4;">'
-        '<tr><td align="center" style="padding:36px 14px;">'
+        '<tr><td class="nora-outer" align="center" style="padding:36px 14px;">'
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
         'border="0" style="width:100%;max-width:640px;border-collapse:separate;'
         'border-spacing:0;background-color:#ffffff;border:1px solid #e1e9e5;'
@@ -167,7 +230,7 @@ def render_agent_email(params: dict) -> dict:
         'font-weight:700;color:#ffffff;">NORA'
         '<span style="font-weight:400;color:#c5d8d0;">&nbsp;&nbsp;|&nbsp;&nbsp;'
         'DAFNE CONSTRUCTION</span></td></tr>'
-        '<tr><td style="padding:30px 32px 22px;font-size:15px;line-height:1.7;">'
+        '<tr><td class="nora-card" style="padding:30px 32px 22px;font-size:15px;line-height:1.7;">'
         f"{formatted_body}</td></tr>"
         '<tr><td style="padding:18px 32px 24px;border-top:1px solid #e7eeea;'
         'background-color:#fbfcfb;">'

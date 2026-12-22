@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
 
+from nora.modules.planning import discovery_session
 from nora.modules.planning.discovery_session import (
     MAX_IDEAS_PER_DAY,
     DiscoverySessionScheduler,
@@ -59,8 +60,8 @@ class DiscoverySessionSchedulerTests(unittest.TestCase):
         self.complete_all()
         third = self.scheduler.tick(now=base + 60)
         self.assertEqual(third["skipped"]["idea_generation"], "gap")
-        fourth = self.scheduler.tick(now=base + 400)
-        self.assertEqual(fourth["enqueued"], ["idea_generation"])
+        fourth = self.scheduler.tick(now=base + discovery_session.IDEA_GAP_SECONDS + 100)
+        self.assertIn("idea_generation", fourth["enqueued"])  # bir saatte derinleştirme de vadesini doldurur
 
     def test_modes_off_and_missing_gemini_enqueue_nothing(self):
         self.status = {"ideaEnabled": False, "discoveryEnabled": False}

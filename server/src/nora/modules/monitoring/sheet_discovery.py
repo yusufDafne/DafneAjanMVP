@@ -715,7 +715,7 @@ class SheetDiscoveryStore:
                 row = connection.execute(
                     """
                     SELECT event_id, spreadsheet_id, sheet_key, sheet_name,
-                        change_json
+                        change_json, attempts
                     FROM sheet_discovery_events
                     WHERE status = 'PENDING'
                         AND next_attempt_at <= ?
@@ -743,6 +743,7 @@ class SheetDiscoveryStore:
                     ),
                 )
                 event = dict(row)
+                event["attempts"] = int(row["attempts"] or 0) + 1  # bu sahiplenme dahil
                 event["change"] = json.loads(event.pop("change_json"))
                 event["leaseOwner"] = owner
                 connection.commit()

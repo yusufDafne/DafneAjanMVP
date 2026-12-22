@@ -49,6 +49,8 @@ function tableOpenApproved_(spreadsheetId, approvedSpreadsheetIds) {
   return SpreadsheetApp.openById(id);
 }
 
+const TABLE_ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
 function tableText_(value, timeZone) {
   if (value instanceof Date) {
     return isNaN(value.getTime()) ? '' : Utilities.formatDate(value, timeZone, 'yyyy-MM-dd');
@@ -197,6 +199,9 @@ function tableRowMatches_(table, row, filters) {
       return (f.values || []).some(function(v) { return tableCompare_(text, tableText_(v, table.timeZone)) === 0; });
     }
     if (op === 'contains') return tableFold_(text).indexOf(tableFold_(f.value)) !== -1;
+    // Sınır ISO tarihse yalnızca tarih hücreleri kıyaslanır; "bekleniyor" gibi metin tarih sayılmaz.
+    const bound = op === 'between' ? f.from : f.value;
+    if (TABLE_ISO_DATE.test(String(bound)) && !TABLE_ISO_DATE.test(text)) return false;
     if (op === 'gt') return text !== '' && tableCompare_(text, f.value) > 0;
     if (op === 'lt') return text !== '' && tableCompare_(text, f.value) < 0;
     if (op === 'between') return text !== '' && tableCompare_(text, f.from) >= 0 && tableCompare_(text, f.to) <= 0;
