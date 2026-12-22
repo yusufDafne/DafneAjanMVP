@@ -7,6 +7,7 @@ Bu rehber `server/src/nora/web/static/` içindir; üst kurallar için
 Sunucu tarafı gizli bağımlılık: `api/routes/ui.py` `<!-- ADMIN_PANEL_START -->…<!-- ADMIN_PANEL_END -->` bloğunu admin olmayan istekten regex ile siler ve `__IS_ADMIN__` yer tutucusunu değiştirir; blok işaretçilerini silme/yeniden adlandırma (yoksa `RuntimeError`).
 
 - Arayüz üç dosyadır: `index.html` (yapı), `style.css`, `app.js`; `/static/` altından servis edilir; API alanlarıyla sözleşme değişirse `server/src/nora/api/` ve testleriyle eşleştir.
+- Karşılama (tüm kullanıcılar, admin dahil): `index.html`'deki `.welcome` metni yalnızca yedektir; `app.js` `renderWelcome()` her sayfa açılışında `GET /api/v1/briefing/welcome` ile selam + direktifleri + tablo düğmelerini (düğme `… tablosunu tanıtmak istiyorum` mesajını gönderir) `textContent` ile çizer. Direktif metinleri sunucuda (`table_briefings.WELCOME_*`), burada değil.
 - Admin alanı `ADMIN_PANEL_START` / `ADMIN_PANEL_END` bloğudur. Sunucu admin olmayanlara bu bloğu HTML'den kaldırır; admin kontrollerini dışarı taşırma.
 - Admin panelinde gelen posta kontrolü üstte tam genişlikte; sade sistem özeti ve kompakt bakım kontrolü onun altındaki yan yana kartlardadır. Diğer yönetim kartları devamında akar.
 - “İnceleme gerekli” iç e-postalarının gövdesini yalnızca admin panelindeki ayrıntı isteği gösterir. Admin yalnızca doğrulanmış iç göndericiye aynı thread'de doğrudan yanıt verebilir veya iletiyi yoksayabilir; belirsiz/dış katılımcılara otomatik gönderim yapılmaz. Gönderimde token veya ikinci onay isteme.

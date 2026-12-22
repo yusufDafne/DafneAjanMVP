@@ -86,6 +86,11 @@ GAS_ACTION_NAMES = {
     "procurement_get_latest": "sheets.procurement.latest",
     "procurement_quality_summary": "sheets.procurement.quality_summary",
     "sheet_export_csv": "sheets.export_csv",
+    "sheet_table_describe": "sheets.table.describe",
+    "sheet_table_query": "sheets.table.query",
+    "sheet_table_match": "sheets.table.match",
+    "sheet_table_balance": "sheets.table.balance",
+    "projects_registry_read": "projects.registry.read",
     "create_analysis_spreadsheet": "drive.analysis_spreadsheet.create",
     "create_analysis_document": "drive.analysis_document.create",
     "gmail_search_threads": "gmail.threads.search",
@@ -121,7 +126,21 @@ GAS_LONG_ACTIONS = {
     "sheet_attendance_describe",
     "sheet_attendance_aggregate",
     "sheet_attendance_person",
+    "sheet_table_query",
+    "sheet_table_match",
+    "sheet_table_balance",
 }
+# Birden çok kaynak okuyan eylemler: iç içe her spreadsheetId kayıt defterinde olmalı.
+GAS_MULTI_SOURCE_ACTIONS = {"sheet_table_match", "sheet_table_balance"}
+
+
+def _nested_spreadsheet_ids(params: dict) -> list[str]:
+    sides = [params.get("left"), params.get("right"), *(params.get("sources") or [])]
+    return [
+        str(side.get("spreadsheetId", "")).strip()
+        for side in sides
+        if isinstance(side, dict)
+    ]
 
 
 class GasClient:
@@ -249,11 +268,20 @@ class GasClient:
             "sheet_export_csv",
             "procurement_get_latest",
             "procurement_quality_summary",
+            "sheet_table_describe",
+            "sheet_table_query",
+            "projects_registry_read",
         }:
             spreadsheet_id = str(request_params.get("spreadsheetId", "")).strip()
             if not AdminRegistryStore().get_sheet(spreadsheet_id):
                 raise ValueError("Spreadsheet ID kayıtlı içerik allowlist'inde değil")
             request_params["approvedSpreadsheetIds"] = [spreadsheet_id]
+        if action in GAS_MULTI_SOURCE_ACTIONS:
+            nested_ids = _nested_spreadsheet_ids(request_params)
+            registry = AdminRegistryStore()
+            if not nested_ids or not all(registry.get_sheet(sid) for sid in nested_ids):
+                raise ValueError("Spreadsheet ID kayıtlı içerik allowlist'inde değil")
+            request_params["approvedSpreadsheetIds"] = sorted(set(nested_ids))
         if action == "gmail_send_email":
             request_params = render_agent_email(request_params)
         request_id = request_id or uuid.uuid4().hex

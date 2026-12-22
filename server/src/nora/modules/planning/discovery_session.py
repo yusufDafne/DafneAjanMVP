@@ -23,6 +23,7 @@ DEEPEN_GAP_SECONDS = 30 * 60
 MAX_DEEPEN_JOBS_PER_DAY = 6
 MAX_QUALITY_JOBS_PER_DAY = 4
 MAX_ANALYSIS_JOBS_PER_DAY = 4
+AUDIT_START_HOUR = 1  # proje denetimi gece 01:00 sonrası, günde bir kez (AI yok, Gemini gerekmez)
 
 
 class DiscoverySessionScheduler:
@@ -116,8 +117,29 @@ class DiscoverySessionScheduler:
                     )
                     enqueued.append(follow_up)
 
+        audit_skip = self._audit_skip_reason(status, current, day_start)
+        if audit_skip:
+            skipped["report_audit"] = audit_skip
+        else:
+            self.queue.enqueue(
+                "report_audit", {"run_date": today}, priority=7, max_attempts=2,
+                idempotency_key=f"session-audit:{today}",
+            )
+            enqueued.append("report_audit")
+
         self._record(enqueued, skipped)
         return {"enqueued": enqueued, "skipped": skipped}
+
+    def _audit_skip_reason(self, status: dict, current: float, day_start: float) -> str | None:
+        if not status.get("discoveryEnabled"):
+            return "discovery_mode_off"
+        if self.queue.latest_active("report_audit"):
+            return "already_active"
+        if self.queue.count_since("report_audit", day_start) >= 1:
+            return "gap"
+        if datetime.fromtimestamp(current).astimezone().hour < AUDIT_START_HOUR:
+            return "gap"
+        return None
 
     def _followup_skip_reason(
         self, kind: str, cap: int, status: dict, day_start: float

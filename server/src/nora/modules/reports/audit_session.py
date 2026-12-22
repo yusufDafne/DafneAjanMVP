@@ -1,0 +1,191 @@
+"""Gece denetimi (`report_audit` işi) ve kademeli anomali bildirimi. Deterministik; AI çağrısı yok.
+
+Akış: Projects kayıt defteri senkronu → etkin denetimler × uygun projeler (GAS hesaplar) →
+`knowledge_notes` (`process`/`project:<ad>`/`audit:<denetim>`) → önceki bulguya göre yeni/kötüleşen
+anomaliler → sabah admin özeti (+ `notify_contacts` açık denetimlerde kişi defterinden tahmini
+ilgiliye) hatırlatma kuyruğuyla mesai saatinde gönderilir (operatör kararı, 2026-12-21).
+"""
+import time
+from datetime import date
+
+from nora.modules.contacts.contact_store import INITIAL_CONTACT, find_contact_for_interests
+from nora.modules.monitoring.system_monitor import next_daytime_timestamp
+from nora.modules.reports.project_sources import ProjectSourceStore, project_key, sync_from_registry
+from nora.modules.reports.report_checks import (
+    MAX_TOP,
+    ReportCheckStore,
+    delta,
+    evaluate,
+    fill_template,
+    fingerprint,
+    required_roles,
+)
+
+MAX_CALLS_PER_RUN = 40
+MAX_CONSECUTIVE_FAILURES = 3
+MAX_MAILS_PER_RUN = 20
+AUDIT_KIND_PREFIX = "audit:"
+CURSOR_KIND_PREFIX = "cursor:"
+
+
+def project_subject(project: str) -> str:
+    return f"project:{project}"
+
+
+def _latest(knowledge, subject: str, kind: str) -> dict | None:
+    notes = knowledge.list_notes(subject_id=subject, kind=kind, origin="system", limit=1)
+    return notes[0]["payload"] if notes else None
+
+
+def eligible_projects(check: dict, sources: ProjectSourceStore) -> list[str]:
+    excluded = {project_key(p) for p in check.get("excludeProjects") or []}
+    roles = required_roles(check["params"])
+    return [
+        item["project"] for item in sources.projects()
+        if str(item.get("status") or "Aktif").casefold() in {"aktif", "active", ""}
+        and project_key(item["project"]) not in excluded
+        and all(item["roles"].get(role, {}).get("accessible") for role in roles)
+    ]
+
+
+async def run_check(gas, check: dict, project: str, sources: ProjectSourceStore, knowledge,
+                    *, record: bool = True, today: date | None = None) -> dict:
+    """Tek denetimi tek projede çalıştırır. record=False sohbet içi anlık sorgudur (hafıza ve imleç değişmez)."""
+    name = sources.match_project(project)
+    if not name:
+        return {"status": "skipped", "reason": "Proje kayıtlı proje kaynaklarında bulunamadı", "project": project}
+    ids = {}
+    for role in sorted(required_roles(check["params"])):
+        sid = sources.resolve(name, role)
+        if not sid:
+            return {"status": "skipped", "reason": f"'{role}' kaynağı yok ya da erişilemiyor", "project": name}
+        ids[role] = sid
+    subject = project_subject(name)
+    cursor_note = _latest(knowledge, subject, CURSOR_KIND_PREFIX + check["id"]) or {}
+    params = fill_template(check["params"], project=name, sources=ids, cursor=int(cursor_note.get("row") or 0))
+    result = await gas.call(check["action"], params)
+    finding = evaluate(check, result if isinstance(result, dict) else {}, today=today)
+    previous = _latest(knowledge, subject, AUDIT_KIND_PREFIX + check["id"])
+    if previous and previous.get("version") != check["version"]:
+        previous = None  # denetim tanımı değişti: eski bulguyla kıyaslama anlamsız
+    change = delta(previous, finding)
+    payload = {
+        "checkId": check["id"], "title": check["title"], "version": check["version"], "project": name,
+        "severity": check["severity"], "ruleType": check["rule"]["type"], "count": finding["count"],
+        "anomaly": finding["anomaly"], "fingerprint": fingerprint(finding), "keys": finding["keys"],
+        "top": finding["top"], "extra": finding["extra"], "delta": change, "runAt": time.time(),
+    }
+    if record:
+        knowledge.add_note("process", subject, AUDIT_KIND_PREFIX + check["id"], payload, "system")
+        if check["rule"].get("cursor") and finding["extra"].get("lastDataRow"):
+            knowledge.add_note("process", subject, CURSOR_KIND_PREFIX + check["id"],
+                               {"row": finding["extra"]["lastDataRow"], "at": time.time()}, "system")
+    return {"status": "ok", **payload}
+
+
+def audit_fact_lines(knowledge, *, limit: int = 12) -> list[str]:
+    """Sohbet bağlamı için son denetim bulguları (tek satır, ham satır yok)."""
+    latest: dict[tuple, dict] = {}
+    for note in knowledge.list_notes(origin="system", limit=500):
+        if note["subject_type"] != "process" or not note["kind"].startswith(AUDIT_KIND_PREFIX):
+            continue
+        latest.setdefault((note["subject_id"], note["kind"]), note["payload"])
+    items = sorted(latest.values(), key=lambda p: (not p.get("anomaly"), p.get("project", ""), p.get("checkId", "")))
+    lines = []
+    for p in items[:limit]:
+        when = time.strftime("%Y-%m-%d", time.localtime(p.get("runAt") or 0))
+        state = "ANOMALİ" if p.get("anomaly") else "bilgi" if p.get("ruleType") == "info" else "temiz"
+        detail = (
+            f"son dolu gün {p['extra'].get('lastFilledDate')}, {p['count']} gün boşluk"
+            if p.get("ruleType") == "gap_days_gte" else f"{p.get('count')} kayıt"
+        )
+        lines.append(f"{when} · {p.get('project')} · {p.get('title')} ({p.get('checkId')}): {detail} [{state}]")
+    return lines
+
+
+def _alert_markdown(alerts: list[dict]) -> str:
+    lines = []
+    for a in alerts:
+        prev = a["delta"].get("previousCount")
+        lines.append(
+            f"### {a['project']} — {a['title']}\n"
+            f"Toplam {a['count']}" + (f" (önceki denetim: {prev})" if prev is not None else " (ilk denetim)") + "."
+        )
+        if a["delta"]["newKeys"]:
+            lines.append("Yeni bulgular: " + "; ".join(str(k) for k in a["delta"]["newKeys"][:10]))
+        for item in a["top"][:5]:
+            if not isinstance(item, dict):
+                continue
+            if "gapDays" in item:
+                text = f"Son dolu gün {item['lastFilledDate']} ({item['gapDays']} gün girilmemiş)"
+            elif "net" in item:
+                text = f"{item['key']}: net {item['net']:g} (giriş {item['positive']:g}, çıkış {item['negative']:g})"
+            else:
+                values = item.get("values") or item.get("key") or []
+                text = " | ".join(map(str, values)) if isinstance(values, list) else str(values)
+            link = item.get("link")
+            lines.append(f"- {text}" + (f" ([hücre]({link}))" if link else ""))
+        lines.append("")
+    return "\n".join(lines)
+
+
+def queue_notifications(alerts: list[dict], checks: dict[str, dict], reminders, *, now: float) -> int:
+    """Admin özeti + notify_contacts denetimleri için tahmini ilgiliye; mesai saatine planlanır."""
+    if not alerts:
+        return 0
+    run_at = next_daytime_timestamp(now)
+    day = time.strftime("%Y-%m-%d", time.localtime(run_at))
+    outbox: dict[str, list[dict]] = {INITIAL_CONTACT[1]: list(alerts)}
+    for alert in alerts:
+        check = checks[alert["checkId"]]
+        if not check.get("notifyContacts") or not check.get("interests"):
+            continue
+        selected = find_contact_for_interests(check["interests"][:10])
+        if selected.get("status") == "resolved" and selected.get("matched"):
+            outbox.setdefault(selected["contact"]["email"], []).append(alert)
+    queued = 0
+    for recipient, items in list(outbox.items())[:MAX_MAILS_PER_RUN]:
+        key = "audit:" + recipient + ":" + ",".join(sorted(f"{a['checkId']}@{a['fingerprint']}" for a in items))
+        body = (
+            "Gece denetiminde önceki denetime göre **yeni ya da kötüleşen** bulgular:\n\n"
+            + _alert_markdown(items[:MAX_TOP])
+            + "\nAyrıntı için Nora'ya proje ve denetim adını yazarak sorabilirsin."
+        )
+        reminders.enqueue(run_at, key[:300], recipient,
+                          f"Nora gece denetimi — {day} — {len(items)} bulgu", body[:20000])
+        queued += 1
+    return queued
+
+
+async def run_audit_session(gas, registry, knowledge, reminders, *, sources: ProjectSourceStore | None = None,
+                            checks: ReportCheckStore | None = None, now: float | None = None) -> dict:
+    now = time.time() if now is None else now
+    sources = sources or ProjectSourceStore(registry.db_path)
+    checks = checks or ReportCheckStore(registry.db_path)
+    sync = await sync_from_registry(gas, registry, sources)
+    total = {"ran": 0, "skipped": 0, "failed": 0, "anomalies": 0}
+    alerts: list[dict] = []
+    failures = 0
+    enabled = {c["id"]: c for c in checks.list(only_enabled=True)}
+    for check in enabled.values():
+        for project in eligible_projects(check, sources):
+            if total["ran"] + total["failed"] >= MAX_CALLS_PER_RUN or failures >= MAX_CONSECUTIVE_FAILURES:
+                total["skipped"] += 1
+                continue
+            try:
+                outcome = await run_check(gas, check, project, sources, knowledge)
+            except Exception:
+                total["failed"] += 1
+                failures += 1
+                continue
+            failures = 0
+            if outcome["status"] != "ok":
+                total["skipped"] += 1
+                continue
+            total["ran"] += 1
+            total["anomalies"] += int(outcome["anomaly"])
+            if outcome["anomaly"] and outcome["delta"]["worsened"]:
+                alerts.append(outcome)
+    mails = queue_notifications(alerts, enabled, reminders, now=now)
+    return {"status": "completed", "sync": sync, **total, "alerts": len(alerts), "mailsQueued": mails,
+            "aiCalls": 0, "estimatedTokens": 0}

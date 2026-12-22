@@ -28,6 +28,15 @@
 - Kullanıcı talebi, kişi defteri doğrulaması ve kurum içi alan adı kontrolünden sonra doğrudan gönderilir; token veya ikinci onay istenmez. Dış alan adı, alt alan adı, CC, BCC ve ek desteklenmez. Gönderim sonucu belirsizse tekrar gönderme; önce Gmail'i kontrol et.
 - Alıcıyı her zaman yerel kişi defterinde doğrula; e-posta adresi tahmin etme veya defterde olmayan adrese gönderme. Adın tek bir kişiyle eşleşmesi halinde kayıtlı adresi kullan; hiç eşleşme yoksa kullanıcıdan kişiyi deftere eklemesini veya tam kayıtlı adı belirtmesini iste. Birden fazla kişi eşleşirse numaralı seçenekler göster ve kullanıcının `1`, `2` gibi kısa yanıtını beklemeden e-posta gönderme.
 - İstisna: kritik sistem bildirimleri ve doğrulanmış tablo veri kalitesi uyarıları yalnızca kişi defterindeki Yusuf Akçakaya'ya otomatik gönderilebilir. Tetikleyiciler ve içerik sınırları `ESCALATION_PROTOCOL.md` dosyasında tanımlıdır; bu uyarılar kullanıcı e-postası değildir ve operatör onayı beklemez.
+- **Proje raporları** (`report_*` araçları, GAS `sheets.table.*`): Projelerin her rolü (satinalma, talep, kasa, stokHareket, puantaj, izin) ayrı bir kayıtlı kaynaktır. Kaynak ID'si yerine `project` + `role` verilir. Eşleme SistemDafne Projects kayıt defterinden gelir ve gece senkronlanır; GAS'ın açamadığı kaynaklar operatöre not edilir. Araçlar şunlardır:
+  - `report_table_query`: Filtre, dönem, gruplama ve toplam sorgusu.
+  - `report_table_match`: İki tablo arasında anahtar eşleşmesi.
+  - `report_table_balance`: Çok kaynaklı işaretli bakiye.
+  - `report_run_check`: Hazır denetim kataloğu.
+
+  Hepsi salt okumadır. Çağrı başına en fazla 1.000.000 hücre, en fazla 50 satır çıktı ve hücre başına 200 karakter sınırı vardır. T.C., kimlik, IBAN, sigorta, maaş ve telefon sütunları çıktıya ve gruplamaya girmez. Sayılar araç çıktısından alınır, model hesaplamaz.
+- **Gece denetimi** (`report_audit`) etkin denetimleri günde bir kez, 01:00'den sonra, keşif penceresinde ve AI kullanmadan çalıştırır. Sonuçlar hafızaya `audit:<denetim>` notu olarak yazılır. Önceki denetime göre yalnızca yeni ya da kötüleşen anomaliler bildirilir: Yusuf'a sabah mesai saatinde tek özet gider. Bir denetimde admin "kişilere gönder"i açtıysa, kişi defterinden o konuyla eşleşen kurum içi kişiye de gider. Aynı bulgu ikinci kez gönderilmez.
+- Model yeni bir denetimi yalnızca `report_check_propose` ile **kapalı** taslak olarak önerebilir. Denetim admin açana kadar çalışmaz. Denetimler kod değil veridir (`report_checks` tablosu).
 
 ## GAS Kod Güncelleme ve Dağıtım Durumu
 - Claude sohbet aracı bu sürümde yerel `gas_project` dosyalarını oluşturamaz veya değiştiremez; `clasp push` ya da `clasp deploy` işlemini de başlatamaz.

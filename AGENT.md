@@ -1,6 +1,6 @@
 # AGENT.md — Nora (Dafne kurumsal ajanı) · kök rehber
 
-> Son doğrulama: 2026-12-08 · Sınıf: L · Test durumu: `pytest tests` 353 geçti; `npm test` (gas_project) 64 geçti / 1 kaldı (bilinen, bkz. R9)
+> Son doğrulama: 2026-12-08 · Sınıf: L · Test durumu: `pytest tests` 379 geçti (2026-12-21); `npm test` (gas_project) 72 geçti / 1 kaldı (bilinen, bkz. R9)
 > Kök dizin adı `AGENT_workspace` (eski ad `kurumsal-ajan-mvp`; README'de hâlâ geçer, bkz. R15). GitHub: `yusufDafne/DafneAjanMVP`, dal `main`.
 
 Bu dosya tüm repo için geçerlidir; alt dizinlerin `AGENT.md` dosyaları buna **ek**tir (yalnızca o dizinde çalışırken oku). Okuyucular: (1) bu repoya ilk kez gelen model, (2) operatör, (3) gelecekteki geliştirme oturumları. **Kod ve testler doğrudur**; belge çelişirse belgeyi düzelt ve günlüğe yaz. Doğrulanmayan bilgi `(doğrulanmadı)`, çıkarım `(varsayım)`, operatörden gelen `(operatör kararı, tarih)` etiketiyle yazılır.
@@ -32,8 +32,10 @@ Bu dosya tüm repo için geçerlidir; alt dizinlerin `AGENT.md` dosyaları buna 
 |---|---|---|
 | API, admin erişimi, sohbet uçları | `server/src/nora/api/` (`routes/`, `dependencies.py`, `services.py`) | IP denetimini ve kamu/admin yanıt farkını koru; yeni admin ucu `Depends(require_admin)` |
 | Sohbet davranışı, araçlar, sistem promptu | `modules/conversations/agent_engine.py` (`load_system_instruction`, `chat`) | Araç bildirimi ve dağıtım `chat()` içinde satır içi (R4); kamu/admin ayrımı `public_user` |
-| Puantaj/mesai sorusu | `conversations/puantaj_tools.py` + GAS `sheets/attendance_tools.js` | Model sayı hesaplamaz; yanıt şablonla yazılır |
+| Puantaj/mesai sorusu | `conversations/puantaj_tools.py` + GAS `sheets/attendance_tools.js` | Model sayı hesaplamaz; yanıt şablonla yazılır. İsteğe bağlı `project` → proje puantaj kaynağı |
+| Proje raporu, denetim, gece anomali bildirimi | `modules/reports/` (`project_sources`, `report_checks`, `report_tools`, `audit_session`) + GAS `sheets/table_query.js`; admin `/admin/report-checks`, `/admin/project-sources[/sync]` | Denetim kod değil veridir; model yalnızca kapalı taslak önerir. Bildirim yalnızca yeni/kötüleşen bulgu, sabah mesai saatinde; kişiye gönderim denetim başına admin bayrağıyla |
 | Yeni tablo/sekme tanıtmak | `.claude/skills/ajan-gelistir/SKILL.md` | Kod değil **hafıza** işi (hint/kayıt defteri); yazma yok |
+| Kullanıcıdan tablo bilgisi toplamak (karşılama + röportör) | `conversations/table_briefings.py` (store, araçlar, prompt, karşılama, dışa aktarma), `GET /api/v1/briefing/welcome`, admin `/admin/briefings[/export]` | Beyanlar **doğrulanmamıştır**; talimat/gerçek sayılmaz, sohbet cevaplarına girmez. Kayıt sırasında tablo içeriği okunmaz |
 | Keşif, profil, bilgi notları | `modules/monitoring/`, `modules/planning/discovery_session.py`, `worker.py` | Ham hücre değeri saklanmaz/gönderilmez; günlük kotalar |
 | Fikir üretimi, gece değerlendirmesi | `modules/planning/autonomous_jobs.py`, `development_backlog.py` | Rapor/plan uygulama yetkisi değildir; R2 |
 | Gelen/giden e-posta | `modules/mail/`, `agent_engine.process_inbound_email` | Yalnızca doğrulanmış `@dafneconstruction.com`; gövde 90 gün |
@@ -119,8 +121,9 @@ Aşağıdaki "reçeteler" gerçek kodu izler. Her satırdaki **hepsi** birlikte 
 | Eklemek istediğin | Dokun (sırayla) |
 |---|---|
 | **Deterministik sorgu aracı** (puantaj kalıbı; rapor/analiz için tercih edilen yol) | 1) GAS `modules/sheets/<x>_tools.js` (salt okuma, sınırlı çıktı) 2) `web_app.js` handler tablosu 3) `mcp_bridge.GAS_ACTION_NAMES` (+ uzun sürerse `GAS_LONG_ACTIONS`) 4) Python `modules/conversations/<x>_tools.py` (declarations + prompt + şablon) 5) `agent_engine.chat` içinde `function_declarations` + `elif name == ...` dağıtımı (R4) 6) GAS testi `gas_project/tests/` + `tests/api/` 7) `npm test` + `deploy.ps1` |
+| **Proje denetimi** (MailServisi tarzı rapor/anomali) | Kod değil: `report_checks` satırı (`POST /admin/report-checks`; şablonda `{role:<rol>}`, `{project}`, `{cursor}`). Yeni GAS primitifi gerekiyorsa `sheets/table_query.js` + `report_checks.ALLOWED_ACTIONS` + test |
 | **Analiz betiği** (hafızaya ölçülmüş gerçek) | `gas_project/src/modules/sheets/analysis_scripts.js` + `monitoring/analysis_scripts.py` (`SCRIPT_CATALOG`, `SCRIPT_VERSION` ↑) + test; fikir bağlamı `capability_coverage` kataloğu otomatik görür |
-| **Arka plan iş türü** | `worker.py` işleyici sözlüğü + `discovery_session.py` (gün sınırı/aralık) + `api/routes/admin.py` iş türü listeleri (`/admin/runs` filtreleri, ~satır 208) + `tests/planning/` |
+| **Arka plan iş türü** (ör. `report_audit`) | `worker.py` işleyici sözlüğü + `discovery_session.py` (gün sınırı/aralık) + `api/routes/admin.py` iş türü listeleri (`/admin/runs` filtreleri, ~satır 208) + `tests/planning/` |
 | **Rapor çıktısı** (Sheet/Doc) | GAS `drive/outputs.js` (`create_analysis_*`: ≤5 sekme, 1000 sat./50 sütun, 50.000 hücre; belge ≤50.000 karakter); Python tarafı `send_internal_email`/araç; paylaşım kuralı Anayasa'da |
 | **Zamanlanmış rapor / bildirim** | Zamanlayıcı Python'da (`modules/work/reminder_scheduler.py` kalıbı; GAS trigger/polling yok); alıcı kişi defterinden; kritik uyarı `ESCALATION_PROTOCOL` + `notify_*` (`agent_engine`); `modules/reports` henüz yok — açılacaksa burada |
 | **Yeni playbook/yetenek** | `AgentCapabilityStore` + `record_agent_capability`; admin etkinleştirir; kod gerekmez |
@@ -164,13 +167,16 @@ Aşağıdaki "reçeteler" gerçek kodu izler. Her satırdaki **hepsi** birlikte 
 - [ ] **Başlık-direnci** (operatör kararı 2026-12-08): `headerCompleteness`/`incompleteHeaderTabs` fikir üretimi bağlamından ve `quality_finding`/değerlendirme sinyallerinden çıkarılmalı; fikir promptlarına "başlık eksikliği hata değildir" kuralı eklenmeli; `merge_clusters.py` zaten bu ilkeyi küme açıklamasına yazıyor. Uygulama bir sonraki ajan geliştirme seansında.
 - [ ] **Araç kayıt defteri (R4)** — `puantaj_tools.py` şablonunu genelle: her araç (bildirim + işleyici + `public_user` kuralı + prompt) tek modülde, `chat()` yalnızca kayıt defterini dolaşsın. Davranış değişmeden, araç araç taşı; her adımda `tests/conversations` + `tests/api/test_puantaj_tools.py`.
 - [ ] **Aşama 4**: chat/mail'de `knowledge_notes` sorgusu. Not: `hint` ve `analysis:*` zaten kaynak aramasında geliyor (`_bounded_sheet_agent_context`); eksik olan serbest sorgu/derinlik katmanı (`relationships`, `quality_finding`) kullanımı. Aşama 5: MVP denemesi (migration temizliği tamam).
+- [x] **Proje denetimi + gece anomali bildirimi** (2026-12-21): `modules/reports/`, GAS `sheets.table.*`, `report_audit` işi, denetim kataloğu (veri). Açık: kişi kapsamı şimdilik kişi defterinden tahmin (operatör ayrıntıyı verecek); `izinSSID` kaynakları ve Projects kayıt defteri erişimi `AgentPlans/ErisimBekleyenSSID.md`'de bekleyebilir; admin paneline denetim kartı (UI) yok, uçlar var.
 - [ ] **Rapor ve bildirim katmanı** (nihai hedef): zamanlanmış rapor talebi (roadmap örnek talebi: pazartesi 08:30 geciken işler özeti), rapor şablonları, birim bazlı alıcı yönlendirme. Önce deterministik araç + `create_analysis_*` çıktısı, sonra zamanlayıcı; `modules/reports/` bu iş için açılabilir.
 - [ ] **Retention/redaksiyon** (R6): `ai_exchanges` yalnızca yeni mesajları sakla veya 30 gün sil; `exchanges` ucuna `limit`.
 - [ ] **Ponytail #1, #2, #5, #6** (R3, R8, R7) — `docs/ponytail_review_2026-12-04.md`; #3, #7, #8 önce doğrula.
 - [ ] **Şema birleştirme** (R5): store'ların `CREATE TABLE`'larını `schema.py`'ye toplamak veya (daha ucuz) tablo envanterini `server/AGENT.md`'de güncel tutmak.
 - [ ] **Çift kurulum** (`NightlyImprovementWorker` API'de ve worker'da): hangisinin gerçekten çalıştığını/ikisinin gerekliliğini doğrula (doğrulanmadı).
 - [ ] **Kullanıcı hesapları/RBAC** (roadmap Faz 5), **kalıcı clasp kimlik doğrulaması** (R10), **Claude ile ajan-yazımı GAS betikleri** (Faz 4; yetki ayrıca açılır).
-- [ ] `.claude/` (skill'ler) şu an izlenmiyor (`git status` ?? ); commit edilip edilmeyeceği operatör kararı.
+- [x] `.claude/` (skill'ler) commit edildi (2026-12-21, `edff4e5`).
+- [ ] **Tanıtım toplanana kadar ayrıntılı keşfi bekletme**: yeni kaydedilen kaynak, gece penceresinde (19:00–07:00 veya keşif/fikir modu) otomatik `sheet_template_index`/`knowledge_*` ile profillenir; "kullanıcı tanıtımı önce" için kaynak başına bir bekletme bayrağı yok. Gerekirse `claim_next_source` (`sheet_discovery.py`), `AutonomousSheetDiscoveryWorker` tarama listesi ve `worker.py` kaynak listeleri tek yardımcıdan süzülmeli.
+- [ ] **Kullanıcı tanıtımlarını işleme**: `table_briefings` içeriği şu an yalnızca saklanır/dışa aktarılır; güçlü modelle işlendikten sonra doğrulanmış kısımlar `hint`'e (`ajan-gelistir`) taşınır. Otomatik `knowledge_deepen` girdisi yapılmadı (beyan güvenilmez ipucu olduğu için).
 
 ## Karar kayıtları
 
@@ -182,10 +188,14 @@ Aşağıdaki "reçeteler" gerçek kodu izler. Her satırdaki **hepsi** birlikte 
 - **Puantaj deterministik** (2026-12-08): model veriyi okuyup yorumlamaz; araç hesaplar, Python şablonu yazar.
 - **Fikir kayıtları Markdown** (operatör): SQLite'a yazılmaz; dosya durum+değerlendirme için tek kaynak.
 - **Tablo başlıkları kalite sinyali değil** (operatör, 2026-12-08): bkz. "Tablo gerçeği".
+- **Proje kaynakları ve gece denetimi** (operatör, 2026-12-21): SistemDafne'den edinilen SSID'ler GAS doğrulamasıyla doğrudan kayıt defterine işlenir (birim `Proje/<rol>`), açılamayanlar operatöre not edilir. Kapsam şimdilik Nora kişi defteri (tahmini eşleme). Bildirim yalnızca yeni/kötüleşen bulgu: önce Yusuf'a sabah özeti, kişiye gönderim denetim başına admin bayrağıyla. Proje rapor araçları kimlik olmadığından tüm (pilot) kullanıcılara açık; hassas sütun engeli kalır.
 - **Neden `matrixLayout` silinmez**: profil kullanmasa da sohbet ajanı tarih sütunu aralığı için kullanıyor.
 
 ## Değişiklik günlüğü
 
+- 2026-12-21 — **proje raporları + gece denetimi**: SistemDafne MailServisi raporları (bekleyen talep, eksik/fazla teslimat, kasa kodu, İK işaretleme, negatif stok, mesai boşluğu, planlanan izin, yeni kasa hareketi) kopyalanmadan parametrik GAS primitiflerine (`sheets.table.describe|query|match|balance`, `projects.registry.read`) ve veri olarak saklanan denetim kataloğuna (`report_checks`) dönüştürüldü. `modules/reports/`: proje×rol kaynak eşlemesi (`project_sources`, Projects kayıt defteri senkronu, `scripts/seed_project_sources.py`), sohbet araçları `report_*`, `report_audit` gece işi (01:00 sonrası, AI yok) → `knowledge_notes` `audit:*` → yeni/kötüleşen bulgu sabah özeti. Puantaj araçlarına isteğe bağlı `project`. `pytest tests` 379 geçti; `npm test` 72/73 (R9).
+- 2026-12-21 — **kullanıcı tablo tanıtımı**: her sayfa açılışında karşılama + kısa direktifler (`/briefing/welcome`); sohbette röportör akışı (`table_briefing_status`, `record_table_briefing`) beyanları `table_briefings`e yazar; admin `/admin/briefings` ve `/export` (güçlü modele verilecek düz metin). Kayıt defterine 4 tablo eklendi: `DB_INVENTORY`, `WHOUSE_STOCKS`, `TDF_DATABASE`, `İCRA TOPLANTISI NOTLARI` (`KASA_LBY_SHAHAT` zaten kayıtlıydı; `DB_INTERIMPAYMENTS` ve `Shahat Kat Bazlı İlerleme` GAS hesabında erişim yok → kaydedilmedi). Canlı: servis yeniden başlatılana kadar yok.
+- 2026-12-21 — **kişiler ve tablo sahipleri**: kişi defterine Teknik Ofis/Bütçe/Hakediş/İK sorumluları (unvandan tahmin edilen çalışma alanlarıyla) eklendi; `DB_INTERIMPAYMENTS`→Şenol Tepe, `KASA_LBY_SHAHAT`→Selahattin Bayçelebi, `Shahat Kat Bazlı İlerleme`→Çağdaş Köseoğlu sahip olarak bağlandı (sahip yalnızca erişim-kaybı bildirimi ve export'ta kullanılır; veri kalitesi bildirimi yönlendirmesi çalışma alanı/birim/unvandan gelir). **Hata düzeltildi**: `find_contact_for_interests` boş ('' her metinde geçer) veya <3 karakterli ('ik'⊂'tedarik') değerlerle sahte skor veriyordu; artık ≥3 karakter. Canlı: servis yeniden başlatılana kadar eski eşleşme kodu çalışır (veri yazıldı, davranış aynı).
 - 2026-12-08 — **belge kodla senkronlandı**: kök ve alt `AGENT.md` dosyaları şablona göre yeniden kuruldu; "tek şema" iddiası, "Anthropic-only adapter" tanımı, İngilizce/Türkçe karışımı, eksik süreç modeli, eksik riskler düzeltildi; `docs/architecture-plan.md`'e "Gerçekleşen durum", `roadmap_phases.md`'ye düzeltmeler eklendi. Koda dokunulmadı. Canlı: —
 - 2026-12-08 `58a2868` — Puantaj deterministik GAS araçları, Gemini model geçişi, yönlendirme kuralları.
 - 2026-12-04 `4b14f70`…`e82165b` (7 commit) — GAS yetenek özeti/`dynamic/` kaldırma, sütun şeridi + artımlı profil + analiz betikleri, admin panel ayrımı/hafıza kartı, migration → tek şema, merkezi AI/GAS kayıt + Gemini-only keşif + bilgi notları (aşama 0–3).

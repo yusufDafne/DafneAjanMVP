@@ -480,9 +480,11 @@ def find_contact_for_interests(
             for value in values:
                 normalized_value = normalize_name(value)
                 for interest in normalized_interests:
+                    # Kısa değer ('ik' → 'tedarik') içerme eşleşmesiyle yanlış yönlendirir.
                     if (
                         interest
                         and len(interest) >= 3
+                        and len(normalized_value) >= 3
                         and (
                             interest in normalized_value
                             or normalized_value in interest

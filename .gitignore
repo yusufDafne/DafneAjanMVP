@@ -14,3 +14,5 @@ workspace/reminder_scheduler.lock
 workspace/agentic_reviews/
 workspace/agentic_plans/
 
+workspace/seeds/
+AgentPlans/ErisimBekleyenSSID.md

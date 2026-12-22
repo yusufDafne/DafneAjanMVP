@@ -2635,6 +2635,46 @@ if (IS_ADMIN) {
 }
 refreshPublicMaintenanceStatus();
 
+// Her sayfa açılışında (tüm kullanıcılar) karşılama: selam + kısa direktifler + tanıtılacak tablo düğmeleri.
+// Sunucu yanıt vermezse index.html'deki statik karşılama kalır.
+async function renderWelcome() {
+  const box = messages.querySelector('.welcome');
+  if (!box) return;
+  try {
+    const response = await fetch('/api/v1/briefing/welcome');
+    if (!response.ok) return;
+    const data = await response.json();
+    const greeting = document.createElement('strong');
+    greeting.textContent = data.greeting;
+    const steps = document.createElement('ol');
+    steps.className = 'welcome-steps';
+    for (const text of data.directives) {
+      const step = document.createElement('li');
+      step.textContent = text;
+      steps.appendChild(step);
+    }
+    box.replaceChildren(greeting, steps);
+    if (data.tables && data.tables.length) {
+      const chips = document.createElement('div');
+      chips.className = 'welcome-tables';
+      for (const table of data.tables) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.textContent = table.briefings ? `${table.name} · ${table.briefings} not` : table.name;
+        chip.addEventListener('click', () => {
+          input.value = `${table.name} tablosunu tanıtmak istiyorum`;
+          form.requestSubmit();
+        });
+        chips.appendChild(chip);
+      }
+      box.appendChild(chips);
+    }
+  } catch (error) {
+    console.error('Welcome could not be loaded:', error);
+  }
+}
+renderWelcome();
+
 for (const id of ['#reviewPlanFeed', '#adminPlans', '#adminIdeas']) {
   const list = document.querySelector(id);
   if (list) makeAccordion(list);

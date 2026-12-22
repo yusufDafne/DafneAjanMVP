@@ -15,9 +15,18 @@ from nora.modules.administration.admin_access import (
     sanitize_admin_access_details,
 )
 from nora.modules.conversations.agent_engine import sanitize_public_answer
+from nora.modules.conversations.table_briefings import welcome_payload
 
 
 router = APIRouter()
+
+
+@router.get("/briefing/welcome")
+async def briefing_welcome(services: AppServices = Depends(get_services)):
+    """Sayfa açılışı karşılaması (tüm kullanıcılar): selam, direktifler, tanıtılacak tablo adları."""
+    return welcome_payload(
+        services.agent.admin_registry, services.agent.table_briefings
+    )
 
 
 @router.post("/chat")

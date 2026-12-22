@@ -226,6 +226,28 @@ class ContactStoreTests(unittest.TestCase):
         )
         self.assertFalse(fallback["matched"])
 
+    def test_empty_and_short_values_never_count_as_a_match(self):
+        # Boş birim/unvan ('' her metnin içinde geçer) ve 'İK' ('tedarik' içinde geçer)
+        # gerçek eşleşme sayılmamalı; eşleşme yoksa üst akıl yedeği kullanılır.
+        register_internal_contacts(
+            [{
+                "displayName": "Kısa Birim",
+                "email": "kisa.birim@dafneconstruction.com",
+                "title": "Uzman",
+                "department": "İK",
+            }],
+            self.db_path,
+        )
+
+        # agent_engine.notify_data_quality_contact'ın satın alma kaynağı için kullandığı liste
+        result = find_contact_for_interests(
+            ["procurement", "purchasing", "satın alma", "tedarik"],
+            self.db_path,
+        )
+
+        self.assertFalse(result["matched"])
+        self.assertEqual(result["contact"]["email"], "yusufakcakaya@dafneconstruction.com")
+
 
 if __name__ == "__main__":
     unittest.main()

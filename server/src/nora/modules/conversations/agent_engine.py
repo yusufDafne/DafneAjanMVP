@@ -42,11 +42,27 @@ from nora.modules.conversations.puantaj_tools import (
     puantaj_declarations,
     render_puantaj_answer,
 )
+from nora.modules.conversations.table_briefings import (
+    BRIEFING_PROMPT,
+    BRIEFING_TOOLS,
+    TableBriefingStore,
+    briefing_declarations,
+    handle_briefing_tool,
+)
 from nora.modules.mail.email_policy import validate_email_content, validate_internal_email
 from nora.modules.monitoring.knowledge_notes import KnowledgeStore
 from nora.modules.monitoring.source_context_index import SheetContextIndex
 from nora.modules.planning.development_backlog import DevelopmentIdeaStore
 from nora.modules.planning.email_capability_plans import EmailCapabilityPlanStore
+from nora.modules.reports.audit_session import audit_fact_lines
+from nora.modules.reports.project_sources import ProjectSourceStore
+from nora.modules.reports.report_checks import ReportCheckStore
+from nora.modules.reports.report_tools import (
+    REPORT_PROMPT,
+    REPORT_TOOLS,
+    handle_report_tool,
+    report_declarations,
+)
 from nora.modules.work.reminders import schedule_reminder
 from nora.modules.work.sheet_event_alerts import (
     cancel_sheet_row_alert,
@@ -237,6 +253,7 @@ DATA_READ_TOOLS = {
     "sheet_get_date_summary",
     "procurement_get_latest",
     *PUANTAJ_TOOLS,
+    *REPORT_TOOLS,
     "create_analysis_document",
     "create_analysis_spreadsheet",
 }
@@ -322,6 +339,7 @@ class AgentEngine:
         self.development_ideas = DevelopmentIdeaStore()
         self.capability_store = AgentCapabilityStore()
         self.admin_registry = AdminRegistryStore()
+        self.table_briefings = TableBriefingStore()
         self.sheet_context_index = SheetContextIndex()
         self.active_model_name: str | None = None
         self.api_key = settings.anthropic_api_key
@@ -561,6 +579,11 @@ class AgentEngine:
         parts.append(
             PUANTAJ_PROMPT
         )
+        parts.append(BRIEFING_PROMPT)
+        parts.append(REPORT_PROMPT)
+        audit_lines = audit_fact_lines(KnowledgeStore(self.admin_registry.db_path))
+        if audit_lines:  # gece denetiminin ölçtüğü gerçekler; ayrıntı için canlı araç çağrılır
+            parts.append("# Son Gece Denetimi Bulguları\n" + "\n".join(f"- {line}" for line in audit_lines))
         parts.append(
             "# Satın Alma Son Kayıtları\n"
             "'En son ne aldık' veya en son alımın tutarı sorulduğunda izinli "
@@ -3228,6 +3251,8 @@ class AgentEngine:
                         )
                     )
                 function_declarations.extend(puantaj_declarations(types))
+                function_declarations.extend(briefing_declarations(types))
+                function_declarations.extend(report_declarations(types))
                 tools = [types.Tool(function_declarations=function_declarations)]
                 contents = build_chat_contents(types, prior_context, message)
                 complexity = classify_request(message)
@@ -3286,7 +3311,7 @@ class AgentEngine:
                         # Kaynak bulup veriyi okumadan "inceleniyor" diyen yanıt ihtiyacı karşılamaz.
                         if (
                             "find_registered_sources" in tools_called
-                            and not tools_called & DATA_READ_TOOLS
+                            and not tools_called & (DATA_READ_TOOLS | BRIEFING_TOOLS)
                             and not nudged
                         ):
                             nudged = True
@@ -3346,6 +3371,12 @@ class AgentEngine:
                             trace_args = {"idea": "[redacted]"}
                         elif name == "puantaj_person":
                             trace_args = {"person": "[redacted]"}
+                        elif name == "record_table_briefing":
+                            trace_args = {
+                                "table": args.get("table"),
+                                "topic": args.get("topic"),
+                                "text": "[redacted]",
+                            }
                         elif name == "get_contact_profile":
                             trace_args = {"contact": "[redacted]"}
                         elif name == "set_maintenance_mode":
@@ -3376,6 +3407,7 @@ class AgentEngine:
                                     "start_sheet_template_index",
                                     "sheet_get_date_summary",
                                     "puantaj_person",
+                                    "record_table_briefing",
                                 }
                                 else args
                             )
@@ -3600,7 +3632,14 @@ class AgentEngine:
                                 result = await gas.call(name, args)
                                 current_service = "Claude"
                         elif name in PUANTAJ_TOOLS:
-                            source_id = self._puantaj_source_id()
+                            puantaj_project = str(args.pop("project", "") or "").strip()
+                            source_id = (
+                                ProjectSourceStore(self.admin_registry.db_path).resolve(
+                                    puantaj_project, "puantaj"
+                                )
+                                if puantaj_project
+                                else self._puantaj_source_id()
+                            )
                             gas_args = (
                                 await self._check_authorized_sheet_access(
                                     {**args, "spreadsheetId": source_id},
@@ -3631,6 +3670,28 @@ class AgentEngine:
                                     **result,
                                     "sistemNotu": PUANTAJ_RESULT_NOTE,
                                 }
+                        elif name in REPORT_TOOLS:
+                            db_path = self.admin_registry.db_path
+                            current_service = "GAS"
+                            result = await handle_report_tool(
+                                name,
+                                args,
+                                gas=gas,
+                                sources=ProjectSourceStore(db_path),
+                                checks=ReportCheckStore(db_path),
+                                knowledge=KnowledgeStore(db_path),
+                            )
+                            current_service = "Claude"
+                        elif name in BRIEFING_TOOLS:
+                            result = handle_briefing_tool(
+                                name,
+                                args,
+                                store=self.table_briefings,
+                                registry=self.admin_registry,
+                                session_id=session_id,
+                                memory_key=memory_key,
+                                email_mode=email_mode,
+                            )
                         elif name == "procurement_get_latest":
                             gas_args = await self._check_authorized_sheet_access(
                                 args,

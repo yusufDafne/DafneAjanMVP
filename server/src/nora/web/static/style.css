@@ -367,6 +367,11 @@ body[data-admin="false"] #desktopMascot { display:block; }
 .compact-entry .compact-remove { flex:0 0 auto; margin:0; padding:6px 9px; font-size:11px; }
 .management-state { min-height:1.5em; color:var(--secondary); }
 .welcome { color:var(--muted); }
+.welcome strong { color:var(--text); }
+.welcome-steps { margin:10px 0 0; padding-left:22px; }
+.welcome-steps li { margin:4px 0; }
+.welcome-tables { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
+.welcome-tables button { padding:6px 12px; font-size:13px; }
 .agent-progress {
   display:flex;
   align-items:flex-start;

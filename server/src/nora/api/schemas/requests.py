@@ -111,3 +111,24 @@ class AdminHintRequest(BaseModel):
     spreadsheet_id: str = Field(alias="spreadsheetId", max_length=128)
     text: str = Field(min_length=1, max_length=600)
     tab: str | None = Field(default=None, max_length=100)
+
+
+class AdminReportCheckRequest(BaseModel):
+    id: str = Field(min_length=3, max_length=61)
+    title: str = Field(min_length=1, max_length=120)
+    description: str = Field(min_length=1, max_length=600)
+    action: str = Field(min_length=1, max_length=40)
+    params: dict
+    rule: dict
+    interests: list[str] = Field(default_factory=list, max_length=10)
+    exclude_projects: list[str] = Field(default_factory=list, alias="excludeProjects", max_length=20)
+    severity: str = Field(default="medium", max_length=10)
+
+    model_config = {"populate_by_name": True}
+
+
+class AdminReportCheckFlagsRequest(BaseModel):
+    enabled: bool | None = None
+    notify_contacts: bool | None = Field(default=None, alias="notifyContacts")
+
+    model_config = {"populate_by_name": True}

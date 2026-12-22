@@ -2,6 +2,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server" / "src"))
@@ -34,7 +35,7 @@ class DiscoverySessionSchedulerTests(unittest.TestCase):
     def complete_all(self):
         for kind in (
             "idea_generation", "sheet_template_index", "knowledge_deepen", "knowledge_quality",
-            "knowledge_analysis",
+            "knowledge_analysis", "report_audit",
         ):
             item = self.queue.latest_active(kind)
             if item:
@@ -47,7 +48,7 @@ class DiscoverySessionSchedulerTests(unittest.TestCase):
         base = time.time()
         first = self.scheduler.tick(now=base)
         self.assertEqual(
-            sorted(first["enqueued"]),
+            sorted(k for k in first["enqueued"] if k != "report_audit"),
             ["idea_generation", "knowledge_deepen", "sheet_template_index"],
         )
         # Aktif iş varken tekrar eklemez.
@@ -67,7 +68,9 @@ class DiscoverySessionSchedulerTests(unittest.TestCase):
         self.assertEqual(result["enqueued"], [])
         self.status = {"ideaEnabled": True, "discoveryEnabled": True}
         self.gemini = False
-        result = self.scheduler.tick(now=time.time())
+        # 00:30: gece denetimi henüz başlamaz, böylece yalnızca Gemini atlaması kaydedilir.
+        night = datetime.now().astimezone().replace(hour=0, minute=30, second=0, microsecond=0).timestamp()
+        result = self.scheduler.tick(now=night)
         self.assertEqual(result["skipped"]["session"], "gemini_disabled")
         runs = AgentRunLedger(self.db).recent(since_seconds=10**9)
         self.assertEqual(runs[0]["skip_reason"], "gemini_disabled")
@@ -95,6 +98,17 @@ class DiscoverySessionSchedulerTests(unittest.TestCase):
         again = self.scheduler.tick(now=base + 10)
         self.assertEqual(again["skipped"]["knowledge_quality"], "gap")
         self.assertEqual(again["skipped"]["knowledge_analysis"], "gap")
+
+    def test_report_audit_runs_once_per_day_after_start_hour_without_gemini(self):
+        self.gemini = False  # denetim deterministiktir; Gemini kapalıyken de çalışır
+        night = datetime.now().astimezone().replace(hour=0, minute=30, second=0, microsecond=0).timestamp()
+        self.assertEqual(self.scheduler.tick(now=night)["skipped"]["report_audit"], "gap")
+        self.assertIn("report_audit", self.scheduler.tick(now=night + 2 * 3600)["enqueued"])
+        self.complete_all()
+        later = self.scheduler.tick(now=night + 3 * 3600)
+        self.assertEqual(later["skipped"]["report_audit"], "gap")
+        self.status = {"ideaEnabled": False, "discoveryEnabled": False}
+        self.assertEqual(self.scheduler.tick(now=night + 4 * 3600)["skipped"]["report_audit"], "discovery_mode_off")
 
 
 if __name__ == "__main__":

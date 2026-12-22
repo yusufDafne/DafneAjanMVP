@@ -74,6 +74,13 @@ def puantaj_declarations(types):
         ),
     }
     period = {"type": "string", "description": f"Dönem: {_PERIOD_HELP}."}
+    project = {
+        "type": "string",
+        "description": (
+            "Yalnızca soru belirli bir projenin puantajını soruyorsa proje adı (örn. ISPARTA "
+            "HASTANE); verilmezse ana puantaj kaynağı kullanılır."
+        ),
+    }
     codes = {
         "type": "array",
         "items": {"type": "string"},
@@ -87,7 +94,7 @@ def puantaj_declarations(types):
                 "aralığı olduğunu verir; kişi satırı döndürmez. Filtre değerinden emin "
                 "değilsen önce bunu çağır."
             ),
-            parameters={"type": "object", "properties": {"measure": measure}},
+            parameters={"type": "object", "properties": {"measure": measure, "project": project}},
         ),
         types.FunctionDeclaration(
             name="puantaj_aggregate",
@@ -101,6 +108,7 @@ def puantaj_declarations(types):
                 "type": "object",
                 "properties": {
                     "measure": measure,
+                    "project": project,
                     "period": period,
                     "groupBy": {
                         "type": "string",
@@ -143,6 +151,7 @@ def puantaj_declarations(types):
                 "type": "object",
                 "properties": {
                     "measure": measure,
+                    "project": project,
                     "person": {"type": "string"},
                     "period": period,
                     "codes": codes,

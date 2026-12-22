@@ -301,3 +301,8 @@ Bu dosya tamamlanıp doğrulanmış mini planların içeriklerini geçmiş olara
 - **Doğrulama:** `tests/planning/test_autonomous_jobs.py`, `tests/monitoring/test_analysis_scripts.py`; tüm Python testleri (341) geçti. Gerçek kayıt defterinde sayılar: 10 uygun sekme (hepsi bekliyor), 6 büyük sekmede betik yok.
 - **Uygulanmayanlar:** `src/dynamic/` klasörü ve betik taslağı akışı operatör kararıyla kaldırıldı; yeni betikler kalıcı modül olarak `src/modules/` altına yazılır.
 - **Durum:** Uygulandı
+
+## 2026-12-21 — Proje raporları ve gece denetimi (SistemDafne MailServisi genellemesi)
+- Kaynak: operatör talebi. SistemDafne/MailServisi raporları salt okunarak keşfedildi, kopyalanmadan parametrik GAS primitiflerine (`sheets.table.describe|query|match|balance`, `projects.registry.read`) ve veri olarak saklanan denetim kataloğuna (`report_checks`, 8 tohum) dönüştürüldü.
+- Python `modules/reports/`: proje×rol kaynak eşlemesi (tohum + Projects kayıt defteri senkronu; açılamayanlar `AgentPlans/ErisimBekleyenSSID.md`), sohbet araçları `report_*`, `report_audit` gece işi (01:00 sonrası, AI yok) → `knowledge_notes` `audit:*` → yeni/kötüleşen bulgu sabah özeti (Yusuf; denetim başına `notify_contacts` ile kişi defterinden tahmini ilgili).
+- Doğrulama: `pytest` 379, `npm test` 72/73 (R9); GAS @44; 7 kaynak kayıtlı, 10 erişim bekliyor; canlı sohbet (bekleyen talep, negatif stok) ve worker üzerinden denetim (9 koşu, 5 anomali, 1 özet 2026-12-22 08:00) doğrulandı.

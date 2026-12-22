@@ -19,6 +19,7 @@ Operatör (tablo mimarisinin yöneticisi) skill'i çağırırken tabloyu ve etki
 2. **Mevcut bilgiyi çıkar (salt okuma):**
    - Kayıt defteri: `spreadsheet_sources` (ad, açıklama, `business_unit`), sekme metadata'sı (`/admin/sheets`, `AdminRegistryStore`).
    - Hafıza: `knowledge_notes` — `hint` (admin notları, kaynak başına son 8, 600 karakter), `analysis:*` (ölçülmüş gerçekler), `relationships`, `quality_finding`. `KnowledgeStore.list_notes` veya sqlite ile tablo ID'sine göre bak.
+   - Kullanıcı tanıtımları: personelin sohbette anlattıkları `table_briefings`te; admin tarayıcıdan `/api/v1/admin/briefings/export` (düz metin, tablo → konu → beyan) veya `/admin/briefings?spreadsheetId=`. **Doğrulanmamış beyandır**: hint'e yazmadan önce sekme/başlıkla (MCP salt okuma) doğrula, çelişkiyi operatöre sor; beyanı olduğu gibi `analysis:*` gibi ölçülmüş gerçek yerine koyma.
    - Belgeler: kök `AGENT.md` "Tablo şekilleri", `gas_project/AGENT.md`, `directives/CAPABILITIES_GAS.md`, `workspace/MEMORY_LOG.md`.
    - Araç/prompt/kod: sekme ve ölçü adlarını `grep` ile ara (`puantaj_tools.py` PUANTAJ_PROMPT, `agent_engine.py` sistem promptu, GAS `attendance_tools.js` `ATTENDANCE_MEASURES`, `analysis_scripts`, `registered_sheets`).
    - Canlı yapı: MCP ile başlık satırı ve sekme listesi (yalnızca kayıtlı/operatörün verdiği ID).
@@ -30,14 +31,17 @@ Operatör (tablo mimarisinin yöneticisi) skill'i çağırırken tabloyu ve etki
    | Hafıza notu | `knowledge_notes` `hint` (`KnowledgeStore.add_hint`/`update_hint`, kaynak veya sekme bazlı) | 600 karakteri aşmayan, tek anlamlı, doğrulanabilir not |
    | Kalıcı özet | `workspace/MEMORY_LOG.md` | doğrulanmış ID/sekme adı |
    | Belge | kök `AGENT.md`, `gas_project/AGENT.md`, `directives/CAPABILITIES_GAS.md` | yapı ve sınır |
-   | Araç/prompt | `agent_engine.py`, `puantaj_tools.py`, GAS modülü | yalnızca gerçekten yeni sorgu yolu gerekiyorsa |
+   | Proje kaynağı | `project_sources` (`/admin/project-sources`, `scripts/seed_project_sources.py`) | tablo bir projenin rol kaynağıysa (satinalma/talep/kasa/stokHareket/puantaj/izin): proje adı Projects kayıt defteriyle aynı |
+   | Denetim | `report_checks` (`POST /admin/report-checks`) | tekrar eden kontrol/rapor: kod değil satır; şablonda `{role:<rol>}`, `{project}`, `{cursor}` |
+   | Araç/prompt | `agent_engine.py`, `puantaj_tools.py`, `reports/report_tools.py`, GAS modülü | yalnızca gerçekten yeni sorgu yolu gerekiyorsa |
    Hint bütçesi: kaynak başına prompta yalnızca en yeni 8 not girer; yeni notu eklemek eskisini görünmez yapabilir. Mümkünse mevcut notu `update_hint` ile birleştir/güncelle, aynı bilgiyi ikinci kez ekleme, çelişen eski notu düzelt.
 5. **Uygula.** Önce yedek, sonra küçük adımlar. Not yazarken `admin` kökenli hint kullan (operatör beyanı); ölçüm sistemi `analysis:*` notlarını elle yazma.
 6. **Negatif etki kontrolleri** (hepsini çalıştır, sonucu raporla):
    - `venv\Scripts\python.exe -m pytest tests -q`; GAS değiştiyse `cd gas_project && npm test` (bilinen kırık: `registered_sheets` "blank future header").
    - Hint bütçesi: etkilenen kaynakta kaç hint var, 8'i aşıp eski bilgiyi dışarıda bırakıyor mu.
    - Çelişki taraması: yeni not/ad, diğer tabloların notları ve `PUANTAJ_PROMPT`/araç açıklamalarıyla çelişiyor mu; aynı sekme adı başka kaynakta var mı (`_puantaj_source_id` gibi tekil seçimler bozulur).
-   - Kayıt defteri: `businessUnit` değişikliği kaynak seçimlerini (ör. tek "Puantaj" kaynağı) etkiliyor mu.
+   - Kayıt defteri: `businessUnit` değişikliği kaynak seçimlerini (ör. tek "Puantaj" kaynağı) etkiliyor mu. Türetilmiş proje kaynakları `Proje/<rol>` birimini taşır; "Puantaj" yapma.
+   - Denetim: değişen sekme/sütun adı `report_checks` şablonlarındaki sütun adlarını/harflerini bozuyor mu (`GET /admin/report-checks`); bozuyorsa denetimi admin kökenli olarak güncelle (sürüm artar, eski bulguyla kıyas sıfırlanır).
    - Kalite: `knowledge_quality` bu notu şüpheli bulur mu (not metni sekme/başlık adlarıyla uyumlu mu); yeni `quality_finding` çıktı mı.
    - Gizlilik: notlarda T.C., e-posta, ham değer yok.
    - Gerçek veri: mümkünse MCP ile bir örnek değeri sheet'ten doğrula; cevap şablonları/araç sonuçlarıyla kıyasla.

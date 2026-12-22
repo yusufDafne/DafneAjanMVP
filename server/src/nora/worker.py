@@ -24,6 +24,7 @@ from nora.modules.monitoring.analysis_scripts import (
 )
 from nora.modules.monitoring.note_quality import run_quality_session
 from nora.modules.monitoring.sheet_discovery import SheetDiscoveryStore
+from nora.modules.reports.audit_session import run_audit_session
 from nora.modules.planning.autonomous_jobs import (
     DevelopmentIdeaGenerationWorker,
     NightlyImprovementWorker,
@@ -159,6 +160,9 @@ async def _run() -> None:
         return await run_analysis_session(
             gas, agent.admin_registry, agent.sheet_context_index, knowledge, source_ids
         )
+
+    async def run_report_audit(payload: dict) -> dict:
+        return await run_audit_session(gas, agent.admin_registry, knowledge, ReminderStore())
 
     def record_context_mismatch(record: dict) -> None:
         source = record["source"]
@@ -364,6 +368,7 @@ async def _run() -> None:
             "knowledge_deepen": run_knowledge_deepen,
             "knowledge_quality": run_knowledge_quality,
             "knowledge_analysis": run_knowledge_analysis,
+            "report_audit": run_report_audit,
         },
     )
     reminder_worker = LocalReminderScheduler(

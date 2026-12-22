@@ -11,7 +11,7 @@
 ## Yerleşim (modül → test)
 
 - `api/` — uç noktalar ve akışlar (`test_admin_access`, `test_mail_routes`, `test_work_items_api`, `test_puantaj_tools`, `test_procurement_latest`, `test_session_activity`).
-- `administration/` (kayıt defteri, bakım, istemci kullanımı, operasyon günlüğü), `contacts/`, `conversations/` (sohbet motoru, AI yönlendirme, Claude router/smoke, e-posta politikası, gelen posta, yetenek deposu), `mail/`, `monitoring/` (keşif, bağlam indeksi, bilgi notu, kalite, analiz betikleri, sistem izleme, drive envanteri, satır uyarısı), `planning/` (backlog, otonom işler, keşif oturumu, e-posta yetenek planı), `work/` (kuyruk, hatırlatma).
+- `administration/` (kayıt defteri, bakım, istemci kullanımı, operasyon günlüğü), `contacts/`, `conversations/` (sohbet motoru, AI yönlendirme, Claude router/smoke, e-posta politikası, gelen posta, yetenek deposu, `test_table_briefings` = kullanıcı tablo tanıtımı: store, araçlar, karşılama, dışa aktarma, admin uçları), `mail/`, `monitoring/` (keşif, bağlam indeksi, bilgi notu, kalite, analiz betikleri, sistem izleme, drive envanteri, satır uyarısı), `planning/` (backlog, otonom işler, keşif oturumu, e-posta yetenek planı), `work/` (kuyruk, hatırlatma).
 - `integrations/test_gas_contract.py` — GAS action/zarf sözleşmesi (Python istemcisi ↔ GAS tablosu); GAS log aramasını yamayla kapatır, `.env` sırrı gerektirmez.
 - Python alt dizinlerinde `__init__.py` bulundur; yeni testi köke düz dosya olarak ekleme (klasör düzeni modül düzeniyle eşleşir).
 

@@ -18,6 +18,7 @@
 |---|---|---|
 | Yeni HTTP ucu | `api/routes/<x>.py`, `api/routes/__init__.py` (`api_v1_router`), `api/schemas/` | Admin ise `Depends(require_admin)`; yanıt zarfı/hata biçimi `bootstrap.py` |
 | Sohbet araç ekle/değiştir | `modules/conversations/agent_engine.py`: `chat()` içinde `function_declarations` (~2668–3231) ve `elif name == …` (~3321–4000) | `public_user` dalını unutma; `puantaj_tools.py` ayrı modül kalıbıdır |
+| Kullanıcı tablo tanıtımı (röportör) | `modules/conversations/table_briefings.py`; `agent_engine.chat` içinde `BRIEFING_TOOLS` dalı | Araçlar e-postada kapalı; `record_table_briefing` metni trace/audit'te redakte; `find_registered_sources` + briefing aracı birlikte veri-okuma nudge'ını tetiklemez |
 | Sistem promptu | `agent_engine.load_system_instruction` | `directives/` 3 dosya + `workspace/MEMORY_LOG.md` + etkin playbook'lar buraya girer |
 | Yeni arka plan iş türü | `worker.py` (işleyici sözlüğü ~satır 361), `planning/discovery_session.py` (aralık/gün sınırı), `api/routes/admin.py` (~208 iş türü listeleri) | Gemini-only bağlam (`gemini_only`/`prefer_gemini`); yeni iş `ensure_ai_available()` çağırmalı |
 | Keşif/profil kuralı | `monitoring/autonomous_discovery.py` (`_profile_plan`, kotalar), `monitoring/sheet_discovery.py` (state/snapshot), `monitoring/source_context_index.py` (profil/sütun/bağlam) | Ham değer saklanmaz; GAS limitleriyle eşleşen sabitler |
@@ -62,6 +63,7 @@
 | `knowledge_quality` | indeks işi bitince | 4 | metadata-only kontrol, AI yok; şüpheli not → `quality_finding` (otomatik düzeltme yok) |
 | `knowledge_analysis` | indeks işi bitince | 4 / ≤12 GAS çağrısı | profile göre betik seçer (tarih serisi→`matrix_summary`, ≥1000 satır→`long_table_summary`); `analysis:<betik>:<sheetId>` sistem notu |
 | `development_review` | admin ucu `POST /admin/work-items/development-review`, gece | — | açık fikirleri değerlendirir |
+| `report_audit` | scheduler (keşif penceresi, 01:00 sonrası; Gemini gerekmez) | günde 1 / ≤40 GAS çağrısı | `modules/reports/audit_session.py`: Projects senkronu → etkin denetimler × uygun projeler → `process`/`project:<ad>`/`audit:<denetim>` notu (+ `cursor:<denetim>`) → yeni/kötüleşen anomali → `reminders` ile sabah özeti (idempotency: alıcı + denetim@parmak izi), en çok 20 mail; AI yok |
 
 - Scheduler `tick` 60 sn; aralık **minimumdur**, gün sınırına ulaşınca kuyruğa atmayı bırakır. Tek worker işleri sırayla yürütür.
 - Pencere: bakım (manuel + `idea`/`discovery` modları) **veya** 19:00–07:00 yerel (`off_hours`). Bilinen boşluk (R7): `off_hours` tek başına yeterli, bakım açık olmasa da keşif başlar; bakımı kapatmak gece penceresini durdurmaz.
@@ -95,10 +97,11 @@
 - `platform/database/schema.py` (14): `work_items`, `source_contexts`, `sheet_tab_profiles`, `sheet_column_profiles`, `sheet_context_findings`, `drive_inventory_runs`, `drive_inventory_files`, `sheet_ai_context_notes`, `sheet_tab_access_observations`, `nightly_discovery_strategies`, `discovery_strategies`, `operation_events`, `operation_imports`, `api_response_logs`.
 - `platform/ai_exchange_log.py`: `agent_runs`, `ai_exchanges`, `prompt_blobs`, `ai_provider_settings_history`. `adapters/claude/model_router.py`: `model_calls`.
 - `administration/`: `assigned_plans`, `spreadsheet_sources`, `spreadsheet_access_history`, `spreadsheet_source_inventory` (`admin_registry`); `ai_provider_settings`; `client_usage`; `maintenance_settings`, `maintenance_windows`.
-- `contacts/`: `contacts`, `contact_profiles`. `conversations/`: `conversation_messages`, `ip_memory_messages`, `agent_capabilities`.
+- `contacts/`: `contacts`, `contact_profiles`. `conversations/`: `conversation_messages`, `ip_memory_messages`, `agent_capabilities`, `table_briefings` (kullanıcı tablo beyanları: tablo/sekme, konu, metin ≤1500, `reporter`, `reporter_key` = `ip-sha256:` bellek anahtarı; ham IP yok; retention yok).
 - `mail/scheduled_mail.py`: `inbound_mail`, `inbound_mail_processing`, `mail_job_runs`, `mail_scan_state`, `observed_mail_contacts`, `scheduled_mail_drafts`.
 - `monitoring/`: `knowledge_notes`; `sheet_discovery_*` (`state`, `snapshots`, `events`, `findings`), `nightly_discovery_usage`; `monitor_findings|scopes|state|workbooks` (`system_monitor`).
 - `work/reminder_scheduler.py`: `reminders`, `reminder_events`, `reminder_worker_state`.
+- `reports/`: `project_sources` (proje × rol × ID, `accessible`, `is_test`, köken seed|registry), `report_checks` (denetim kataloğu: action + params/rule şablonu, `enabled`, `notify_contacts`, köken seed|admin|ai, `version`).
 - Büyüme: hiçbir yerde retention yok. `ai_exchanges` en hızlı büyür (araç döngüsü konuşmayı yeniden gönderir, mail başına ~1 MB), sonra `api_response_logs`. `GAS_Log` sayfası en çok 5000 satır (sınırda en eski 1000 silinir). DB 2026-12-08'de ≈85 MB. Zamanlamayı genişletmeden önce tablo boyutlarını ölç.
 
 ## Tablo şekilleri: puantaj ve mesai matrisi (tam metin)
@@ -126,6 +129,7 @@ Ayrıntı ve öncelik kök [../AGENT.md](../AGENT.md) "Riskli noktalar": R2 (fik
 
 ## Değişiklik günlüğü
 
+- 2026-12-21 — `table_briefings` modülü/tablosu, `GET /briefing/welcome`, admin `/admin/briefings` + `/export`, `chat()` içine briefing araç dalı ve `BRIEFING_PROMPT`; kök günlüğe bakın. Konular: `table_briefings.TOPICS` (ilk dördü çekirdek: birincil sayfalar, amaç, istisna, çalışma prensibi).
 - 2026-12-08 — belge kodla senkronlandı: tablo envanteri (şemanın dağınık olduğu), süreç modeli, iş türü tablosu ve kotalar yeniden yazıldı; keşif AI bütçesi 10/50.000 → 60/300.000 (kod: `sheet_discovery.py`) düzeltildi; adapter tanımına Gemini ve sağlayıcı yönlendirici eklendi; belge Türkçeleştirildi; R-numaraları bağlandı. Koda dokunulmadı.
 - 2026-12-04 — canlı test izni, geçici tam-içerik kaydı kararı, `server/migrations/` kaldırıldı (şema `schema.py` + store'lar), keşif oturumu zamanlayıcısı, bilgi notları (aşama 0–3).
 

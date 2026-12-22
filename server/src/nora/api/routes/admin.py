@@ -6,7 +6,7 @@ from pathlib import Path
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi import Path as PathParam
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from nora.adapters.google_apps_script.clasp_manager import deploy_with_approval
 from nora.adapters.google_apps_script.mcp_bridge import (
@@ -22,6 +22,8 @@ from nora.api.schemas.requests import (
     AdminHintRequest,
     AdminIdeaRequest,
     AdminPlanRequest,
+    AdminReportCheckFlagsRequest,
+    AdminReportCheckRequest,
     AdminSheetInfoRequest,
     AdminSheetRequest,
     ClaspDeployRequest,
@@ -29,12 +31,15 @@ from nora.api.schemas.requests import (
 )
 from nora.api.services import AppServices
 from nora.modules.administration.admin_access import ADMIN_IP
+from nora.modules.conversations.table_briefings import export_markdown
 from nora.modules.contacts.contact_store import (
     list_internal_contacts,
     remove_internal_contact,
     register_internal_contacts,
 )
 from nora.modules.monitoring.drive_inventory import DriveInventoryStore
+from nora.modules.reports.project_sources import ProjectSourceStore, sync_from_registry
+from nora.modules.reports.report_checks import ReportCheckStore
 from nora.platform.config import (
     DIRECTIVES_DIR,
     WORKSPACE_DIR,
@@ -187,6 +192,29 @@ async def list_knowledge(
     }
 
 
+@router.get("/admin/briefings", dependencies=[Depends(require_admin)])
+async def list_table_briefings(
+    spreadsheet_id: str | None = Query(default=None, alias="spreadsheetId"),
+    limit: int = Query(default=200, ge=1, le=1000),
+    services: AppServices = Depends(get_services),
+):
+    """Kullanıcıların anlattığı tablo bilgileri (doğrulanmamış beyan) ve tablo başına sayılar."""
+    store = services.agent.table_briefings
+    return {"briefings": store.list(spreadsheet_id, limit), "counts": store.counts()}
+
+
+@router.get(
+    "/admin/briefings/export",
+    dependencies=[Depends(require_admin)],
+    response_class=PlainTextResponse,
+)
+async def export_table_briefings(services: AppServices = Depends(get_services)):
+    """Daha güçlü bir modele verilecek düz metin döküm: tablo → konu → beyanlar."""
+    return export_markdown(
+        services.agent.table_briefings, services.agent.admin_registry
+    )
+
+
 @router.get("/admin/runs", dependencies=[Depends(require_admin)])
 async def agent_runs(
     kind: str | None = Query(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,80}$"),
@@ -206,6 +234,7 @@ async def agent_runs(
 SESSION_KINDS = {
     "discovery": (
         "sheet_template_index", "knowledge_deepen", "knowledge_quality", "knowledge_analysis",
+        "report_audit",
     ),
     "idea": ("idea_generation",),
 }
@@ -926,3 +955,43 @@ def clasp_deploy(
     if not result["success"]:
         raise HTTPException(status_code=502, detail=result)
     return result
+
+
+# Proje raporları: denetim kataloğu (veri) ve proje × rol kaynakları.
+@router.get("/admin/report-checks", dependencies=[Depends(require_admin)])
+async def list_report_checks(services: AppServices = Depends(get_services)):
+    return {"checks": ReportCheckStore(services.agent.admin_registry.db_path).list()}
+
+
+@router.post("/admin/report-checks", dependencies=[Depends(require_admin)])
+async def save_report_check(body: AdminReportCheckRequest, services: AppServices = Depends(get_services)):
+    try:
+        check = ReportCheckStore(services.agent.admin_registry.db_path).save(
+            body.model_dump(by_alias=True), origin="admin",
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {"check": check}
+
+
+@router.post("/admin/report-checks/{check_id}/flags", dependencies=[Depends(require_admin)])
+async def set_report_check_flags(
+    check_id: str, body: AdminReportCheckFlagsRequest, services: AppServices = Depends(get_services),
+):
+    check = ReportCheckStore(services.agent.admin_registry.db_path).set_flags(
+        check_id, enabled=body.enabled, notify_contacts=body.notify_contacts,
+    )
+    if not check:
+        raise HTTPException(status_code=404, detail="Denetim bulunamadı")
+    return {"check": check}
+
+
+@router.get("/admin/project-sources", dependencies=[Depends(require_admin)])
+async def list_project_sources(services: AppServices = Depends(get_services)):
+    return {"sources": ProjectSourceStore(services.agent.admin_registry.db_path).rows()}
+
+
+@router.post("/admin/project-sources/sync", dependencies=[Depends(require_admin)])
+async def sync_project_sources(services: AppServices = Depends(get_services)):
+    registry = services.agent.admin_registry
+    return await sync_from_registry(gas, registry, ProjectSourceStore(registry.db_path))
