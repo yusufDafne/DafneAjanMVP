@@ -10,6 +10,7 @@ import httpx
 
 from nora.modules.mail.email_templates import render_agent_email
 from nora.modules.administration.admin_registry import AdminRegistryStore
+from nora.platform import policy
 from nora.platform.operation_log import OperationEventStore
 from nora.platform.config import WORKSPACE_DIR, settings
 
@@ -287,6 +288,13 @@ class GasClient:
             if not nested_ids or not all(registry.get_sheet(sid) for sid in nested_ids):
                 raise ValueError("Spreadsheet ID kayıtlı içerik allowlist'inde değil")
             request_params["approvedSpreadsheetIds"] = sorted(set(nested_ids))
+        if action == "sheet_access_check" and not policy.can_check_unregistered_ids():
+            # Pilot kapalı (Plan 08): yalnızca kayıtlı kimlikler denetlenir.
+            registry = AdminRegistryStore()
+            ids = [sid for sid in request_params.get("spreadsheetIds") or [] if registry.get_sheet(str(sid))]
+            if not ids:
+                raise ValueError("Pilot modu kapalı: erişim kontrolü yalnızca kayıtlı kimliklerle yapılır")
+            request_params["spreadsheetIds"] = ids
         if action == "gmail_send_email":
             request_params = render_agent_email(request_params)
         request_id = request_id or uuid.uuid4().hex

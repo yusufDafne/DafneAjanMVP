@@ -14,6 +14,7 @@ from nora.platform.config import DATABASE_PATH
 
 MAX_HINT_CHARS = 600
 MAX_HINTS_IN_PROMPT = 8
+DEFAULT_REVIEW_AFTER_DAYS = 90
 RELATIONSHIP_KIND = "relationships"
 RELATIONSHIP_REFRESH_SECONDS = 7 * 24 * 3600
 
@@ -96,6 +97,7 @@ class KnowledgeStore:
         text: str,
         *,
         tab: str | None = None,
+        review_after_days: int | None = None,
     ) -> int:
         text = " ".join(str(text).split())[:MAX_HINT_CHARS]
         if not text:
@@ -103,6 +105,8 @@ class KnowledgeStore:
         payload = {"text": text}
         if tab:
             payload["tab"] = " ".join(tab.split())[:100]
+        if review_after_days:
+            payload["reviewAfterDays"] = max(1, min(int(review_after_days), 3650))
         return self.add_note("source", spreadsheet_id, "hint", payload, "admin")
 
     def hint_subject(self, note_id: int) -> str | None:
@@ -205,16 +209,34 @@ class KnowledgeStore:
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             rows = connection.execute(
                 """
-                SELECT payload_json, id FROM knowledge_notes
+                SELECT payload_json, id, COALESCE(updated_at, created_at) FROM knowledge_notes
                 WHERE subject_id = ? AND kind = 'hint' AND origin = 'admin'
                 ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT ?
                 """,
                 (spreadsheet_id, MAX_HINTS_IN_PROMPT),
             ).fetchall()
+        # updatedAt: çelişen notlarda yenisi esas alınır (Plan 06).
         return [
-            {**json.loads(r[0]), **({"suspect": suspects[r[1]]} if r[1] in suspects else {})}
+            {**json.loads(r[0]), "updatedAt": time.strftime("%Y-%m-%d", time.localtime(r[2])),
+             **({"suspect": suspects[r[1]]} if r[1] in suspects else {})}
             for r in rows
         ]
+
+    def overdue_hints(self, now: float | None = None) -> list[dict]:
+        """Gözden geçirme vadesi (reviewAfterDays, varsayılan 90) geçmiş admin notları; metin dönmez."""
+        now = time.time() if now is None else now
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            rows = connection.execute(
+                "SELECT id, subject_id, payload_json, COALESCE(updated_at, created_at) FROM knowledge_notes "
+                "WHERE kind = 'hint' AND origin = 'admin' ORDER BY id"
+            ).fetchall()
+        out = []
+        for note_id, subject_id, payload_json, stamp in rows:
+            payload = json.loads(payload_json)
+            days = payload.get("reviewAfterDays") or DEFAULT_REVIEW_AFTER_DAYS
+            if now - stamp > days * 86400:
+                out.append({"noteId": note_id, "spreadsheetId": subject_id, "tab": payload.get("tab")})
+        return out
 
     def list_notes(
         self,

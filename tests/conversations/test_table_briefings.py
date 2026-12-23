@@ -1,4 +1,6 @@
 import asyncio
+import json
+import os
 import sys
 import tempfile
 import unittest
@@ -277,6 +279,69 @@ class BriefingAgentTests(unittest.TestCase):
             self.assertIn("ungrounded_values_retry", str(agent.last_trace))
             self.assertIn("Doğrulanmadı", result["answer"])
             self.assertIn("450.000", result["answer"].split("Doğrulanmadı")[1])
+
+    def test_answer_check_runs_only_on_risky_turns(self):
+        with tempfile.TemporaryDirectory() as temp_dir, patch.dict(os.environ, {"NORA_ANSWER_CHECK": "on"}):
+            agent = self.make_agent(temp_dir)
+            agent._generate_content = Mock(side_effect=[self.text_response("Merhaba, nasıl yardımcı olabilirim?")])
+            self.run_chat(agent, "merhaba")
+            self.assertEqual(agent._generate_content.call_count, 1)
+
+    def test_shadow_answer_check_only_records_and_sends_no_cell_values(self):
+        from nora.modules.conversations import answer_check
+        trace = [{"step": "tool_result", "tool": "report_table_query", "error": False, "truncated": True}]
+        payload = json.loads(answer_check.request_payload("en son ödeme?", "MUSTAQBEL", trace))
+        self.assertEqual(payload["tools"], [{"tool": "report_table_query", "truncated": True}])
+        self.assertTrue(answer_check.is_risky(trace, nudged=False))
+        self.assertFalse(answer_check.is_risky([{"step": "tool_result", "tool": "x"}], nudged=False))
+        self.assertEqual(answer_check.parse_verdict('{"answersQuestion": false, "issue": "' + "x" * 300 + '"}')["issue"],
+                         "x" * 160)
+        self.assertIsNone(answer_check.parse_verdict("not json"))
+
+    def test_failed_answer_check_corrects_once_or_warns(self):
+        verdict = {"answersQuestion": False, "issue": "hakediş yerine mesai anlatıldı"}
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for mode in ("on", "shadow"):
+                with self.subTest(mode=mode), patch.dict(os.environ, {"NORA_ANSWER_CHECK": mode}):
+                    agent = self.make_agent(temp_dir)
+                    agent._generate_content = Mock(side_effect=[
+                        self.tool_response("unknown_tool_for_test", {}),  # araç hatası → riskli tur
+                        self.text_response("Mesai puantajında kişi var."),
+                        SimpleNamespace(text=json.dumps(verdict), candidates=[]),
+                        self.text_response("Bu ay hakediş kaydı görünmüyor."),
+                    ])
+                    result = self.run_chat(agent, "bu ay en son kimin hakedişini yapmışız?")
+                    trace = str(agent.last_trace)
+                    if mode == "on":
+                        self.assertIn("answer_check_failed", trace)
+                        control = agent._generate_content.call_args_list[3].args[1][-1].parts[0].text
+                        self.assertIn("hakediş yerine mesai anlatıldı", control)
+                        self.assertEqual(result["answer"], "Bu ay hakediş kaydı görünmüyor.")
+                    else:
+                        self.assertIn("answer_check_shadow", trace)
+                        self.assertEqual(agent._generate_content.call_count, 3)
+                        self.assertEqual(result["answer"], "Mesai puantajında kişi var.")
+
+    def test_flagged_turn_escalates_to_the_complex_cell_model_when_enabled(self):
+        invented = "Son hakediş 15.12.2026 tarihinde."
+        for enabled, expected in ((True, "gemini-3.8-flash"), (False, None)):
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as temp_dir:
+                agent = self.make_agent(temp_dir)
+                agent.model_router.escalation_model = Mock(
+                    side_effect=lambda current: expected if expected != current else None)
+                agent._generate_content = Mock(side_effect=[
+                    self.text_response(invented), self.text_response("Bu ay hakediş kaydını okuyamadım."),
+                ])
+                self.run_chat(agent, "bu ay en son kimin hakedişini yapmışız?")
+
+                retry_model = agent._generate_content.call_args_list[1].kwargs.get("model_name")
+                escalations = [s for s in agent.last_trace if s.get("step") == "model_escalated"]
+                if enabled:
+                    self.assertEqual(retry_model, "gemini-3.8-flash")
+                    self.assertEqual(escalations[0]["reason"], "ungrounded_values_retry")
+                else:
+                    self.assertNotEqual(retry_model, "gemini-3.8-flash")
+                    self.assertEqual(escalations, [])
 
     def test_statement_text_is_redacted_in_trace(self):
         with tempfile.TemporaryDirectory() as temp_dir:

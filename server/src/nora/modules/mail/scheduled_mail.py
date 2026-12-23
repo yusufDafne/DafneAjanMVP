@@ -21,6 +21,8 @@ from nora.modules.contacts.contact_store import (
     resolve_recipient,
 )
 from nora.modules.mail.email_policy import validate_email_content, validate_internal_email
+from nora.modules.mail.mail_budget import mail_budget
+from nora.platform import policy
 from nora.platform.config import DATABASE_PATH, PROJECT_ROOT
 from nora.platform.operation_log import OperationEventStore
 
@@ -842,7 +844,7 @@ class ScheduledMailStore:
         reason: str,
         next_process_at: float | None,
     ) -> list[str]:
-        if reason not in {"outside_business_hours", "maintenance"}:
+        if reason not in {"outside_business_hours", "maintenance", "mail_budget"}:
             raise ValueError("Invalid mail deferral reason")
         now = time.time()
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
@@ -1955,6 +1957,7 @@ class MorningMailWorker:
                     f"Re: {message['subject']}"[:255],
                     body,
                 )
+                await mail_budget.reserve("notification")
                 await self.gas.call(
                     "gmail_send_email",
                     {
@@ -2038,6 +2041,7 @@ class MorningMailWorker:
             self.store.set_inbound_status(message_id, "IGNORED")
             self.store.finish_processing(message_id, "IGNORED", "already_received")
             return 0
+        await mail_budget.reserve("forward")
         await self.gas.call("gmail_forward_message", {
             "messageId": message_id,
             "to": target,
@@ -2169,6 +2173,12 @@ class MorningMailWorker:
                         recovered,
                     )
                 processing_window = self._processing_window(current_time)
+                if processing_window["allowed"] and not await mail_budget.allows("reply"):
+                    # Kota cevaplara yetmiyor: AI harcamadan bekletilir, saatlik kota okumasıyla açılır.
+                    self.store.defer_pending("mail_budget", time.time() + 3600)
+                    self.store.record_operation("inbound_email.defer", "stopped", error_code="mail_budget")
+                    return {"status": "deferred", "reason": "mail_budget",
+                            "deferredCount": self.store.status()["deferredRequestCount"]}
                 if not processing_window["allowed"]:
                     deferred_ids = self.store.defer_pending(
                         processing_window["reason"],
@@ -2275,7 +2285,8 @@ class MorningMailWorker:
                         "gmail_get_messages",
                         {
                             # Dış gövde yalnızca yönlendirme kararı için okunur, saklanmaz.
-                            "includeExternalBody": True,
+                            # Pilot esnetmesi (Plan 08): kapalıysa dış gövde okunmaz, ileti incelemeye düşer.
+                            "includeExternalBody": policy.can_read_external_body(),
                             "messages": [
                                 {
                                     "messageId": message["message_id"],
@@ -2562,6 +2573,7 @@ class MorningMailWorker:
                     continue
                 if decision == "draft":
                     if is_internal:
+                        await mail_budget.reserve("reply")  # taslak kilitlenmeden önce
                         draft = self.store.create_draft(
                             message["message_id"],
                             message["from_email"],

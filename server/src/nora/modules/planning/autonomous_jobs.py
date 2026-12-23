@@ -223,6 +223,8 @@ def _chat_health_table(health: dict | None) -> str:
         "|---|---|",
         f"| Toplam tur | {health['turns']} |",
         f"| Sinyalli tur | {health.get('turnsWithSignals', 0)} |",
+        f"| Toplam token | {health.get('totalTokens', 0)} |",
+        f"| Ortanca süre (ms) | {health.get('medianDurationMs') or '-'} |",
     ]
     lines += [f"| {name} | {count} |" for name, count in sorted((health.get("counts") or {}).items())]
     worst = health.get("worstTurns") or []
@@ -232,6 +234,16 @@ def _chat_health_table(health: dict | None) -> str:
             f"| {str(item.get('needLabel') or '').replace('|', '/')} | {', '.join(item.get('signals') or [])} |"
             for item in worst
         ]
+    return "\n".join(lines) + "\n\n"
+
+
+def _overdue_notes_section(notes: list[dict] | None) -> str:
+    """Gözden geçirme vadesi geçmiş admin notları (Plan 06); yalnızca not id ve sekme, metin yok."""
+    if not notes:
+        return ""
+    lines = ["", f"Gözden geçirilecek admin notları ({len(notes)}):"]
+    lines += [f"- not {item['noteId']}" + (f" · sekme {item['tab']}" if item.get("tab") else "")
+              for item in notes[:20]]
     return "\n".join(lines) + "\n\n"
 
 
@@ -550,6 +562,8 @@ class NightlyImprovementWorker:
                             details=self._notification_details(
                                 date_key, status, report, review_files, plan_path,
                                 (maintenance_result or {}).get("chatHealth"),
+                                (maintenance_result or {}).get("overdueNotes"),
+                                (maintenance_result or {}).get("mailQuotaRemaining"),
                             ),
                         )
                         notification_status = "sent"
@@ -671,6 +685,8 @@ class NightlyImprovementWorker:
         review_files: list[str],
         plan_path: Path | None,
         chat_health: dict | None = None,
+        overdue_notes: list[dict] | None = None,
+        mail_quota_remaining: int | None = None,
     ) -> str:
         return (
             f"Tarih: {run_date}\n"
@@ -680,6 +696,9 @@ class NightlyImprovementWorker:
             f"{', '.join(review_files) if review_files else 'yok'}\n"
             f"Agentic plan: {plan_path.name if plan_path else 'yok'}\n"
             + _chat_health_table(chat_health)
+            + _overdue_notes_section(overdue_notes)
+            + (f"E-posta kotası (GAS, günlük): kalan {mail_quota_remaining}\n\n"
+               if mail_quota_remaining is not None else "")
             + "Kaynak kod değişikliği, commit, push veya deploy yapılmadı."
         )
 

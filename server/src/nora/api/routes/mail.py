@@ -7,9 +7,21 @@ from nora.adapters.google_apps_script.mcp_bridge import gas
 from nora.api.dependencies import get_services, require_admin
 from nora.api.schemas.requests import GmailReviewReplyRequest
 from nora.api.services import AppServices
+from nora.modules.mail.mail_budget import MailBudgetExceeded, mail_budget
 
 
 router = APIRouter()
+
+
+async def _reserve_admin_send() -> None:
+    """Admin onaylı gönderim de kotayı paylaşır; taslak kilitlenmeden önce kontrol edilir (Plan 07)."""
+    try:
+        await mail_budget.reserve("reply")
+    except MailBudgetExceeded as error:
+        raise HTTPException(
+            status_code=429,
+            detail="Günlük e-posta kotası kritik uyarılara ayrıldı; gönderimi kota yenilenince tekrar deneyin.",
+        ) from error
 
 
 @router.get("/gmail/drafts", dependencies=[Depends(require_admin)])
@@ -119,6 +131,7 @@ async def reply_to_gmail_review_request(
         )
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+    await _reserve_admin_send()
     try:
         claimed = services.scheduled_mail_store.claim_draft_send(
             draft["approval_id"]
@@ -199,6 +212,7 @@ async def send_scheduled_gmail_draft(
     approval_id: str,
     services: AppServices = Depends(get_services),
 ):
+    await _reserve_admin_send()
     try:
         draft = services.scheduled_mail_store.claim_draft_send(approval_id)
     except ValueError as error:

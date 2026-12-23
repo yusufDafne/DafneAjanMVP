@@ -8,6 +8,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 
 from nora.modules.reports.project_sources import ROLE_LABELS
+from nora.platform import policy
 
 ACCESS_TOOLS = {"source_access_status"}
 LIVE_CHECK_MAX_IDS = 50
@@ -87,7 +88,7 @@ async def source_access_status(*, gas, registry, sources, admin: bool, live: boo
             "dener ve kaydeder. 'not_found_or_no_permission' Google'da paylaşılmamış ile silinmişi ayırt etmez."
         ),
     }
-    if live and admin:
+    if live and policy.can_live_access_check(admin=admin):
         ids = list(dict.fromkeys(
             [item["spreadsheetId"] for item in registered] + [item["spreadsheetId"] for item in pending]
         ))[:LIVE_CHECK_MAX_IDS]
@@ -98,7 +99,7 @@ async def source_access_status(*, gas, registry, sources, admin: bool, live: boo
         ]
     elif live:
         result["liveCheck"] = "Anlık GAS kontrolü yalnızca yöneticiye açıktır."
-    if not admin:
+    if not policy.can_view_source_ids(admin=admin):
         for item in registered + pending + (result.get("liveCheck") if isinstance(result.get("liveCheck"), list) else []):
             item.pop("spreadsheetId", None)
     return result

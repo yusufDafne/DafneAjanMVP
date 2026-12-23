@@ -535,7 +535,10 @@ class LocalReminderScheduler:
 
 async def deliver_reminder_via_gas(task: dict) -> dict:
     from nora.adapters.google_apps_script.mcp_bridge import gas
+    from nora.modules.mail.mail_budget import mail_budget
 
+    # Kota yetmezse MailBudgetExceeded ("quota") → _deliver bunu geçici sayıp retry_or_fail ile erteler.
+    await mail_budget.reserve("reminder_bulk")
     return await gas.call(
         "gmail_send_email",
         {

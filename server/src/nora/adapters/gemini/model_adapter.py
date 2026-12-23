@@ -7,6 +7,9 @@ from nora.adapters.response_serialization import serialize_api_response
 from nora.platform.config import settings
 
 
+GEMINI_CALL_TIMEOUT_MS = 60_000
+
+
 def normalize_model_name(name: str) -> str:
     normalized = str(name or "").strip()
     if normalized.startswith("models/"):
@@ -23,7 +26,9 @@ class GeminiModelAdapter:
             from google import genai
         except ImportError as error:
             raise RuntimeError("google-genai package is not installed") from error
-        return genai.Client(api_key=settings.gemini_api_key)
+        # Plan 07: tek çağrı en çok 60 sn; aşılırsa httpx zaman aşımı yönlendiricide geçici hata sayılır
+        # ve sıradaki modele geçilir (2026-12-23: yedek model 174 ve 264 sn askıda kaldı).
+        return genai.Client(api_key=settings.gemini_api_key, http_options={"timeout": GEMINI_CALL_TIMEOUT_MS})
 
     def list_models(self) -> list[dict[str, str]]:
         if not settings.gemini_model_ids:
@@ -182,6 +187,7 @@ class GeminiModelAdapter:
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 total_token_count=total_tokens,
+                cached_tokens=getattr(usage, "cached_content_token_count", None) if usage else None,
             ),
             stop_reason=(
                 getattr(candidates[0], "finish_reason", None) if candidates else None

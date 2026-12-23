@@ -1,4 +1,5 @@
 import logging
+import os
 import time
 from dataclasses import replace
 from datetime import datetime
@@ -545,6 +546,8 @@ class AIModelRouter:
         return {
             "aiAvailable": self.has_enabled_models,
             "routing": self.settings_store.routing_policy(),
+            "escalateOnSignal": self.settings_store.escalation_enabled(),
+            "escalationModel": self.settings_store.escalation_settings()["modelId"],
             "claude": {
                 "configured": bool(settings.anthropic_api_key),
                 "allowlistConfigured": bool(settings.anthropic_model_ids),
@@ -581,6 +584,8 @@ class AIModelRouter:
         gemini_enabled: bool,
         gemini_model_ids: list[str],
         routing: dict | None = None,
+        escalate_on_signal: bool | None = None,
+        escalation_model: str | None = None,
     ) -> dict[str, Any]:
         claude_models = []
         if settings.anthropic_api_key:
@@ -647,5 +652,29 @@ class AIModelRouter:
             gemini_enabled,
             selected_gemini_models,
         )
+        if escalation_model and escalation_model not in enabled_ids:
+            raise ValueError("Yükseltme modeli açık modellerden biri olmalı")
         self.settings_store.save_routing_policy(policy)
+        if escalate_on_signal is not None:
+            current = self.settings_store.escalation_settings()["modelId"]
+            self.settings_store.save_escalation(
+                escalate_on_signal, escalation_model if escalation_model is not None else current
+            )
         return self.provider_configuration()
+
+    def escalation_model(self, current: str | None) -> str | None:
+        """Seçili yükseltme modeli (yoksa kompleks hücrede mevcut modelden farklı ilk model).
+
+        Bayrak kapalıysa, model açık değilse ya da mevcut modelle aynıysa None. Sağlayıcılar arası
+        geçişte araç geçmişi biçimi farklıdır; yükseltme aynı sağlayıcıda kalır.
+        """
+        settings_row = self.settings_store.escalation_settings()
+        if not (settings_row["enabled"] or os.getenv("NORA_ESCALATE_ON_SIGNAL") == "1") or not current:
+            return None
+        provider = self.model_provider(current)
+        if settings_row["modelId"]:
+            candidates = [settings_row["modelId"]] if settings_row["modelId"] in self.enabled_model_ids() else []
+        else:
+            candidates = self.routed_model_ids("complex") or []
+        return next((model_id for model_id in candidates
+                     if model_id != current and self.model_provider(model_id) == provider), None)

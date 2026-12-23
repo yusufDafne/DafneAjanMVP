@@ -133,6 +133,27 @@ class AIProviderSettingsStore:
             raise RuntimeError("Stored routing policy is invalid JSON") from error
         return policy if isinstance(policy, dict) and policy else None
 
+    def escalation_settings(self) -> dict:
+        """Plan 04: koruma tetiklenince düzeltme modeli (varsayılan kapalı; model operatör kararı)."""
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            row = connection.execute(
+                "SELECT enabled, model_id FROM ai_provider_settings WHERE provider = 'escalation'"
+            ).fetchone()
+        return {"enabled": bool(row and row[0]), "modelId": row[1] if row else None}
+
+    def escalation_enabled(self) -> bool:
+        return self.escalation_settings()["enabled"]
+
+    def save_escalation(self, enabled: bool, model_id: str | None = None) -> None:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                connection.execute(
+                    "INSERT INTO ai_provider_settings (provider, enabled, model_id, enabled_models_json) "
+                    "VALUES ('escalation', ?, ?, '[]') "
+                    "ON CONFLICT(provider) DO UPDATE SET enabled = excluded.enabled, model_id = excluded.model_id",
+                    (int(bool(enabled)), model_id or None),
+                )
+
     def save_routing_policy(self, policy: dict | None) -> None:
         # Boş/None politika kuralları temizler (eski davranışa döner).
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:

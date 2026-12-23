@@ -80,7 +80,12 @@ class ProjectSourceStore:
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT (project_name, role, spreadsheet_id) DO UPDATE SET
                         status = excluded.status, accessible = excluded.accessible,
-                        is_test = excluded.is_test, note = excluded.note,
+                        is_test = excluded.is_test,
+                        -- Hâlâ kapalı kaynakta elle doğrulanmış not ("Doğrulandı…") otomatik notla ezilmez.
+                        note = CASE WHEN excluded.accessible = 0
+                                     AND project_sources.note LIKE 'Doğrulandı%'
+                                     AND excluded.note NOT LIKE 'Doğrulandı%'
+                                THEN project_sources.note ELSE excluded.note END,
                         checked_at = excluded.checked_at,
                         origin = CASE WHEN project_sources.origin = 'registry'
                             THEN 'registry' ELSE excluded.origin END
@@ -244,6 +249,7 @@ async def recheck_inaccessible(gas, registry, store: ProjectSourceStore) -> dict
         if item.get("accessible") and await verify_and_register(gas, registry, store, row):
             summary["opened"] += 1
             continue
+        # "Doğrulandı…" notu upsert'te korunur (elle doğrulanmış açıklama).
         store.upsert(row["project"], row["role"], row["spreadsheetId"], origin=row["origin"],
                      accessible=False, is_test=row["isTest"], status=row["status"],
                      note=f"GAS erişim kontrolü: {item.get('errorKind') or 'erişilemedi'}")

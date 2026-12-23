@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 import nora.modules.contacts.contact_store as contact_store
 import nora.api.app as main
 import nora.api.routes.admin as admin_routes
+import nora.api.routes.chat as chat_routes
 from nora.modules.administration.admin_registry import AdminRegistryStore
 from nora.modules.conversations.capability_store import AgentCapabilityStore
 from nora.modules.planning.development_backlog import DevelopmentIdeaStore
@@ -49,9 +50,25 @@ class AdminAccessTests(unittest.TestCase):
             "/api/v1/admin/claude/recent-calls",
             "/api/v1/admin/ai/recent-calls",
             "/api/v1/admin/ai-providers",
+            "/api/v1/admin/turns",
+            "/api/v1/admin/regressions",
         ):
             with self.subTest(endpoint=endpoint):
                 self.assertEqual(client.get(endpoint).status_code, 403)
+
+    def test_chat_feedback_is_public_but_session_bound(self):
+        client = self.client_for("192.168.1.55")
+        store = SimpleNamespace(record_feedback=lambda turn_id, session_id, rating, note: session_id == "mine")
+        with patch.object(chat_routes, "TurnSignalStore", return_value=store):
+            ok = client.post("/api/v1/chat/feedback", json={"turnId": 3, "sessionId": "mine", "rating": "down"})
+            other = client.post("/api/v1/chat/feedback", json={"turnId": 3, "sessionId": "theirs", "rating": "up"})
+            bad = client.post("/api/v1/chat/feedback", json={"turnId": 3, "sessionId": "mine", "rating": "meh"})
+        self.assertEqual((ok.status_code, other.status_code, bad.status_code), (200, 404, 422))
+
+    def test_feedback_buttons_only_on_model_answers(self):
+        script = (Path(main.__file__).resolve().parents[1] / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertEqual(script.count("createFeedbackControls(data.turnId)"), 1)
+        self.assertIn("if (data.turnId && !(data.pendingEmails || []).length && !data.pendingChoice)", script)
 
     def test_admin_review_plan_feed_labels_sources_and_status(self):
         client = self.client_for("192.168.1.54")
@@ -408,6 +425,8 @@ class AdminAccessTests(unittest.TestCase):
             gemini_enabled=False,
             gemini_model_ids=["gemini-3.1-flash-lite"],
             routing=None,
+            escalate_on_signal=None,
+            escalation_model=None,
         )
 
     def test_admin_can_select_discovery_intensity_and_invalid_values_are_rejected(self):
@@ -491,7 +510,7 @@ class AdminAccessTests(unittest.TestCase):
         client = self.client_for("192.168.1.54")
         spreadsheet_id = "S" * 24
         store = SimpleNamespace(
-            add_hint=lambda sid, text, tab=None: 7,
+            add_hint=lambda sid, text, tab=None, review_after_days=None: 7,
             source_depth=lambda sid: 3,
             list_notes=lambda **filters: [{"id": 7, "kind": "hint"}],
         )

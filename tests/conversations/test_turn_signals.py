@@ -89,6 +89,79 @@ class TurnSignalTests(unittest.TestCase):
         self.assertNotIn("Sohbet sağlığı", NightlyImprovementWorker._notification_details(
             "2026-12-23", "COMPLETED", "ok", [], None, None))
 
+    def test_usage_is_recorded_and_recent_turns_carry_no_answer(self):
+        started = time.monotonic() - 1.5
+        turn = self.store.record("s1", admin=False, message="toplam ne?", trace=GAP_TRACE, answer="gizli cevap",
+                                 usage={"model": "m1", "modelCalls": 3, "inputTokens": 900, "outputTokens": 40,
+                                        "cachedTokens": 800, "startedAt": started})
+
+        row = self.store.recent_turns(5)[0]
+        self.assertEqual(row["id"], turn["id"])
+        self.assertEqual((row["model"], row["modelCalls"], row["inputTokens"], row["cachedTokens"]),
+                         ("m1", 3, 900, 800))
+        self.assertGreaterEqual(row["durationMs"], 1500)
+        self.assertNotIn("gizli cevap", str(row))
+        health = chat_health(self.store)
+        self.assertEqual(health["totalTokens"], 940)
+        self.assertIsNotNone(health["medianDurationMs"])
+
+    def test_old_table_schema_is_migrated(self):
+        import sqlite3
+        from contextlib import closing
+        path = Path(self.temporary.name) / "old.sqlite3"
+        with closing(sqlite3.connect(path)) as connection:
+            connection.execute(
+                "CREATE TABLE chat_turn_signals (id INTEGER PRIMARY KEY AUTOINCREMENT, session_hash TEXT NOT NULL, "
+                "created_at REAL NOT NULL, admin INTEGER NOT NULL, tools_json TEXT NOT NULL, "
+                "tool_errors_json TEXT NOT NULL, signals_json TEXT NOT NULL, need_label TEXT NOT NULL)")
+        store = TurnSignalStore(path)
+        store.record("s", admin=True, message="x", trace=[], answer="", usage={"model": "m"})
+        self.assertEqual(store.recent_turns(1)[0]["model"], "m")
+
+    def test_feedback_requires_same_session_and_feeds_the_nightly_loop(self):
+        turn = self.store.record("s1", admin=False, message="en son ödeme kime?", trace=[], answer="x")
+        note = "Doğrusu MUSTAQBEL, ara 0532 123 45 67 " + "a" * 400
+
+        self.assertFalse(self.store.record_feedback(turn["id"], "başka-oturum", "down", note))
+        self.assertTrue(self.store.record_feedback(turn["id"], "s1", "down", note))
+
+        row = self.store.recent_turns(1)[0]
+        self.assertEqual((row["feedback"], row["signals"]), ("down", ["user_negative"]))
+        health = chat_health(self.store)
+        self.assertEqual(health["counts"]["user_negative"], 1)
+        need = health["unmetNeeds"][0]
+        self.assertLessEqual(len(need["note"]), 300)
+        self.assertNotIn("0532", need["note"])
+        with tempfile.TemporaryDirectory() as eval_dir:
+            append_regression_candidates(health, Path(eval_dir))
+            candidate = (Path(eval_dir) / "chat_regression_candidates.jsonl").read_text(encoding="utf-8")
+        self.assertIn("Doğrusu MUSTAQBEL", candidate)
+        # sonraki geri bildirim günceller; 👍 sinyali kaldırır
+        self.assertTrue(self.store.record_feedback(turn["id"], "s1", "up"))
+        self.assertEqual(self.store.recent_turns(1)[0]["signals"], [])
+
+
+class LoggingSetupTests(unittest.TestCase):
+    def test_configure_logging_is_idempotent_and_writes_file(self):
+        import logging
+        from nora.platform.logging_setup import configure_logging
+        with tempfile.TemporaryDirectory() as temporary:
+            root = logging.getLogger()
+            before = list(root.handlers)
+            try:
+                path = configure_logging("test", Path(temporary))
+                configure_logging("test", Path(temporary))
+                handlers = [h for h in root.handlers if getattr(h, "baseFilename", None) == str(path)]
+                self.assertEqual(len(handlers), 1)
+                logging.getLogger("nora.test").info("satır")
+                handlers[0].flush()
+                self.assertIn("satır", path.read_text(encoding="utf-8"))
+            finally:
+                for handler in list(root.handlers):
+                    if handler not in before:
+                        root.removeHandler(handler)
+                        handler.close()
+
 
 if __name__ == "__main__":
     unittest.main()

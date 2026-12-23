@@ -1,6 +1,6 @@
 import hashlib
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from nora.platform.auth.request_context import client_ip_context
@@ -9,13 +9,14 @@ from nora.api.dependencies import (
     get_services,
     is_admin_request,
 )
-from nora.api.schemas.requests import ChatRequest
+from nora.api.schemas.requests import ChatFeedbackRequest, ChatRequest
 from nora.api.services import AppServices
 from nora.modules.administration.admin_access import (
     sanitize_admin_access_details,
 )
 from nora.modules.conversations.agent_engine import sanitize_public_answer
 from nora.modules.conversations.table_briefings import welcome_payload
+from nora.modules.conversations.turn_signals import TurnSignalStore
 
 
 router = APIRouter()
@@ -31,6 +32,15 @@ async def briefing_welcome(request: Request, services: AppServices = Depends(get
         services.agent.admin_registry, services.agent.table_briefings,
         admin=is_admin_request(request),
     )
+
+
+@router.post("/chat/feedback")
+async def chat_feedback(request: ChatFeedbackRequest, services: AppServices = Depends(get_services)):
+    """👍/👎 (Plan 05, tüm kullanıcılar). turnId tek başına yetki değildir: tur aynı oturuma ait olmalı."""
+    store = TurnSignalStore(services.agent.admin_registry.db_path)
+    if not store.record_feedback(request.turn_id, request.session_id, request.rating, request.note):
+        raise HTTPException(status_code=404, detail="Tur bulunamadı")
+    return {"ok": True}
 
 
 @router.post("/chat")

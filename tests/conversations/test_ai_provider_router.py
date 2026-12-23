@@ -406,6 +406,26 @@ class AIModelRouterTests(unittest.TestCase):
                 store.save_routing_policy(None)
                 self.assertIsNone(router.routed_model_ids("simple", day))
 
+    def test_escalation_uses_the_complex_cell_within_the_same_provider_only_when_enabled(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            router, _, _, store = self.make_router(Path(temporary) / "p.sqlite3")
+            store.save_claude_models(["claude-haiku-5-5"])
+            store.save_gemini_settings(False, ["gemini-a", "gemini-b"])
+            policy = self.full_routing(["gemini-a", "gemini-b", "claude-haiku-5-5"], primary="gemini-a")
+            for period in ("business", "off"):
+                policy[period]["complex"] = {"models": ["claude-haiku-5-5", "gemini-b"], "primary": "claude-haiku-5-5"}
+            store.save_routing_policy(policy)
+            with self.patch_provider_keys("g-key", ("gemini-a", "gemini-b")):
+                self.assertIsNone(router.escalation_model("gemini-a"))  # bayrak kapalı
+                store.save_escalation(True)
+                self.assertEqual(router.escalation_model("gemini-a"), "gemini-b")  # Claude atlanır
+                self.assertIsNone(router.escalation_model("gemini-b"))  # hücrede başka Gemini yok
+                store.save_escalation(True, "gemini-a")  # seçili model hücreden önce gelir
+                self.assertEqual(router.escalation_model("gemini-b"), "gemini-a")
+                self.assertIsNone(router.escalation_model("gemini-a"))  # zaten aynı model
+                store.save_escalation(True, "gemini-kapali")  # açık olmayan model kullanılmaz
+                self.assertIsNone(router.escalation_model("gemini-b"))
+
     def test_gemini_model_name_is_reused_on_gemini_for_tool_loops(self):
         with tempfile.TemporaryDirectory() as temporary:
             router, claude, gemini, _ = self.make_router(Path(temporary) / "p.sqlite3")

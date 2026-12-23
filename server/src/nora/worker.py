@@ -7,6 +7,7 @@ from datetime import datetime
 from nora.adapters.google_apps_script.mcp_bridge import gas
 from nora.modules.conversations.agent_engine import AgentEngine
 from nora.modules.conversations.turn_signals import TurnSignalStore, chat_health
+from nora.platform.logging_setup import configure_logging
 from nora.modules.monitoring.autonomous_discovery import (
     AutonomousSheetDiscoveryWorker,
     local_discovery_recommendation,
@@ -63,7 +64,7 @@ async def _record_worker_heartbeats(
 
 
 async def _run() -> None:
-    logging.basicConfig(level=logging.INFO)
+    configure_logging("worker")
     operation_store = OperationEventStore()
     try:
         operation_store.record("worker", "process", "started")

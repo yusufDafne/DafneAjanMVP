@@ -379,6 +379,11 @@ body[data-admin="false"] #desktopMascot { display:block; }
 .welcome-suggestion-chips button:hover, .welcome-suggestion-chips button:focus-visible { border-color:currentColor; }
 .welcome-tips { margin:12px 0 0; padding-left:18px; font-size:12.5px; color:var(--muted); }
 .welcome-tips li { margin:3px 0; }
+.message-feedback { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:8px; font-size:12.5px; color:var(--muted); }
+.message-feedback .feedback-button { min-width:32px; min-height:32px; padding:2px 8px; background:transparent; border:1px solid var(--line); opacity:.7; }
+.message-feedback .feedback-button:hover, .message-feedback .feedback-button:focus-visible, .message-feedback .feedback-button[aria-pressed="true"] { opacity:1; border-color:var(--secondary); }
+.feedback-note { display:flex; gap:6px; flex:1 1 100%; }
+.feedback-note input { flex:1; min-width:0; }
 .agent-progress {
   display:flex;
   align-items:flex-start;

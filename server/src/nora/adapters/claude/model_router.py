@@ -314,6 +314,7 @@ class ClaudeModelRouter:
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 total_token_count=total_tokens,
+                cached_tokens=getattr(usage, "cache_read_input_tokens", None) if usage else None,
             ),
             stop_reason=getattr(response, "stop_reason", None),
         )

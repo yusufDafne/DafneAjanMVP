@@ -156,6 +156,13 @@ class ProjectSourceTests(ReportsTestCase):
         self.assertEqual(summary["recheck"]["stillClosed"], 1)
         row = next(r for r in self.sources.rows() if r["spreadsheetId"] == IDS["closed"])
         self.assertIn("no_permission", row["note"])
+        # Operatörün doğruladığı açıklama gece kontrolünde ezilmez.
+        verified = "Doğrulandı (2026-12-23): dosya var; GAS hesabıyla paylaşılmamış"
+        self.sources.upsert(row["project"], row["role"], row["spreadsheetId"], origin=row["origin"],
+                            accessible=False, is_test=row["isTest"], status=row["status"], note=verified)
+        asyncio.run(sync_from_registry(ClosedGas(), self.registry, self.sources))
+        row = next(r for r in self.sources.rows() if r["spreadsheetId"] == IDS["closed"])
+        self.assertEqual(row["note"], verified)
 
     def test_access_note_is_removed_when_everything_is_accessible(self):
         self.note_path.write_text("eski", encoding="utf-8")

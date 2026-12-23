@@ -155,8 +155,18 @@ class SheetDiscoveryStore:
             connection.row_factory = sqlite3.Row
             connection.execute("BEGIN IMMEDIATE")
             try:
+                # Plan 07: AI bütçesi gece dolduğu için vadesi geçmiş AI notu çok olan kaynak önce gelir.
+                has_notes = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sheet_ai_context_notes'"
+                ).fetchone()
+                due_order = (
+                    "(SELECT COUNT(*) FROM sheet_ai_context_notes AS note "
+                    "WHERE note.spreadsheet_id = source.spreadsheet_id "
+                    "AND (note.status != 'CURRENT' OR note.next_review_at <= ?)) DESC,"
+                    if has_notes else ""
+                )
                 row = connection.execute(
-                    """
+                    f"""
                     SELECT source.spreadsheet_id, source.display_name,
                         source.description, source.business_unit
                     FROM spreadsheet_sources AS source
@@ -164,12 +174,12 @@ class SheetDiscoveryStore:
                         ON state.spreadsheet_id = source.spreadsheet_id
                     WHERE COALESCE(state.next_scan_at, 0) <= ?
                         AND COALESCE(state.lease_expires_at, 0) <= ?
-                    ORDER BY COALESCE(state.next_scan_at, 0),
+                    ORDER BY {due_order} COALESCE(state.next_scan_at, 0),
                         source.display_name COLLATE NOCASE,
                         source.spreadsheet_id
                     LIMIT 1
                     """,
-                    (current, current),
+                    (current, current, *((current,) if has_notes else ())),
                 ).fetchone()
                 if row is None:
                     connection.commit()

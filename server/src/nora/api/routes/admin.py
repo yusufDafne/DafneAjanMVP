@@ -22,6 +22,7 @@ from nora.api.schemas.requests import (
     AdminHintRequest,
     AdminIdeaRequest,
     AdminPlanRequest,
+    AdminRegressionDecisionRequest,
     AdminReportCheckFlagsRequest,
     AdminReportCheckRequest,
     AdminSheetInfoRequest,
@@ -32,6 +33,8 @@ from nora.api.schemas.requests import (
 from nora.api.services import AppServices
 from nora.modules.administration.admin_access import ADMIN_IP
 from nora.modules.conversations.table_briefings import export_markdown
+from nora.modules.conversations.regressions import RegressionRunStore, decide_candidate, pending_candidates
+from nora.modules.conversations.turn_signals import TurnSignalStore
 from nora.modules.contacts.contact_store import (
     list_internal_contacts,
     remove_internal_contact,
@@ -147,7 +150,9 @@ async def add_admin_hint(
     spreadsheet_id = body.spreadsheet_id.strip()
     if not services.agent.admin_registry.get_sheet(spreadsheet_id):
         raise HTTPException(status_code=404, detail="Kaynak kayıtlı değil")
-    note_id = KnowledgeStore().add_hint(spreadsheet_id, body.text, tab=body.tab)
+    note_id = KnowledgeStore().add_hint(
+        spreadsheet_id, body.text, tab=body.tab, review_after_days=body.review_after_days
+    )
     services.agent.admin_registry.mark_source_dirty(spreadsheet_id)
     return {"noteId": note_id}
 
@@ -266,6 +271,35 @@ async def session_activity():
             for r in runs
         ],
     }
+
+
+@router.get("/admin/turns", dependencies=[Depends(require_admin)])
+async def recent_turns(
+    limit: int = Query(50, ge=1, le=200),
+    services: AppServices = Depends(get_services),
+):
+    """Son sohbet turları (Plan 02): etiket, araç, sinyal, model, token, süre; cevap metni yok."""
+    return {"turns": TurnSignalStore(services.agent.admin_registry.db_path).recent_turns(limit)}
+
+
+@router.get("/admin/regressions", dependencies=[Depends(require_admin)])
+async def regression_candidates(services: AppServices = Depends(get_services)):
+    """Gerileme seti kartı (Plan 01): onay bekleyen gece adayları ve son koşular."""
+    return {
+        "candidates": pending_candidates(WORKSPACE_DIR / "eval"),
+        "runs": RegressionRunStore(services.agent.admin_registry.db_path).recent(5),
+    }
+
+
+@router.post("/admin/regressions", dependencies=[Depends(require_admin)])
+async def decide_regression_candidate(request: AdminRegressionDecisionRequest):
+    if request.action == "add" and not any(item.strip() for item in request.expect):
+        raise HTTPException(status_code=422, detail="Sete eklemek için en az bir beklenti gerekir")
+    if not decide_candidate(WORKSPACE_DIR / "eval", request.candidate_id, request.action,
+                            expect=[item[:200] for item in request.expect],
+                            forbid=[item[:200] for item in request.forbid]):
+        raise HTTPException(status_code=404, detail="Aday bulunamadı")
+    return {"ok": True}
 
 
 @router.get("/admin/runs/{run_id}/exchanges", dependencies=[Depends(require_admin)])
@@ -406,6 +440,8 @@ async def update_ai_provider_settings(
             gemini_enabled=body.gemini_enabled,
             gemini_model_ids=gemini_model_ids,
             routing=body.routing,
+            escalate_on_signal=body.escalate_on_signal,
+            escalation_model=body.escalation_model,
         )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

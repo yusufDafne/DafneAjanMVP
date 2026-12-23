@@ -205,6 +205,13 @@
           </label>
           <p class="usage-note">Mesai saati 08:30–19:00 arasıdır, diğer saatler mesai dışıdır. Öncelikli model önce denenir; geçici hatada seçili diğer modeller sırayla denenir. Her satırda en az bir açık model seçilmelidir.</p>
           <div id="routingGrid"></div>
+          <label>
+            <input id="escalateOnSignal" type="checkbox">
+            Koruma tetiklenince (uydurma değer, cevap soruyu karşılamıyor, aynı araçta ikinci hata) turun kalanını yükseltme modeliyle yap
+          </label>
+          <label>Yükseltme modeli (aynı sağlayıcı; normal turlar değişmez)
+            <select id="escalationModel"><option value="">Kompleks hücreden seç</option></select>
+          </label>
         </fieldset>
         <p id="aiProviderStatus" role="status" aria-live="polite">AI sağlayıcı ayarları yükleniyor...</p>
         <button id="saveAIProviderSettings" type="button">AI ayarlarını kaydet</button>
@@ -215,6 +222,23 @@
           <summary>Tüm ziyaretçi kayıtları (IP) <span id="clientUserCount"></span></summary>
           <p class="usage-note">Liste kişi adı/e-posta içermez; her kayıt istemci IP'sini temsil eder.</p>
           <div id="clientUsage">IP kullanım ölçümleri yükleniyor...</div>
+        </details>
+      </div>
+      <div data-col="1" class="card">
+        <h3>Son sohbet turları</h3>
+        <details class="management-disclosure list-disclosure" id="recentTurnsDisclosure">
+          <summary>Son 50 tur (etiket, araç, sinyal, model, token, süre)</summary>
+          <p class="usage-note">Etiket kullanıcı sorusunun maskelenmiş ilk 80 karakteridir; cevap metni gösterilmez.</p>
+          <div id="recentTurns">Açınca yüklenir.</div>
+        </details>
+      </div>
+      <div data-col="1" class="card">
+        <h3>Gerileme seti</h3>
+        <details class="management-disclosure list-disclosure" id="regressionDisclosure">
+          <summary>Gece adayları ve son koşular</summary>
+          <p class="usage-note">Aday, karşılanamamış görünen bir sohbet sorusudur. Sete eklenen vaka her prompt, model veya GAS değişikliğinde <code>scripts/replay_chat_regressions.py</code> ile koşulur. Beklentiler <code>;</code> ile ayrılır, bir beklentide <code>|</code> alternatiftir.</p>
+          <div id="regressionRuns"></div>
+          <div id="regressionCandidates">Açınca yüklenir.</div>
         </details>
       </div>
       <div data-col="1" class="card">

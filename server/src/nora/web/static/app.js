@@ -172,6 +172,13 @@ function renderAIProviderSettings(config) {
     }
   }
   document.querySelector('#routingEnabled').checked = Boolean(config.routing);
+  document.querySelector('#escalateOnSignal').checked = Boolean(config.escalateOnSignal);
+  const escalationSelect = document.querySelector('#escalationModel');
+  escalationSelect.replaceChildren(new Option('Kompleks hücreden seç', ''));
+  for (const model of [...(config.claude?.models || []), ...(config.gemini?.models || [])]) {
+    if (model.enabled) escalationSelect.add(new Option(model.displayName || model.id, model.id));
+  }
+  escalationSelect.value = config.escalationModel || '';
   renderRoutingGrid(config.routing);
   document.querySelector('#routingGrid').hidden = !config.routing;
   const hasClaude = Boolean(config.claude?.enabled);
@@ -273,7 +280,9 @@ async function saveAIProviderSettings() {
       geminiEnabledModelIds: enabledGeminiModelIds,
       routing: document.querySelector('#routingEnabled').checked
         ? collectRouting()
-        : {}
+        : {},
+      escalateOnSignal: document.querySelector('#escalateOnSignal').checked,
+      escalationModel: document.querySelector('#escalationModel').value
     });
     renderAIProviderSettings(config);
     state.textContent = 'AI sağlayıcı ayarları kaydedildi.';
@@ -685,6 +694,94 @@ async function refreshSessionActivity() {
     box.hidden = true;
   }
 }
+
+async function refreshRecentTurns() {
+  const target = document.querySelector('#recentTurns');
+  if (!IS_ADMIN || !target) return;
+  try {
+    const data = await adminRequest('/api/v1/admin/turns?limit=50');
+    target.replaceChildren();
+    const rows = data.turns.map((turn) => [
+      new Date(turn.createdAt * 1000).toLocaleString(),
+      turn.admin ? 'admin' : 'kullanıcı',
+      turn.needLabel || '-',
+      turn.tools.join(', ') || '-',
+      turn.signals.join(', ') || '-',
+      turn.feedback ? (turn.feedback === 'up' ? '👍' : '👎') : '-',
+      turn.model || '-',
+      `${turn.inputTokens ?? '-'} / ${turn.outputTokens ?? '-'} (önbellek ${turn.cachedTokens ?? '-'})`,
+      turn.durationMs != null ? `${(turn.durationMs / 1000).toFixed(1)} sn` : '-'
+    ]);
+    renderMetricTable(target, 'Turlar',
+      ['Zaman', 'Kim', 'İhtiyaç', 'Araçlar', 'Sinyaller', 'Geri bildirim', 'Model', 'Token girdi / çıktı', 'Süre'],
+      rows, 'Henüz kayıtlı tur yok.');
+  } catch (error) {
+    target.textContent = `Turlar yüklenemedi: ${error.message}`;
+  }
+}
+async function refreshRegressions() {
+  const runsBox = document.querySelector('#regressionRuns');
+  const box = document.querySelector('#regressionCandidates');
+  if (!IS_ADMIN || !box) return;
+  try {
+    const data = await adminRequest('/api/v1/admin/regressions');
+    runsBox.replaceChildren();
+    renderMetricTable(runsBox, 'Son koşular', ['Koşu', 'Zaman', 'Commit', 'GAS', 'Temiz'],
+      data.runs.map((run) => [`#${run.runId}`, new Date(run.startedAt * 1000).toLocaleString(),
+        run.gitSha || '-', run.gasVersion || '-', `${run.clean}/${run.total}`]),
+      'Henüz kayıtlı koşu yok.');
+    box.replaceChildren();
+    if (!data.candidates.length) {
+      box.textContent = 'Onay bekleyen aday yok.';
+      return;
+    }
+    for (const candidate of data.candidates) {
+      const form = document.createElement('form');
+      form.className = 'management-form regression-candidate';
+      const label = document.createElement('p');
+      label.textContent = `${candidate.question} — ${candidate.signals.join(', ') || 'sinyal yok'}`
+        + (candidate.note ? ` — kullanıcı notu: ${candidate.note}` : '');
+      const expect = document.createElement('input');
+      expect.placeholder = 'Beklenen (ör. ISPARTA; 30 Kasım|30.11.2026)';
+      expect.maxLength = 400;
+      const forbid = document.createElement('input');
+      forbid.placeholder = 'Geçmemeli (ör. 2025)';
+      forbid.maxLength = 200;
+      const add = document.createElement('button');
+      add.type = 'submit';
+      add.textContent = 'Sete ekle';
+      const ignore = document.createElement('button');
+      ignore.type = 'button';
+      ignore.textContent = 'Yok say';
+      const state = document.createElement('div');
+      state.className = 'management-state';
+      state.setAttribute('role', 'status');
+      const split = (value) => value.split(';').map((item) => item.trim()).filter(Boolean);
+      const decide = async (action) => {
+        try {
+          await adminRequest('/api/v1/admin/regressions', 'POST', {
+            candidate_id: candidate.id, action, expect: split(expect.value), forbid: split(forbid.value)
+          });
+          await refreshRegressions();
+        } catch (error) {
+          state.textContent = `Kaydedilemedi: ${error.message}`;
+        }
+      };
+      form.addEventListener('submit', (event) => { event.preventDefault(); decide('add'); });
+      ignore.addEventListener('click', () => decide('ignore'));
+      form.append(label, expect, forbid, add, ignore, state);
+      box.appendChild(form);
+    }
+  } catch (error) {
+    box.textContent = `Gerileme seti yüklenemedi: ${error.message}`;
+  }
+}
+document.querySelector('#regressionDisclosure')?.addEventListener('toggle', (event) => {
+  if (event.target.open) refreshRegressions();
+});
+document.querySelector('#recentTurnsDisclosure')?.addEventListener('toggle', (event) => {
+  if (event.target.open) refreshRecentTurns();
+});
 
 let operationActivityLoading = false;
 async function refreshOperationActivity() {
@@ -2578,6 +2675,9 @@ form.addEventListener('submit', async event => {
     assistant.className = 'message';
     renderSafeMarkdown(assistant, data.answer || 'Yanıt alınamadı.');
     messages.appendChild(assistant);
+    if (data.turnId && !(data.pendingEmails || []).length && !data.pendingChoice) {
+      assistant.appendChild(createFeedbackControls(data.turnId));
+    }
     renderPendingContactChoice(data.pendingChoice);
     handleNewMessage(messages.lastElementChild);
     if (IS_ADMIN && data.trace) {
@@ -2596,6 +2696,66 @@ form.addEventListener('submit', async event => {
     submit.disabled = false;
   }
 });
+
+function createFeedbackControls(turnId) {
+  const box = document.createElement('div');
+  box.className = 'message-feedback';
+  const state = document.createElement('span');
+  state.className = 'message-feedback-state';
+  state.setAttribute('role', 'status');
+  const send = async (rating, note = '') => {
+    const response = await fetch('/api/v1/chat/feedback', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({turnId, sessionId, rating, note})
+    });
+    if (!response.ok) throw new Error('Geri bildirim kaydedilemedi.');
+  };
+  const button = (label, title, rating) => {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'feedback-button';
+    item.textContent = label;
+    item.title = title;
+    item.setAttribute('aria-label', title);
+    item.addEventListener('click', async () => {
+      for (const other of box.querySelectorAll('.feedback-button')) other.setAttribute('aria-pressed', String(other === item));
+      try {
+        await send(rating);
+        state.textContent = rating === 'up' ? 'Teşekkürler.' : '';
+        if (rating === 'down' && !box.querySelector('.feedback-note')) box.appendChild(noteForm());
+      } catch (error) {
+        state.textContent = error.message;
+      }
+    });
+    return item;
+  };
+  const noteForm = () => {
+    const form = document.createElement('form');
+    form.className = 'feedback-note';
+    const input = document.createElement('input');
+    input.maxLength = 300;
+    input.placeholder = 'Doğrusu ne? (isteğe bağlı)';
+    input.setAttribute('aria-label', 'Doğrusu ne? (isteğe bağlı)');
+    const submit = document.createElement('button');
+    submit.type = 'submit';
+    submit.textContent = 'Gönder';
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      try {
+        await send('down', input.value.trim());
+        form.remove();
+        state.textContent = 'Not alındı, teşekkürler.';
+      } catch (error) {
+        state.textContent = error.message;
+      }
+    });
+    form.append(input, submit);
+    return form;
+  };
+  box.append(button('👍', 'Cevap doğru ve işe yaradı', 'up'), button('👎', 'Cevap yanlış ya da işe yaramadı', 'down'), state);
+  return box;
+}
 
 if (IS_ADMIN) {
   refreshStatus();

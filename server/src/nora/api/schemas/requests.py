@@ -8,6 +8,13 @@ class ChatRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=128)
 
 
+class ChatFeedbackRequest(BaseModel):
+    turn_id: int = Field(alias="turnId", ge=1)
+    session_id: str = Field(alias="sessionId", min_length=1, max_length=128)
+    rating: str = Field(pattern=r"^(up|down)$")
+    note: str = Field(default="", max_length=1000)
+
+
 class AIProviderSettingsRequest(BaseModel):
     enabled_claude_models: list[str] = Field(
         alias="enabledClaudeModels",
@@ -26,6 +33,8 @@ class AIProviderSettingsRequest(BaseModel):
     )
     # None: mevcut kural korunur; {}: kurallar temizlenir.
     routing: dict | None = None
+    escalate_on_signal: bool | None = Field(default=None, alias="escalateOnSignal")
+    escalation_model: str | None = Field(default=None, alias="escalationModel", max_length=200)
 
 
 class ClaspDeployRequest(BaseModel):
@@ -58,6 +67,13 @@ class AdminPlanRequest(BaseModel):
     rationale: str = Field(min_length=1, max_length=1000)
     bounded_scope: str = Field(min_length=1, max_length=3000)
     acceptance_criteria: list[str] = Field(min_length=1, max_length=10)
+
+
+class AdminRegressionDecisionRequest(BaseModel):
+    candidate_id: str = Field(pattern=r"^[0-9a-f]{12}$")
+    action: str = Field(pattern=r"^(add|ignore)$")
+    expect: list[str] = Field(default_factory=list, max_length=10)
+    forbid: list[str] = Field(default_factory=list, max_length=10)
 
 
 class AdminIdeaRequest(BaseModel):
@@ -111,6 +127,7 @@ class AdminHintRequest(BaseModel):
     spreadsheet_id: str = Field(alias="spreadsheetId", max_length=128)
     text: str = Field(min_length=1, max_length=600)
     tab: str | None = Field(default=None, max_length=100)
+    review_after_days: int | None = Field(default=None, alias="reviewAfterDays", ge=1, le=3650)
 
 
 class AdminReportCheckRequest(BaseModel):

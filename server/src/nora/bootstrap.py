@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from nora.api.routes import api_v1_router, ui
 from nora.api.services import AppServices, build_services
 from nora.platform.config import STATIC_DIR
+from nora.platform.logging_setup import configure_logging
 
 
 REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -21,6 +22,7 @@ def create_app(services: AppServices | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        configure_logging("api")
         nightly_task = asyncio.create_task(
             app_services.nightly_improvement_worker.run(),
             name="nightly-improvement-review",
