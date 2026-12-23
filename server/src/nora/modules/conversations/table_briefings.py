@@ -39,6 +39,38 @@ WELCOME_DIRECTIVES = [
     "Anlattıklarınız kaydedilir ve Nora'nın tabloları daha iyi anlaması için incelenir. Başka sorularınızı da her zaman yazabilirsiniz.",
 ]
 
+# Sohbet panelindeki örnek sorular (tıklayınca kutuya yazılır, gönderilmez; kullanıcı düzenleyebilir).
+# Yalnızca tüm kullanıcılara açık araçlarla cevaplanabilen sorular; admin grubu yalnızca admin'e döner.
+WELCOME_SUGGESTIONS = [
+    {"title": "Veri soruları", "items": [
+        "En son kimin hakedişini ödemişiz?",
+        "Bu ay en son kimin hakedişini yapmışız?",
+        "AL MUSTAQBEL'e bu yıl toplam ne kadar ödemişiz, para birimine göre ayır.",
+        "Kasımda en çok mesai yapan 5 kişi kim?",
+        "Bu hafta onay bekleyen malzeme talepleri hangileri?",
+    ]},
+    {"title": "Kaynaklar", "items": [
+        "Erişemediğin e-tablo var mı?",
+        "financedata sekmesi nereden geliyor?",
+        "Data_Cash'in hangi kısmı başka dosyadan geliyor?",
+    ]},
+]
+ADMIN_WELCOME_SUGGESTIONS = [
+    {"title": "Yönetici", "items": [
+        "Hangi dosyalara erişimin var, anlık kontrol et.",
+        "LIBYA SAHAT için negatif stok denetimini çalıştır.",
+        "Projeleri ve son gece denetimi bulgularını özetle.",
+    ]},
+]
+WELCOME_TIPS = [
+    "Nora'nın yapamadığı bir işi de isteyin: karşılanamayan istekler gece geliştirme fikri olarak değerlendirilir.",
+    "Cevap yanlışsa doğrusunu yazın; düzeltmeniz sonraki kontrollerde kullanılır.",
+]
+ADMIN_WELCOME_TIPS = [
+    "Sabah bildirimindeki “Sohbet sağlığı” tablosu gün içindeki sorunlu turları gösterir.",
+    "Prompt veya model değişikliğinden sonra: venv/Scripts/python scripts/replay_chat_regressions.py",
+]
+
 BRIEFING_PROMPT = (
     "# Tablo Tanıtımı (Kullanıcıdan Bilgi Toplama)\n"
     "Kullanıcı sorumlu olduğu bir tabloyu anlatmak/tanıtmak isterse veya '… tablosunu "
@@ -276,7 +308,7 @@ def handle_briefing_tool(name, args, *, store, registry, session_id, memory_key,
     return {"status": "saved", **_status(store, registry, sheet, sheet["displayName"] if sheet else label)}
 
 
-def welcome_payload(registry, store: TableBriefingStore) -> dict:
+def welcome_payload(registry, store: TableBriefingStore, *, admin: bool = False) -> dict:
     """Sayfa açılışında gösterilen karşılama: selam, kısa direktifler, en az tanıtılan tablolar önce."""
     counts = store.counts()
     tables = sorted(
@@ -286,7 +318,13 @@ def welcome_payload(registry, store: TableBriefingStore) -> dict:
         ),
         key=lambda item: (item["briefings"], item["name"].casefold()),
     )
-    return {"greeting": WELCOME_GREETING, "directives": WELCOME_DIRECTIVES, "tables": tables}
+    return {
+        "greeting": WELCOME_GREETING,
+        "directives": WELCOME_DIRECTIVES,
+        "tables": tables,
+        "suggestions": WELCOME_SUGGESTIONS + (ADMIN_WELCOME_SUGGESTIONS if admin else []),
+        "tips": WELCOME_TIPS + (ADMIN_WELCOME_TIPS if admin else []),
+    }
 
 
 def export_markdown(store: TableBriefingStore, registry) -> str:

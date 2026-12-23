@@ -2669,9 +2669,54 @@ async function renderWelcome() {
       }
       box.appendChild(chips);
     }
+    renderWelcomeSuggestions(box, data);
   } catch (error) {
     console.error('Welcome could not be loaded:', error);
   }
+}
+
+// Örnek sorular: tıklayınca kutuya yazılır, gönderilmez (firma/dönem gibi kısımlar düzenlenebilir).
+// Yönetici grubu sunucudan yalnızca admin isteğine gelir.
+function renderWelcomeSuggestions(box, data) {
+  const groups = Array.isArray(data.suggestions) ? data.suggestions : [];
+  if (!groups.length) return;
+  const section = document.createElement('div');
+  section.className = 'welcome-suggestions';
+  const title = document.createElement('strong');
+  title.textContent = 'Neler sorabilirim?';
+  section.appendChild(title);
+  for (const group of groups) {
+    const label = document.createElement('div');
+    label.className = 'welcome-suggestions-label';
+    label.textContent = group.title;
+    const chips = document.createElement('div');
+    chips.className = 'welcome-suggestion-chips';
+    for (const text of group.items || []) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.textContent = text;
+      chip.title = 'Kutuya yaz; düzenleyip gönderin';
+      chip.addEventListener('click', () => {
+        input.value = text;
+        input.focus();
+        input.setSelectionRange(text.length, text.length);
+        input.dispatchEvent(new Event('input', {bubbles: true}));
+      });
+      chips.appendChild(chip);
+    }
+    section.append(label, chips);
+  }
+  if (Array.isArray(data.tips) && data.tips.length) {
+    const tips = document.createElement('ul');
+    tips.className = 'welcome-tips';
+    for (const text of data.tips) {
+      const tip = document.createElement('li');
+      tip.textContent = text;
+      tips.appendChild(tip);
+    }
+    section.appendChild(tips);
+  }
+  box.appendChild(section);
 }
 renderWelcome();
 

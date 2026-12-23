@@ -315,6 +315,14 @@ class BriefingApiTests(unittest.TestCase):
                 self.assertEqual(welcome.status_code, 200)
                 self.assertEqual(welcome.json()["tables"][0]["name"], "KASA_LBY_SHAHAT")
                 self.assertNotIn(STOCK_ID, welcome.text)
+                # Örnek sorular herkese; yönetici grubu ve ipuçları yalnızca admin'e.
+                user_groups = [g["title"] for g in welcome.json()["suggestions"]]
+                admin_welcome = admin.get("/api/v1/briefing/welcome").json()
+                self.assertIn("Veri soruları", user_groups)
+                self.assertNotIn("Yönetici", user_groups)
+                self.assertNotIn("replay_chat_regressions", welcome.text)
+                self.assertIn("Yönetici", [g["title"] for g in admin_welcome["suggestions"]])
+                self.assertTrue(any("replay_chat_regressions" in tip for tip in admin_welcome["tips"]))
 
                 for path in ("/api/v1/admin/briefings", "/api/v1/admin/briefings/export"):
                     self.assertEqual(user.get(path).status_code, 403)

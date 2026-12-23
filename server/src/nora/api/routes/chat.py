@@ -22,10 +22,14 @@ router = APIRouter()
 
 
 @router.get("/briefing/welcome")
-async def briefing_welcome(services: AppServices = Depends(get_services)):
-    """Sayfa açılışı karşılaması (tüm kullanıcılar): selam, direktifler, tanıtılacak tablo adları."""
+async def briefing_welcome(request: Request, services: AppServices = Depends(get_services)):
+    """Sayfa açılışı karşılaması (tüm kullanıcılar): selam, direktifler, tablo adları, örnek sorular.
+
+    Yönetici örnekleri yalnızca admin isteğine döner.
+    """
     return welcome_payload(
-        services.agent.admin_registry, services.agent.table_briefings
+        services.agent.admin_registry, services.agent.table_briefings,
+        admin=is_admin_request(request),
     )
 
 
