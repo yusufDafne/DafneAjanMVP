@@ -1,6 +1,6 @@
 # gas_project/AGENT.md — Apps Script geçidi (GAS)
 
-> Son doğrulama: 2026-12-08 · Sınıf: M/L · scriptId `1I9oUCngwsWeVL-DhdCfHvWQWfjyljQCMVzGhT05hRriW-HIgAeVxAL-o` (`.clasp.json`, `deploy.ps1` doğrular) · Test: `npm test` 64 geçti / **1 kaldı** (R9)
+> Son doğrulama: 2026-12-08 · Sınıf: M/L · scriptId `1I9oUCngwsWeVL-DhdCfHvWQWfjyljQCMVzGhT05hRriW-HIgAeVxAL-o` (`.clasp.json`, `deploy.ps1` doğrular) · Test: `npm test` 75 geçti (2026-12-22)
 > Bu dosya yalnızca `gas_project/` için geçerlidir; veri/güvenlik kuralları ve riskler [../AGENT.md](../AGENT.md)'dedir. Kod doğrudur.
 
 ## TL;DR
@@ -72,14 +72,14 @@
 ## Dağıtım ve clasp
 
 - **Dağıtım izni (operatör, 2026-12-04):** `deploy.ps1` agentic geliştirme oturumlarına bağlıdır; `clasp push` ve mevcut deployment güncellemesi ayrıca onay istemeden yapılabilir (GAS ajanın optimizasyon alanıdır). İleride ajanın kendisi de betik yazıp dağıtacak; bugünkü arka plan modeli yapmaz, çalışma zamanı ajanına yetkiyi operatör ayrıca verir. Yeni deployment, script/deployment ID değişikliği ve script property ayarı izin dışı. Yazma yolu açan hiçbir değişiklik dağıtılmaz. Dağıtım şemayı/limitleri değiştiriyorsa Python sabitlerini birlikte güncelle (önce GAS).
-- `deploy.ps1` testi çalıştırmaz: önce elle `npm test` (R9).
+- `deploy.ps1` testi çalıştırmaz: önce elle `npm test`.
 - **clasp kimliği (cihaza özgü):** oturum ~24 saatte yenilenmeli. Kimlik hatasıyla clasp başarısız olursa operatörden `clasp login` iste, sonra tekrar dene; kalıcı çözüm yok (planlanacak). **Dizin başına kimlik:** PowerShell'de önce `. "$HOME\.clasp-accounts\clasp-functions.ps1"` (clasp'i `~/.clasp-accounts/map.json`'daki hesapla `--auth` sarar), sonra aynı oturumdan `gas_project\deploy.ps1`. Düz `clasp login` `~/.clasprc.json` yazar, bu kurulum onu kullanmaz.
 - Operatör günlük/`GAS_Log` değişikliği için `clasp push`/deploy'u önceden onayladı; geçerli clasp girişi şart.
 - Testler Node tabanlıdır: `gas_project/` dizininden `npm test` (aynı global scope). Python sunucusunu başlatma. Testler modüle göre `tests/drive|gmail|sheets|scheduler|system/` altındadır; ortak yükleyici `tests/helpers/`.
 
 ## Bilinen sorunlar
 
-- **R9** `tests/sheets/registered_sheets.test.js:306` "date-header summary distinguishes a blank future header from latest populated date" kırık (`0 !== 1`, satır 333); neden araştırılmadı, davranış (gelecek boş başlık ↔ son dolu tarih) ya test beklentisi bozuk olabilir (doğrulanmadı).
+- ~~R9~~ kapandı (2026-12-22): testteki sabit "gelecek" başlık tarihi 2026-12-05 geçmişti; 2099'a çekildi. Testte bugüne göre gelecek tarih sabit yazma.
 - **R3** `GAS_Log`'a yetkisiz yazma (`docs/ponytail_review_2026-12-04.md` madde 1).
 - **R13** geniş OAuth kapsamları + anonim Web App (kabul edilmiş).
 
@@ -91,6 +91,7 @@
 
 ## Değişiklik günlüğü
 
+- 2026-12-22 — `sheet_tools.js` `sheetImportedFrom_`: `sheets.metadata` ve `sheets.table.describe` ilk 10×26 hücrede ilk IMPORTRANGE'i bulup `importedFrom` {cell, sourceId, range, filtered, wrappers} döndürür (salt `getFormulas`; formül metni/hücre değeri dönmez; okuma hatası metadata'yı bozmaz). Argüman hücre başvurusuysa (`sources!B2`) değeri okunup kimlik çıkarılır. R9 düzeltildi. `npm test` 75/75.
 - 2026-12-22 — `table_query.js`: `gt`/`lt`/`between` sınırı ISO tarihse yalnızca tarih hücreleri kıyaslanır (metin ileri tarih sayılmaz). @45. `npm test` 73/74 (R9).
 - 2026-12-21 — `sheets/table_query.js`: `sheets.table.describe|query|match|balance` + `projects.registry.read` (proje raporları/gece denetimi için parametrik sorgu). `npm test` 72/73 (R9).
 - 2026-12-08 — belge kodla senkronlandı: action haritası ve yeni action reçetesi eklendi, İngilizce paragraflar Türkçeleştirildi, `system/gas_log.js` modülü ve kırık test kaydedildi. Koda dokunulmadı.

@@ -224,6 +224,21 @@ class BriefingAgentTests(unittest.TestCase):
             self.assertNotIn("no_data_read_retry", str(agent.last_trace))
             self.assertIn("sayfaları", result["answer"])
 
+    def test_values_invented_without_a_tool_call_are_nudged_then_flagged(self):
+        # 2026-12-22 canlı vaka: araç çağrılmadan "data_interim'i inceledim" + uydurma tarih/tutar.
+        invented = "Son hakediş 15.12.2026 tarihinde, 450.000 TL."
+        with tempfile.TemporaryDirectory() as temp_dir:
+            agent = self.make_agent(temp_dir)
+            agent._generate_content = Mock(side_effect=[
+                self.text_response(invented), self.text_response(invented),
+            ])
+            result = self.run_chat(agent, "bu ay en son kimin hakedişini yapmışız?")
+
+            self.assertEqual(agent._generate_content.call_count, 2)
+            self.assertIn("ungrounded_values_retry", str(agent.last_trace))
+            self.assertIn("Doğrulanmadı", result["answer"])
+            self.assertIn("450.000", result["answer"].split("Doğrulanmadı")[1])
+
     def test_statement_text_is_redacted_in_trace(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             agent = self.make_agent(temp_dir)

@@ -428,6 +428,33 @@ class AdminRegistryStoreTests(unittest.TestCase):
 
         self.assertEqual(cached["tabs"][0]["matrixLayout"], layout)
 
+    def test_importrange_origin_is_cached_and_named_when_registered(self):
+        copy_id = "abcdefghijklmnopqrstuvwx1234567890"
+        origin_id = "zyxwvutsrqponmlkjihgfedcba0987654321"
+        self.store.register_sheet(copy_id, "DB_INTERIMPAYMENTS", "Hakediş")
+        self.store.register_sheet(origin_id, "DB_TO_FINANCE", "Finans")
+        imported = {
+            "cell": "A1",
+            "sourceId": origin_id,
+            "range": "financedata!A:Z",
+            "filtered": True,
+            "wrappers": ["QUERY"],
+        }
+
+        cached = self.store.cache_sheet_metadata(copy_id, [
+            {"name": "financedata", "rows": 10, "columns": 5, "importedFrom": imported},
+            {"name": "bozuk", "rows": 10, "columns": 5, "importedFrom": {"cell": "=QUERY(", "sourceId": 1}},
+        ])
+
+        self.assertEqual(cached["tabs"][0]["importedFrom"], imported)
+        self.assertNotIn("importedFrom", cached["tabs"][1])
+        named = AgentEngine._with_import_origin(Mock(admin_registry=self.store), cached["tabs"][0])
+        self.assertEqual(named["importedFrom"]["sourceRegisteredAs"], "DB_TO_FINANCE")
+        unregistered = {**cached["tabs"][0], "importedFrom": {**imported, "sourceId": "q" * 30}}
+        self.assertIsNone(
+            AgentEngine._with_import_origin(Mock(admin_registry=self.store), unregistered)["importedFrom"]["sourceRegisteredAs"]
+        )
+
     def test_puantaj_source_search_includes_discovered_matrix_tabs(self):
         spreadsheet_id = "abcdefghijklmnopqrstuvwx1234567890"
         matrix_layout = {

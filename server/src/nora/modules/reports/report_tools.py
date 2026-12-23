@@ -20,9 +20,13 @@ MAX_CHECK_PROJECTS = 8
 
 REPORT_PROMPT = (
     "# Proje Raporları ve Denetimler\n"
-    "Projeler (LIBYA SAHAT, ISPARTA HASTANE, PROJE ORTAK GİDERLERİ …) için her rolün kaynağı ayrıdır: "
+    "Projeler (LIBYA SAHAT, ISPARTA, PROJE ORTAK GİDERLERİ …) için her rolün kaynağı ayrıdır: "
     "satinalma (Data_Proc), talep (Onay_listesi), kasa (Data_Cash), stokHareket (db_stock_track), "
-    "puantaj (Mesai_Puantaj/IdariKadro), izin (İzinler). Kaynak ID'si yazma; project + role ver.\n"
+    "puantaj (Mesai_Puantaj/IdariKadro), izin (İzinler). Kaynak ID'si yazma; project + role ver. Proje rolü "
+    "olmayan kayıtlı kaynakta project/role yerine find_registered_sources çıktısındaki spreadsheetId ile aynı "
+    "araçları kullan. Taşeron hakedişi ve ödemesi proje kasasında değil DB_INTERIMPAYMENTS'tadır: hakediş "
+    "tahakkuku data_interim, ödemeler financedata sekmesi (önce find_registered_sources ile notlarını oku); 'en son', 'bu ay', 'toplam' gibi sorular satır "
+    "okuyarak değil sort/period/aggregates ile cevaplanır.\n"
     "1. Hangi projeler/roller/denetimler var, son gece denetimi ne buldu → report_projects.\n"
     "2. Hazır denetim varsa önce onu çalıştır (report_run_check): 'onay bekleyen talep' → "
     "pending_material_requests; 'eksik/fazla teslimat' → delivery_mismatch; 'hatalı kasa kodu' → "
@@ -38,12 +42,13 @@ REPORT_PROMPT = (
     "report_table_match. Birden çok kaynaktan net miktar/bakiye (stok = alım ± depo hareketi) → "
     "report_table_balance.\n"
     "5. Sayıyı, satırı ve linki yalnızca araç çıktısından al; hesaplama, tahmin veya genelleme yapma. "
+    "Para birimi sütunu varsa toplamları para birimine göre grupla; farklı para birimlerini toplama. "
     "truncated=true ise listenin kısaltıldığını söyle. Araç hata veya 'kaynak yok' dönerse açıkça "
     "söyle. Hassas sütunlar (T.C., IBAN, maaş, telefon) çıktıya girmez; isteme.\n"
     "6. Sık tekrarlanacak yeni bir kontrol gerekiyorsa report_check_propose ile kapalı taslak öner; "
     "admin onaylamadan çalışmaz.\n"
-    "Örnek: 'Isparta'da eksik teslimatları firma bazında grupla' → report_table_query(project=ISPARTA "
-    "HASTANE, role=satinalma, sheetName=Data_Proc, filters=[TALEP DURUMU eq GELDİ, TESLİM ALINAN "
+    "Örnek: 'Isparta'da eksik teslimatları firma bazında grupla' → report_table_query(project=ISPARTA, "
+    "role=satinalma, sheetName=Data_Proc, filters=[TALEP DURUMU eq GELDİ, TESLİM ALINAN "
     "MİKTAR ltColumn TALEP MİKTARI], groupBy=[TEDARİK EDİLEN FİRMA])."
 )
 
@@ -69,6 +74,8 @@ _FILTERS = {
 _SOURCE = {
     "project": {"type": "string", "description": "Proje adı (yazım farkı tolere edilir)."},
     "role": {"type": "string", "enum": list(ROLE_LABELS)},
+    "spreadsheetId": {"type": "string", "description": "Proje rolü olmayan kayıtlı kaynak (find_registered_sources "
+                      "çıktısındaki tam ID, örn. DB_INTERIMPAYMENTS); verilirse project/role gerekmez."},
     "sheetName": {"type": "string", "description": "Sekme adı, örn. Data_Proc."},
     "headerRow": {"type": "integer", "description": "Verilmezse ilk 10 satırda aranır."},
 }
@@ -83,7 +90,7 @@ def report_declarations(types):
         return types.FunctionDeclaration(name=name, description=description, parameters=schema)
 
     side = {"type": "object", "properties": {**_SOURCE, "keyColumns": _STRINGS, "filters": _FILTERS},
-            "required": ["project", "role", "sheetName", "keyColumns"]}
+            "required": ["sheetName", "keyColumns"]}
     balance_source = {
         "type": "object",
         "properties": {
@@ -91,14 +98,14 @@ def report_declarations(types):
             "signRules": {"type": "array", "items": {"type": "object", "properties": {
                 "column": {"type": "string"}, "equals": {"type": "string"}, "sign": {"type": "integer"}}}},
         },
-        "required": ["project", "role", "sheetName", "keyColumn", "qtyColumn"],
+        "required": ["sheetName", "keyColumn", "qtyColumn"],
     }
     return [
         declaration("report_projects", "Proje listesi, her projenin erişilebilir rol kaynakları, denetim "
                     "kataloğu ve son gece denetimi bulguları.", {}),
         declaration("report_table_describe", "Bir proje kaynağının sekmelerini (sheetName yoksa) ya da bir "
                     "sekmenin başlıklarını/sütun harflerini döndürür. Sorgu kurmadan önce kullan.",
-                    {**_SOURCE, "expectColumns": _STRINGS}, ["project", "role"]),
+                    {**_SOURCE, "expectColumns": _STRINGS}),
         declaration("report_table_query", "Proje kaynağında parametrik sorgu: filtre, dönem, gruplama, "
                     "toplam, sıralama, seçili sütunlar. Hesabı sistem yapar.",
                     {
@@ -115,7 +122,7 @@ def report_declarations(types):
                         "limit": {"type": "integer"}, "distinct": {"type": "boolean"},
                         "includeLinks": {"type": "boolean"},
                     },
-                    ["project", "role", "sheetName"]),
+                    ["sheetName"]),
         declaration("report_table_match", "İki tablo arasında anahtar eşleşmesi (örn. satın alma firma+kod "
                     "kasada yok). mode: left_only | right_only | both.",
                     {"left": side, "right": side,
@@ -156,7 +163,8 @@ def _resolve(spec: dict, sources, default_project: str = "") -> dict:
         if not sid:
             known = ", ".join(f"{p['project']}[{','.join(r for r, v in p['roles'].items() if v['accessible'])}]"
                               for p in sources.projects())
-            raise LookupError(f"'{project}' için '{role}' kaynağı yok ya da erişilemiyor. Bilinenler: {known}")
+            raise LookupError(f"'{project}' için '{role}' kaynağı yok ya da erişilemiyor. Bilinenler: {known}. "
+                              "Proje rolü olmayan kayıtlı kaynakta project/role yerine spreadsheetId ver.")
         spec["spreadsheetId"] = sid
     return spec
 

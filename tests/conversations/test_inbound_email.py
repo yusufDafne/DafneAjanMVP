@@ -253,3 +253,19 @@ class UngroundedNamesTests(unittest.TestCase):
         self.assertEqual(ungrounded_names(answer, sources), ["Zahid Zaim"])
         self.assertEqual(ungrounded_names(answer, []), ["Zahid Zaim", "Ayşe Çelik"])
         self.assertEqual(ungrounded_names("**Not:** `Mesai_Puantaj` okundu", []), [])
+
+
+class UngroundedValuesTests(unittest.TestCase):
+    def test_values_must_appear_in_tool_results(self):
+        from nora.modules.conversations.agent_engine import ungrounded_values
+
+        # 2026-12-22 canlı vaka: araç çağrılmadan uydurulan tarih/tutar.
+        invented = "*   **Tarih:** 15.12.2026\n*   **Firma:** ÖZDEMİR İNŞAAT\n*   **Ödenen Tutar:** 450.000 TL"
+        self.assertEqual(ungrounded_values(invented, ["bu ay kimin hakedişi?"]), ["15.12.2026", "450.000"])
+        # Araç sonucu: ISO tarih (saat dilimi kayması ±1 gün) ve ham sayılar TR biçimiyle yazılabilir.
+        tool = '{"rows": [["2025-11-09T21:00:00.000Z", 64912.5, 10684473.107520001, 0.05]]}'
+        grounded = "10.11.2025 tarihli hakediş 64.912,50 LYD; toplam 10.684.473,11; oran 0,05. 3 kalem, 2026 yılı."
+        self.assertEqual(ungrounded_values(grounded, [tool]), [])
+        self.assertEqual(ungrounded_values("Tutar: 64.912,51", [tool]), ["64.912,51"])
+        # Küçük tam sayılar (adet, gün) denetlenmez.
+        self.assertEqual(ungrounded_values("1 adet talep, 15 dakika sonra", []), [])

@@ -1,4 +1,5 @@
 import asyncio
+import bisect
 import hashlib
 import json
 import logging
@@ -8,7 +9,7 @@ import sqlite3
 import time
 import re
 import unicodedata
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 from types import SimpleNamespace
 from pathlib import Path
@@ -22,7 +23,7 @@ from nora.adapters.claude.model_router import (
     classify_request,
     estimate_request_tokens,
 )
-from nora.adapters.google_apps_script.mcp_bridge import gas
+from nora.adapters.google_apps_script.mcp_bridge import GasRemoteError, gas
 from nora.modules.administration.admin_access import sanitize_admin_access_details
 from nora.modules.administration.admin_registry import AdminRegistryStore
 from nora.modules.administration.maintenance_mode import MaintenanceStore
@@ -275,6 +276,76 @@ def ungrounded_names(answer: str, sources: list[str]) -> list[str]:
         if 2 <= len(words) <= 4 and all(w[0].isupper() and w.isalpha() for w in words):
             if not all(word in known for word in re.findall(r"\w+", _fold(name))):
                 missing.append(name.strip())
+    return missing
+
+
+_DATE_TOKEN = re.compile(r"(?<!\d)(?:(\d{4})-(\d{1,2})-(\d{1,2})|(\d{1,2})[./](\d{1,2})[./](\d{4}))(?!\d)")
+_NUMBER_TOKEN = re.compile(r"\d(?:[\d.,]*\d)?")
+
+
+def _number_candidates(token: str) -> tuple[list[float], int] | None:
+    """Sayı metnini (TR/EN biçimi) olası değerlere çevirir; (adaylar, gösterilen ondalık) döner."""
+    if "." in token and "," in token:
+        decimal = "." if token.rfind(".") > token.rfind(",") else ","
+        whole, _, frac = token.rpartition(decimal)
+        whole = whole.replace("," if decimal == "." else ".", "")
+        try:
+            return [float(f"{whole}.{frac}")], len(frac)
+        except ValueError:
+            return None
+    separator = "." if "." in token else ("," if "," in token else "")
+    if not separator:
+        return [float(token)], 0
+    groups = token.split(separator)
+    candidates, decimals = [], 0
+    if len(groups[0]) <= 3 and all(len(g) == 3 for g in groups[1:]):
+        candidates.append(float("".join(groups)))  # binlik ayırıcı
+    if len(groups) == 2:
+        candidates.append(float(f"{groups[0]}.{groups[1]}"))  # ondalık
+        if len(candidates) == 1:
+            decimals = len(groups[1])
+    return (candidates, decimals) if candidates else None
+
+
+def _dates_and_numbers(text: str) -> tuple[set, list[tuple[str, list[float], int]]]:
+    dates = set()
+    for match in _DATE_TOKEN.finditer(text):
+        y, m, d = (match[1], match[2], match[3]) if match[1] else (match[6], match[5], match[4])
+        try:
+            dates.add(date(int(y), int(m), int(d)))
+        except ValueError:
+            pass
+    numbers = []
+    for token in _NUMBER_TOKEN.findall(_DATE_TOKEN.sub(" ", text)):
+        parsed = _number_candidates(token)
+        if parsed:
+            numbers.append((token, *parsed))
+    return dates, numbers
+
+
+def ungrounded_values(answer: str, sources: list[str]) -> list[str]:
+    """Yanıttaki tarih ve tutarlardan bu turun istek/araç sonuçlarında karşılığı olmayanları döndürür.
+
+    Küçük tam sayılar (adet, gün, yıl) denetlenmez; yalnızca tarih, ayırıcılı ya da ondalıklı tutar
+    ve 5+ haneli sayı. Araç ISO tarihi saat dilimiyle bir gün kayabildiği için ±1 gün kabul edilir.
+    """
+    known_dates, known = _dates_and_numbers(" ".join(sources))
+    known_values = sorted(abs(v) for _, values, _ in known for v in values)
+    answer_dates, answer_numbers = _dates_and_numbers(answer)
+    missing = [
+        f"{d.day:02d}.{d.month:02d}.{d.year}"
+        for d in sorted(answer_dates)
+        if not any(abs((d - k).days) <= 1 for k in known_dates)
+    ]
+    for token, values, decimals in answer_numbers:
+        if not ("." in token or "," in token or len(token) >= 5):
+            continue
+        tolerance = 0.5 * 10 ** -decimals + 1e-9
+        def grounded(value: float) -> bool:
+            index = bisect.bisect_left(known_values, abs(value) - tolerance)
+            return index < len(known_values) and known_values[index] <= abs(value) + tolerance
+        if not any(grounded(v) for v in values) and token not in missing:
+            missing.append(token)
     return missing
 
 
@@ -845,8 +916,23 @@ class AgentEngine:
             facts = knowledge.analysis_facts(source["spreadsheetId"])
             if facts:  # GAS analiz betiklerinin ölçtüğü gerçekler (ham hücre yok)
                 result["measuredFacts"] = facts
+            result["tabs"] = [self._with_import_origin(tab) for tab in result.get("tabs", [])]
             results.append(result)
         return results
+
+    def _with_import_origin(self, tab):
+        # IMPORTRANGE kopyası: orijinal kayıtlıysa adını ver ki model kopya yerine onu sorgulasın.
+        imported = tab.get("importedFrom") if isinstance(tab, dict) else None
+        if not imported or not imported.get("sourceId"):
+            return tab
+        origin = self.admin_registry.get_sheet(imported["sourceId"])
+        return {
+            **tab,
+            "importedFrom": {
+                **imported,
+                "sourceRegisteredAs": origin["displayName"] if origin else None,
+            },
+        }
 
     @staticmethod
     def _bounded_sheet_agent_context(
@@ -3305,11 +3391,12 @@ class AgentEngine:
                     complexity,
                 )
                 request_model_name = self.active_model_name
-                grounding = [message]
+                grounding = [message, date.today().isoformat()]
                 tools_called: set[str] = set()
                 # (araç, ölçü, kişi) başına son çağrının şablonu geçerli: model parametreyi düzeltirse eski cevap düşer.
                 rendered_answers: dict[tuple, str] = {}
                 nudged = False
+                value_nudged = False
 
                 for _ in range(10):
                     calls = [
@@ -3335,6 +3422,42 @@ class AgentEngine:
                                     "sheet_get_date_summary gibi araçlarla veriyi şimdi "
                                     "oku ve hesaplanmış sonucu yaz. Okuyamıyorsan "
                                     "nedenini açıkça söyle."
+                                ))],
+                            ))
+                            response = self._generate_content(
+                                client,
+                                contents,
+                                config,
+                                complexity,
+                                model_name=request_model_name,
+                            )
+                            continue
+                        # Bu turda okunmamış tarih/tutar uydurmadır (geçmiş cevaplar kaynak değildir).
+                        draft = "\n".join(
+                            part.text
+                            for part in (response.candidates[0].content.parts if response.candidates else [])
+                            if getattr(part, "text", None)
+                        )
+                        invented_values = (
+                            [] if rendered_answers or value_nudged
+                            else ungrounded_values(draft, grounding)
+                        )
+                        if invented_values:
+                            value_nudged = True
+                            self.last_trace.append({
+                                "step": "ungrounded_values_retry",
+                                "detail": ", ".join(invented_values[:5]),
+                            })
+                            contents.append(response.candidates[0].content)
+                            contents.append(types.Content(
+                                role="user",
+                                parts=[types.Part(text=(
+                                    "Yanıtındaki şu değerler bu turdaki araç sonuçlarında yok: "
+                                    + ", ".join(invented_values[:5])
+                                    + ". Önceki konuşmadaki cevaplar veri kaynağı değildir. "
+                                    "Veriyi şimdi araçla oku (kayıtlı kaynakta report_table_query "
+                                    "+ spreadsheetId) ve yalnızca araç çıktısındaki değerleri yaz; "
+                                    "okuyamıyorsan bunu açıkça söyle, değer uydurma."
                                 ))],
                             ))
                             response = self._generate_content(
@@ -3595,7 +3718,13 @@ class AgentEngine:
                                 }
                             else:
                                 current_service = "GAS"
-                                result = await gas.call("sheet_read_range", gas_args)
+                                try:
+                                    result = await gas.call("sheet_read_range", gas_args)
+                                except GasRemoteError as error:
+                                    # Parametre hatası modele döner; sohbeti düşürmez (kesinti değil).
+                                    if error.code != "action_failed":
+                                        raise
+                                    result = {"error": str(error)[:300]}
                                 current_service = "Claude"
                         elif name == "sheet_get_date_summary":
                             gas_args = await self._check_authorized_sheet_access(
@@ -3610,10 +3739,15 @@ class AgentEngine:
                                 }
                             else:
                                 current_service = "GAS"
-                                result = await gas.call(
-                                    "sheet_get_date_summary",
-                                    gas_args,
-                                )
+                                try:
+                                    result = await gas.call(
+                                        "sheet_get_date_summary",
+                                        gas_args,
+                                    )
+                                except GasRemoteError as error:
+                                    if error.code != "action_failed":
+                                        raise
+                                    result = {"error": str(error)[:300]}
                                 current_service = "Claude"
                         elif name in {
                             "create_analysis_spreadsheet",
@@ -4201,6 +4335,18 @@ class AgentEngine:
                     ).strip()
                     if ungrounded_names(answer, grounding):
                         raise RuntimeError("Reply names people absent from tool results")
+                # Dürtmeye rağmen kalan doğrulanmamış değer kullanıcıdan saklanmaz.
+                unverified = [] if rendered_answers else ungrounded_values(answer, grounding)
+                if unverified:
+                    self.last_trace.append({
+                        "step": "ungrounded_values_flagged",
+                        "detail": ", ".join(unverified[:5]),
+                    })
+                    answer += (
+                        "\n\n⚠️ Doğrulanmadı: şu değerler bu yanıtta okunan veride bulunamadı: "
+                        + ", ".join(unverified[:5])
+                        + ". Kaynaktan kontrol etmeden kullanmayın."
+                    )
             except Exception as error:
                 if email_mode:
                     self.last_trace.append({

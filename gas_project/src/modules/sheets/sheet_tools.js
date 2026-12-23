@@ -189,8 +189,70 @@ function getSheetTabMetadata_(sheet) {
       modifiedAt: modifiedAt
     };
     if (matrixLayout) metadata.matrixLayout = matrixLayout;
+    const importedFrom = sheetImportedFrom_(sheet, item);
+    if (importedFrom) metadata.importedFrom = importedFrom;
     return metadata;
   });
+}
+
+// IMPORTRANGE ile başka dosyadan çekilen sekmeyi bildirir (operatör, 2026-12-22). Formül metni ve
+// hücre değeri dönmez; yalnızca formülün hücresi, kaynak dosya kimliği, aralık ve sarmalayan filtre.
+const IMPORT_SCAN_ROWS = 10;
+const IMPORT_SCAN_COLUMNS = 26;
+const IMPORT_WRAPPERS = ['QUERY', 'FILTER', 'UNIQUE', 'SORTN', 'ARRAY_CONSTRAIN', 'CHOOSECOLS', 'CHOOSEROWS'];
+
+// shortcut: yalnızca ilk 10×26 hücredeki ilk IMPORTRANGE okunur; {A;B} birleşimi ya da başka sekme
+// üzerinden dolaylı içe aktarma görünmez, operatör bunları kullanırsa tarama genişletilmeli.
+function sheetImportedFrom_(spreadsheet, sheet) {
+  const rows = Math.min(sheet.getLastRow(), IMPORT_SCAN_ROWS);
+  const columns = Math.min(sheet.getLastColumn(), IMPORT_SCAN_COLUMNS);
+  if (!rows || !columns) return null;
+  let formulas;
+  try {
+    formulas = sheet.getRange(1, 1, rows, columns).getFormulas();
+  } catch (error) {
+    return null; // tespit en iyi çabadır; metadata'yı asla bozmaz
+  }
+  for (let r = 0; r < formulas.length; r++) {
+    for (let c = 0; c < formulas[r].length; c++) {
+      const formula = String(formulas[r][c] || '');
+      const match = /IMPORTRANGE\s*\(\s*([^,;]+?)\s*[,;]\s*([^)]+?)\s*\)/i.exec(formula);
+      if (!match) continue;
+      const outer = formula.slice(0, match.index).toUpperCase();
+      const wrappers = IMPORT_WRAPPERS.filter(function(name) {
+        return new RegExp('\\b' + name + '\\s*\\(').test(outer);
+      });
+      const source = sheetImportArg_(spreadsheet, sheet, match[1]);
+      const id = /\/d\/([A-Za-z0-9_-]{20,})/.exec(source) || /^([A-Za-z0-9_-]{20,})$/.exec(source);
+      const range = sheetImportArg_(spreadsheet, sheet, match[2]);
+      return {
+        cell: tableColumnLetter_(c) + (r + 1),
+        sourceId: id ? id[1] : '',
+        range: /^[^!]{1,100}(?:![A-Za-z0-9$:]{1,30})?$/.test(range) ? range : '',
+        filtered: wrappers.length > 0,
+        wrappers: wrappers
+      };
+    }
+  }
+  return null;
+}
+
+// IMPORTRANGE argümanı: "metin" ya da hücre başvurusu (ör. sources!B2); birleştirme ifadesi çözülmez.
+function sheetImportArg_(spreadsheet, sheet, text) {
+  const arg = String(text || '').trim();
+  const quoted = /^"([^"]*)"$/.exec(arg);
+  if (quoted) return quoted[1].trim();
+  try {
+    if (/^(?:'[^']+'|[^\s!'"(),;&]+)!\$?[A-Z]{1,3}\$?\d+$/i.test(arg)) {
+      return String(spreadsheet.getRange(arg).getDisplayValue()).trim();
+    }
+    if (/^\$?[A-Z]{1,3}\$?\d+$/i.test(arg)) {
+      return String(sheet.getRange(arg).getDisplayValue()).trim();
+    }
+  } catch (error) {
+    return '';
+  }
+  return '';
 }
 
 function getAttendanceMatrixLayout_(sheetName, dataRows, dataColumns) {

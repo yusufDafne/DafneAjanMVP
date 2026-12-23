@@ -266,7 +266,7 @@ function sheetTableDescribe(params) {
     };
   }
   const table = tableLoad_(spreadsheet, params, params.expectColumns || []);
-  return {
+  const result = {
     sheetName: table.sheetName,
     headerRow: table.headerRow,
     lastDataRow: table.lastDataRow,
@@ -276,6 +276,9 @@ function sheetTableDescribe(params) {
       return {letter: tableColumnLetter_(i), name: name.slice(0, 100), sensitive: tableIsSensitive_(name)};
     }).filter(function(column) { return column.name; })
   };
+  const importedFrom = sheetImportedFrom_(spreadsheet, spreadsheet.getSheetByName(table.sheetName));
+  if (importedFrom) result.importedFrom = importedFrom;
+  return result;
 }
 
 function sheetTableQuery(params) {

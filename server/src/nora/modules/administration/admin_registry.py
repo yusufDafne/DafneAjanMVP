@@ -513,7 +513,38 @@ class AdminRegistryStore:
                     80,
                 )
                 clean_tabs[-1]["modifiedAt"] = clean_modified_at
+            imported = cls._clean_imported_from(tab.get("importedFrom"))
+            if imported:
+                clean_tabs[-1]["importedFrom"] = imported
         return clean_tabs
+
+    @staticmethod
+    def _clean_imported_from(value) -> dict | None:
+        # GAS IMPORTRANGE tespiti en iyi çabadır: biçimi bozuksa sekme kaydı düşmez, alan atlanır.
+        if not isinstance(value, dict):
+            return None
+        source_id, cell, range_ = (value.get(k) for k in ("sourceId", "cell", "range"))
+        wrappers = value.get("wrappers")
+        if not (
+            isinstance(source_id, str)
+            and re.fullmatch(r"(?:[A-Za-z0-9_-]{20,100})?", source_id)
+            and isinstance(cell, str)
+            and re.fullmatch(r"[A-Z]{1,3}\d{1,4}", cell)
+            and isinstance(range_, str)
+            and len(range_) <= 150
+            and isinstance(value.get("filtered"), bool)
+            and isinstance(wrappers, list)
+            and len(wrappers) <= 7
+            and all(isinstance(w, str) and re.fullmatch(r"[A-Z_]{1,20}", w) for w in wrappers)
+        ):
+            return None
+        return {
+            "cell": cell,
+            "sourceId": source_id,
+            "range": range_,
+            "filtered": value["filtered"],
+            "wrappers": wrappers,
+        }
 
     def cache_sheet_metadata(
         self,

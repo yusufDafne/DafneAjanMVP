@@ -194,3 +194,41 @@ test("date bounds compare only real dates: text like 'bekleniyor' is not a futur
   assert.equal(out.matchedRows, 1);
   assert.deepEqual(out.rows.map((r) => r.values[0]), ["F-1"]);
 });
+
+test("IMPORTRANGE tabs report source id, range and filter wrapper, never formula text", () => {
+  const ID = "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
+  const tab = (grid, formulas) => ({
+    ...sheet(grid),
+    getRange(row, column, rows, columns) {
+      if (typeof row === "string") return {getDisplayValue: () => ""};
+      return {...sheet(grid).getRange(row, column, rows, columns), getFormulas: () => formulas.slice(0, rows)};
+    },
+  });
+  const grid = [["TARİH", "FİRMA", "TUTAR"], [day("2026-12-18"), "Acme", 5]];
+  const files = {
+    copy: {
+      filtered: tab(grid, [["=QUERY(IMPORTRANGE(sources!B2;\"financedata!A:Z\");\"select * where Col2='TAŞERON'\")", "", ""], ["", "", ""]]),
+      plain: tab(grid, [["", "", ""], ["", `=IMPORTRANGE("${ID}","data!A2:C")`, ""]]),
+      local: tab(grid, [["", "", ""], ["", "", ""]]),
+    },
+  };
+  const context = {
+    SpreadsheetApp: {
+      openById: () => ({
+        getSheetByName: (n) => files.copy[n] || null,
+        getRange: (ref) => ({getDisplayValue: () => (ref === "sources!B2" ? `https://docs.google.com/spreadsheets/d/${ID}/edit` : "")}),
+      }),
+    },
+    Session: {getScriptTimeZone: () => "Europe/Istanbul"},
+    Utilities: {formatDate: (date, zone) => new Intl.DateTimeFormat("sv-SE", {timeZone: zone}).format(date)},
+    Date: FixedDate,
+  };
+  loadGasSources(context);
+  const describe = (sheetName) => JSON.parse(JSON.stringify(context.sheetTableDescribe({spreadsheetId: "copy", ...approved("copy"), sheetName})));
+
+  const filtered = describe("filtered");
+  assert.deepEqual(filtered.importedFrom, {cell: "A1", sourceId: ID, range: "financedata!A:Z", filtered: true, wrappers: ["QUERY"]});
+  assert.equal(JSON.stringify(filtered).includes("TAŞERON"), false);
+  assert.deepEqual(describe("plain").importedFrom, {cell: "B2", sourceId: ID, range: "data!A2:C", filtered: false, wrappers: []});
+  assert.equal(describe("local").importedFrom, undefined);
+});

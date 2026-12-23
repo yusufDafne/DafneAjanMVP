@@ -266,7 +266,9 @@ test("attendance matrix metadata describes both wide tabs without enumerating da
   ]);
   assert.deepEqual(requestedRanges, [
     ["IdariKadro", 1, 1, 1, 12],
+    ["IdariKadro", 1, 1, 10, 26],
     ["Mesai_Puantaj", 1, 1, 1, 12],
+    ["Mesai_Puantaj", 1, 1, 10, 26],
   ]);
 });
 
@@ -310,7 +312,7 @@ test("date-header summary distinguishes a blank future header from latest popula
       "Department",
       new Date("2026-11-19T00:00:00.000Z"),
       new Date("2026-11-20T00:00:00.000Z"),
-      new Date("2026-12-05T00:00:00.000Z"),
+      new Date("2099-12-05T00:00:00.000Z"),
       "Notes",
     ],
     ["PRIVATE EMPLOYEE", "Field", "X", "X", "", "Updated"],
@@ -329,7 +331,7 @@ test("date-header summary distinguishes a blank future header from latest popula
   })));
 
   assert.equal(result.dateColumnCount, 3);
-  assert.equal(result.latestDateHeader, "2026-12-05");
+  assert.equal(result.latestDateHeader, "2099-12-05");
   assert.equal(result.futureDateHeaderCount, 1);
   assert.equal(result.latestPopulatedDate, "2026-11-20");
   assert.equal(result.latestPopulatedColumnIndex, 4);
