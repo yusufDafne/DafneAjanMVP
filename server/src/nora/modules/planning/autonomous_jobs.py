@@ -265,6 +265,22 @@ def _safe_existing_title(title: object) -> bool:
     )
 
 
+SIGNAL_MEMORY_DAYS = 7
+
+
+def _recent_idea_signals(ideas: list[dict], now: float) -> set[str]:
+    """Son SIGNAL_MEMORY_DAYS günde üretilmiş fikirlerin "Keşif dayanağı" sinyalleri."""
+    cutoff = now - SIGNAL_MEMORY_DAYS * 86400
+    used = set()
+    for idea in ideas:
+        if float(idea.get("created_at") or 0) < cutoff:
+            continue
+        section = str(idea.get("description") or "").split("## Keşif dayanağı", 1)
+        if len(section) == 2:
+            used.update(re.findall(r"^- `([^`]+)`", section[1].split("\n## ", 1)[0], re.MULTILINE))
+    return used
+
+
 def _generated_idea_description(candidate: dict) -> str:
     signals = candidate["discoverySignals"]
     signal_text = (
@@ -321,6 +337,11 @@ class DevelopmentIdeaGenerationWorker:
             if self.discovery_context_provider is not None
             else build_idea_discovery_context([], [], {})
         )
+        # Aynı keşif sinyalinden saatte bir yeni başlıkla aynı fikir çıkıyordu (2026-12-23: 7/7).
+        used_signals = _recent_idea_signals(ai_ideas, time.time())
+        available = set(discovery_context.get("availableDiscoverySignals") or [])
+        if available and available <= used_signals:
+            return {"status": "skipped", "run_date": date_key, "reason": "no_new_discovery_signals"}
         for _attempt in range(2):
             candidate = await self.generator(existing_titles, discovery_context)
             if not isinstance(candidate, dict):
@@ -328,7 +349,10 @@ class DevelopmentIdeaGenerationWorker:
             candidate_title = candidate.get("title")
             if not isinstance(candidate_title, str) or not candidate_title.strip():
                 raise RuntimeError("Idea generator returned an empty title")
-            if _near_duplicate(candidate_title, known_titles + existing_titles):
+            signals = set(candidate.get("discoverySignals") or [])
+            if _near_duplicate(candidate_title, known_titles + existing_titles) or (
+                signals and signals <= used_signals
+            ):
                 existing_titles.insert(0, candidate_title)
                 continue
             model_name = candidate.get("model")

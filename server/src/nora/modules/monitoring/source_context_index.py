@@ -134,7 +134,7 @@ def _validate_ai_note(
     for field in key_fields:
         clean_field = _bounded_text(field, 160, "AI önemli alan")
         if allowed_headers is not None and clean_field not in allowed_headers:
-            raise ValueError("AI önemli alanı mevcut kolon başlıklarında bulunamadı")
+            continue  # uydurma başlık saklanmaz; notun geri kalanı kaybolmasın
         clean_key_fields.append(clean_field)
     clean_column_notes = []
     for raw_column_note in column_notes:
@@ -151,11 +151,9 @@ def _validate_ai_note(
             "AI kolon notu",
         )
         column_priority = raw_column_note.get("priority")
-        if (
-            allowed_headers is None
-            or header not in allowed_headers
-            or column_priority not in {"low", "review", "high"}
-        ):
+        if allowed_headers is None or header not in allowed_headers:
+            continue  # uydurma başlık saklanmaz; notun geri kalanı kaybolmasın
+        if column_priority not in {"low", "review", "high"}:
             raise ValueError("AI kolon notu profilli başlıkla eşleşmiyor")
         clean_column_notes.append({
             "header": header,

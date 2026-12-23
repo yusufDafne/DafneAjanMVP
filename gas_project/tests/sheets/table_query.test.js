@@ -227,8 +227,8 @@ test("IMPORTRANGE tabs report source id, range and filter wrapper, never formula
   const describe = (sheetName) => JSON.parse(JSON.stringify(context.sheetTableDescribe({spreadsheetId: "copy", ...approved("copy"), sheetName})));
 
   const filtered = describe("filtered");
-  assert.deepEqual(filtered.importedFrom, {cell: "A1", sourceId: ID, range: "financedata!A:Z", filtered: true, wrappers: ["QUERY"]});
+  assert.deepEqual(filtered.importedFrom, {cell: "A1", sourceId: ID, range: "financedata!A:Z", filtered: true, wrappers: ["QUERY"], scope: "whole_tab"});
   assert.equal(JSON.stringify(filtered).includes("TAŞERON"), false);
-  assert.deepEqual(describe("plain").importedFrom, {cell: "B2", sourceId: ID, range: "data!A2:C", filtered: false, wrappers: []});
+  assert.deepEqual(describe("plain").importedFrom, {cell: "B2", sourceId: ID, range: "data!A2:C", filtered: false, wrappers: [], scope: "partial"});
   assert.equal(describe("local").importedFrom, undefined);
 });

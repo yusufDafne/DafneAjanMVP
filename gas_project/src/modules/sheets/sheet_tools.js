@@ -224,17 +224,31 @@ function sheetImportedFrom_(spreadsheet, sheet) {
       });
       const source = sheetImportArg_(spreadsheet, sheet, match[1]);
       const id = /\/d\/([A-Za-z0-9_-]{20,})/.exec(source) || /^([A-Za-z0-9_-]{20,})$/.exec(source);
-      const range = sheetImportArg_(spreadsheet, sheet, match[2]);
+      const rawRange = sheetImportArg_(spreadsheet, sheet, match[2]);
+      const range = /^[^!]{1,100}(?:![A-Za-z0-9$:]{1,30})?$/.test(rawRange) ? rawRange : '';
       return {
         cell: tableColumnLetter_(c) + (r + 1),
         sourceId: id ? id[1] : '',
-        range: /^[^!]{1,100}(?:![A-Za-z0-9$:]{1,30})?$/.test(range) ? range : '',
+        range: range,
         filtered: wrappers.length > 0,
-        wrappers: wrappers
+        wrappers: wrappers,
+        scope: sheetImportScope_(c, range)
       };
     }
   }
   return null;
+}
+
+// whole_tab: formül A sütunundan en az 2 sütun çeker (sekme kopyadır); partial: yalnızca bazı
+// sütun/hücreler içe aktarılır (ör. IdariKadro'da kişi listesi), geri kalanı elle girilir.
+function sheetImportScope_(columnIndex, range) {
+  if (!range) return 'unknown';
+  if (range.indexOf('!') === -1) return columnIndex === 0 ? 'whole_tab' : 'partial';
+  const columns = range.split('!').pop().replace(/[$\d]/g, '').split(':');
+  const start = tableLetterIndex_(columns[0]);
+  const end = tableLetterIndex_(columns[1] || columns[0]);
+  if (start < 0 || end < 0) return 'unknown';
+  return columnIndex === 0 && end - start + 1 >= 2 ? 'whole_tab' : 'partial';
 }
 
 // IMPORTRANGE argümanı: "metin" ya da hücre başvurusu (ör. sources!B2); birleştirme ifadesi çözülmez.

@@ -117,9 +117,10 @@ async def _run() -> None:
         return {
             "status": result["status"],
             "run_date": result["run_date"],
-            "idea_id": result["idea_id"],
-            "filename": result["filename"],
-            "model": result["model"],
+            "idea_id": result.get("idea_id"),
+            "filename": result.get("filename"),
+            "model": result.get("model"),
+            "reason": result.get("reason"),
         }
 
     knowledge = KnowledgeStore()

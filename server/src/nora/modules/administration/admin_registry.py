@@ -403,7 +403,9 @@ class AdminRegistryStore:
         for tab in tabs:
             if not isinstance(tab, dict):
                 raise ValueError("Sekme metadata öğesi nesne olmalıdır")
-            name = cls._bounded_text(tab.get("name"), "Sekme adı", 200)
+            cls._bounded_text(tab.get("name"), "Sekme adı", 200)
+            # Kırpılmaz: GAS getSheetByName tam ad ister ("29.08.2026 " gibi sondaki boşluk dahil).
+            name = tab["name"]
             normalized_name = _normalize_search_text(name)
             if normalized_name in seen_names:
                 raise ValueError("Sekme adları yinelenemez")
@@ -538,12 +540,15 @@ class AdminRegistryStore:
             and all(isinstance(w, str) and re.fullmatch(r"[A-Z_]{1,20}", w) for w in wrappers)
         ):
             return None
+        scope = value.get("scope")
         return {
             "cell": cell,
             "sourceId": source_id,
             "range": range_,
             "filtered": value["filtered"],
             "wrappers": wrappers,
+            # whole_tab: sekme kopyadır; partial: yalnızca bazı sütunlar içe aktarılır.
+            "scope": scope if scope in {"whole_tab", "partial", "unknown"} else "unknown",
         }
 
     def cache_sheet_metadata(

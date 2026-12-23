@@ -349,6 +349,12 @@ def ungrounded_values(answer: str, sources: list[str]) -> list[str]:
     return missing
 
 
+IMPORT_SCOPE_MEANINGS = {
+    "whole_tab": "Sekmenin tamamı başka dosyadan IMPORTRANGE ile kopyalanır; filtered=true ise orijinalin süzülmüş alt kümesidir, 'kayıt yok' kesin değildir.",
+    "partial": "Sekme kopya DEĞİLDİR: yalnızca range'deki sütun/hücreler (ör. kişi veya kod listesi) başka dosyadan gelir, filtered o listeye aittir; sekmenin geri kalan verisi bu dosyada girilir.",
+    "unknown": "Sekmede IMPORTRANGE var ama kapsamı belirlenemedi; sekmenin kopya olup olmadığını varsayma.",
+}
+
 _MATRIX_TABS = {"Mesai_Puantaj", "IdariKadro"}
 MATRIX_READ_MAX_CELLS = 200
 _A1_RANGE = re.compile(r"\s*([A-Za-z]{1,3})(\d+)(?::([A-Za-z]{1,3})(\d+))?\s*")
@@ -923,14 +929,21 @@ class AgentEngine:
     def _with_import_origin(self, tab):
         # IMPORTRANGE kopyası: orijinal kayıtlıysa adını ver ki model kopya yerine onu sorgulasın.
         imported = tab.get("importedFrom") if isinstance(tab, dict) else None
-        if not imported or not imported.get("sourceId"):
+        if not imported:
             return tab
-        origin = self.admin_registry.get_sheet(imported["sourceId"])
+        origin = (
+            self.admin_registry.get_sheet(imported["sourceId"])
+            if imported.get("sourceId") else None
+        )
         return {
             **tab,
             "importedFrom": {
                 **imported,
                 "sourceRegisteredAs": origin["displayName"] if origin else None,
+                # Model scope'u yönergeden okumuyordu (2026-12-23: IdariKadro'yu "filtreli kopya" saydı).
+                "meaning": IMPORT_SCOPE_MEANINGS.get(
+                    imported.get("scope"), IMPORT_SCOPE_MEANINGS["unknown"]
+                ),
             },
         }
 
@@ -1741,8 +1754,9 @@ class AgentEngine:
                 "(boş liste), columnNotes (boş liste), caveats (0-8 metin), "
                 "priority (low/review/high), "
                 "confidence (0-1), reviewAfterDays (1-90 tamsayı), "
-                "contextCharBudget (200-2400 tamsayı) içersin; sourceNote "
-                "tabs dizisi her girdi sekmesi için aynı alanları taşısın; "
+                "contextCharBudget (200-2400 tamsayı) içersin. tabs, "
+                "sourceNote'un içinde değil, onunla aynı seviyede üst düzey "
+                "bir dizidir ve her girdi sekmesi için aynı alanları taşır; "
                 "columnNotes 0-8 nesne olsun (header mevcut kolon başlığıyla "
                 "birebir eşleşsin, note kısa Türkçe açıklama, priority "
                 "low/review/high). Yalnızca açıklayıcı veya kalite riski taşıyan "
@@ -1782,23 +1796,22 @@ class AgentEngine:
             raise RuntimeError("Discovery context review must be an object")
         source_note = review.get("sourceNote")
         reviewed_tabs = review.get("tabs")
+        if reviewed_tabs is None and isinstance(source_note, dict):
+            # Model yanıtlarının çoğu (2026-12: %77) tabs'ı sourceNote içine koyuyor.
+            reviewed_tabs = source_note.pop("tabs", None)
         if (
             not isinstance(source_note, dict)
             or source_note.get("name") != safe_evidence["displayName"]
             or not isinstance(reviewed_tabs, list)
-            or len(reviewed_tabs) != len(tab_names)
         ):
             raise RuntimeError("Discovery context review has an invalid shape")
-        reviewed_names = [
-            item.get("name")
-            for item in reviewed_tabs
-            if isinstance(item, dict)
-        ]
-        if (
-            len(reviewed_names) != len(reviewed_tabs)
-            or set(reviewed_names) != set(tab_names)
-        ):
-            raise RuntimeError("Discovery context review tab set does not match")
+        # Model sekme atlıyor ya da katalogdan ekliyor (2026-12: yanıtların %37'si); istenen
+        # sekmelerin notu tutulur, atlanan sekme notsuz kalır ve sonraki turda yeniden sorulur.
+        wanted, kept = set(tab_names), {}
+        for item in reviewed_tabs:
+            if isinstance(item, dict) and item.get("name") in wanted:
+                kept.setdefault(item["name"], item)
+        reviewed_tabs = list(kept.values())
         self.active_model_name = model_name
         self.audit(
             "sheet_discovery_context_review",
@@ -3417,11 +3430,15 @@ class AgentEngine:
                             contents.append(types.Content(
                                 role="user",
                                 parts=[types.Part(text=(
-                                    "Kaynağı buldun ama veriyi okumadın. Sonucu sonra "
-                                    "iletmeyi vaat etme; sheet_read_range, "
+                                    "Kaynağı buldun ama veriyi okumadın. Soru bir veri "
+                                    "değeri, tarih, kayıt veya toplam istiyorsa sonucu "
+                                    "sonra iletmeyi vaat etme; report_table_query, "
                                     "sheet_get_date_summary gibi araçlarla veriyi şimdi "
-                                    "oku ve hesaplanmış sonucu yaz. Okuyamıyorsan "
-                                    "nedenini açıkça söyle."
+                                    "oku ve hesaplanmış sonucu yaz; okuyamıyorsan "
+                                    "nedenini açıkça söyle. Soru yalnızca kaynağın, "
+                                    "sekmenin yapısı, sütunları ya da nereden geldiği "
+                                    "(içe aktarım) hakkındaysa bulduğun bilgi yeterlidir: "
+                                    "önceki cevabını aynen tekrar yaz."
                                 ))],
                             ))
                             response = self._generate_content(

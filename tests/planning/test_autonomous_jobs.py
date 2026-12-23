@@ -215,6 +215,28 @@ class IdeaGenerationWorkerTests(unittest.IsolatedAsyncioTestCase):
                 3,
             )
 
+    async def test_generation_skips_when_every_signal_already_has_a_recent_idea(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = DevelopmentIdeaStore(Path(temporary) / "agentic_reviews")
+            signal = "profile:profile_mismatch"
+            generator = AsyncMock(side_effect=[
+                {**idea_candidate("Profil uyumsuzluğu modeli", "İlk fikir."), "discoverySignals": [signal]},
+                {**idea_candidate("Başka başlıkla aynı fikir", "Tekrar."), "discoverySignals": [signal]},
+                {**idea_candidate("Üçüncü kez aynı fikir", "Tekrar."), "discoverySignals": [signal]},
+            ])
+            context = {"availableDiscoverySignals": [signal], "signals": [{"id": signal}]}
+            worker = DevelopmentIdeaGenerationWorker(store, generator, discovery_context_provider=lambda: context)
+
+            first = await worker.run_once("2026-12-23")
+            second = await worker.run_once("2026-12-23")
+            context["availableDiscoverySignals"] = [signal, "gas:large_tab_without_script"]
+            with self.assertRaisesRegex(RuntimeError, "duplicates"):
+                await worker.run_once("2026-12-23")  # yeni sinyal var ama model eskisini tekrarladı
+
+        self.assertEqual(first["status"], "generated")
+        self.assertEqual(second, {"status": "skipped", "run_date": "2026-12-23", "reason": "no_new_discovery_signals"})
+        self.assertEqual(generator.await_count, 3)
+
     async def test_generation_resets_sequence_on_a_new_date(self):
         with tempfile.TemporaryDirectory() as temporary:
             store = DevelopmentIdeaStore(Path(temporary) / "agentic_reviews")

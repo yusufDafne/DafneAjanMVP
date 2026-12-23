@@ -177,6 +177,32 @@ class AgentIdentityEmailTests(unittest.TestCase):
         )
         self.assertNotIn("Private cell text", str(request["contents"]))
 
+    def test_sheet_context_review_accepts_nested_and_partial_tabs(self):
+        # Gerçek yanıtlarda tabs çoğunlukla sourceNote içinde ve eksik/fazla sekmeyle geliyor.
+        response = SimpleNamespace(
+            usage_metadata=SimpleNamespace(total_token_count=120),
+            text=json.dumps({"sourceNote": {"name": "Workbook", "tabs": [
+                {"name": "A"}, {"name": "Katalogdan"}, {"name": "A"},
+            ]}}),
+        )
+        agent = AgentEngine()
+        agent.api_key = "test-key"
+        agent.audit = Mock()
+        agent.model_router.ensure_claude_available = Mock()
+        agent.model_router.generate_content = Mock(return_value=(response, "test-model"))
+        tab = {"headersComplete": True, "columns": [{"index": 1, "header": "X", "type": "text"}]}
+        evidence = {
+            "displayName": "Workbook",
+            "description": "",
+            "knownTabCount": 2,
+            "tabs": [{"name": "A", **tab}, {"name": "B", **tab}],
+        }
+
+        review = asyncio.run(agent.review_sheet_discovery_context(evidence))
+
+        self.assertEqual(review["tabs"], [{"name": "A"}])
+        self.assertNotIn("tabs", review["sourceNote"])
+
     def test_missing_agent_capabilities_are_captured_as_development_ideas(self):
         instruction = AgentEngine().load_system_instruction()
 

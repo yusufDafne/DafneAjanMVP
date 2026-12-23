@@ -439,17 +439,22 @@ class AdminRegistryStoreTests(unittest.TestCase):
             "range": "financedata!A:Z",
             "filtered": True,
             "wrappers": ["QUERY"],
+            "scope": "whole_tab",
         }
 
         cached = self.store.cache_sheet_metadata(copy_id, [
             {"name": "financedata", "rows": 10, "columns": 5, "importedFrom": imported},
             {"name": "bozuk", "rows": 10, "columns": 5, "importedFrom": {"cell": "=QUERY(", "sourceId": 1}},
+            {"name": "29.08.2026 ", "rows": 10, "columns": 5},
         ])
 
         self.assertEqual(cached["tabs"][0]["importedFrom"], imported)
+        # GAS getSheetByName tam ad ister; sondaki boşluk kırpılırsa sekme okunamaz.
+        self.assertEqual(cached["tabs"][2]["name"], "29.08.2026 ")
         self.assertNotIn("importedFrom", cached["tabs"][1])
         named = AgentEngine._with_import_origin(Mock(admin_registry=self.store), cached["tabs"][0])
         self.assertEqual(named["importedFrom"]["sourceRegisteredAs"], "DB_TO_FINANCE")
+        self.assertIn("kopyalanır", named["importedFrom"]["meaning"])
         unregistered = {**cached["tabs"][0], "importedFrom": {**imported, "sourceId": "q" * 30}}
         self.assertIsNone(
             AgentEngine._with_import_origin(Mock(admin_registry=self.store), unregistered)["importedFrom"]["sourceRegisteredAs"]

@@ -488,7 +488,7 @@ class SheetContextIndexTests(unittest.TestCase):
             ]
         )
 
-    def test_ai_note_rejects_unprofiled_key_field(self):
+    def test_ai_note_drops_unprofiled_key_field_and_column_note(self):
         tab = {"sheetId": "42", "name": "Data"}
         stored = self.index.save_tab_profile(
             SPREADSHEET_ID,
@@ -527,20 +527,25 @@ class SheetContextIndexTests(unittest.TestCase):
             "purpose": "Amounts",
             "note": "Contains values",
             "keyFields": ["Unprofiled"],
+            "columnNotes": [{"header": "Uydurma", "note": "yok", "priority": "low"}],
             "caveats": [],
             "priority": "low",
             "confidence": 0.7,
             "reviewAfterDays": 30,
             "contextCharBudget": 500,
         }
-        with self.assertRaisesRegex(ValueError, "kolon başlıklarında"):
-            self.index.save_ai_context_notes(
-                SPREADSHEET_ID,
-                evidence["sourceFingerprint"],
-                None,
-                [bad_tab_note],
-                "test-model",
-            )
+        # Uydurma başlık saklanmaz ama sekmenin geri kalan notu kaybolmaz.
+        self.index.save_ai_context_notes(
+            SPREADSHEET_ID,
+            evidence["sourceFingerprint"],
+            None,
+            [bad_tab_note],
+            "test-model",
+        )
+        note = self.index.get_source_context(SPREADSHEET_ID)["tabProfiles"][0]["aiNote"]
+        self.assertEqual(note["purpose"], "Amounts")
+        self.assertEqual(note["keyFields"], [])
+        self.assertEqual(note["columnNotes"], [])
 
     def test_ai_review_excludes_profiles_for_removed_tabs(self):
         profile = {

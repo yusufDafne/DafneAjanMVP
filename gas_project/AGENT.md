@@ -91,7 +91,7 @@
 
 ## Değişiklik günlüğü
 
-- 2026-12-22 — `sheet_tools.js` `sheetImportedFrom_`: `sheets.metadata` ve `sheets.table.describe` ilk 10×26 hücrede ilk IMPORTRANGE'i bulup `importedFrom` {cell, sourceId, range, filtered, wrappers} döndürür (salt `getFormulas`; formül metni/hücre değeri dönmez; okuma hatası metadata'yı bozmaz). Argüman hücre başvurusuysa (`sources!B2`) değeri okunup kimlik çıkarılır. R9 düzeltildi. `npm test` 75/75.
+- 2026-12-22 — `sheet_tools.js` `sheetImportedFrom_`: `sheets.metadata` ve `sheets.table.describe` ilk 10×26 hücrede ilk IMPORTRANGE'i bulup `importedFrom` {cell, sourceId, range, filtered, wrappers} döndürür; `scope` whole_tab (A sütunundan ≥2 sütun) / partial / unknown (salt `getFormulas`; formül metni/hücre değeri dönmez; okuma hatası metadata'yı bozmaz). Argüman hücre başvurusuysa (`sources!B2`) değeri okunup kimlik çıkarılır. R9 düzeltildi. `npm test` 75/75.
 - 2026-12-22 — `table_query.js`: `gt`/`lt`/`between` sınırı ISO tarihse yalnızca tarih hücreleri kıyaslanır (metin ileri tarih sayılmaz). @45. `npm test` 73/74 (R9).
 - 2026-12-21 — `sheets/table_query.js`: `sheets.table.describe|query|match|balance` + `projects.registry.read` (proje raporları/gece denetimi için parametrik sorgu). `npm test` 72/73 (R9).
 - 2026-12-08 — belge kodla senkronlandı: action haritası ve yeni action reçetesi eklendi, İngilizce paragraflar Türkçeleştirildi, `system/gas_log.js` modülü ve kırık test kaydedildi. Koda dokunulmadı.

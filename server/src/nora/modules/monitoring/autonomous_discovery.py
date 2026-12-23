@@ -1218,7 +1218,6 @@ class AutonomousSheetDiscoveryWorker:
                     if (
                         not isinstance(review.get("sourceNote"), dict)
                         or not isinstance(review.get("tabs"), list)
-                        or len(review["tabs"]) != len(group)
                     ):
                         raise ValueError("AI context review shape is invalid")
                     job["routerEstimatedTokens"] += int(
@@ -1235,8 +1234,8 @@ class AutonomousSheetDiscoveryWorker:
                         )
                     source_note = review["sourceNote"]
                     last_model_name = str(review.get("model") or "")
-                    reviewed_tab_count += len(group)
-                    job["aiReviewedTabs"] += len(group)
+                    reviewed_tab_count += len(group)  # grup işlendi; atlanan sekme sonraki turda
+                    job["aiReviewedTabs"] += len(review["tabs"])
                     job["aiReviewStatus"] = "running"
                     LOGGER.info(
                         "Template-index job %s AI context reviewed %s "
@@ -1252,6 +1251,7 @@ class AutonomousSheetDiscoveryWorker:
                 except Exception as error:
                     retry_delay = _index_rate_limit_delay(error, attempt)
                     if retry_delay is None:
+                        _log_discovery_failure("ai_context_review", error, source)
                         job["aiReviewFailures"] += 1
                         job["aiReviewStatus"] = "completed_with_errors"
                         LOGGER.error(
@@ -1320,6 +1320,7 @@ class AutonomousSheetDiscoveryWorker:
                 last_model_name or "unknown",
             )
         except Exception as error:
+            _log_discovery_failure("ai_source_note_save", error, source)
             job["aiReviewFailures"] += 1
             job["aiReviewStatus"] = "completed_with_errors"
             LOGGER.error(
