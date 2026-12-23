@@ -224,6 +224,45 @@ class BriefingAgentTests(unittest.TestCase):
             self.assertNotIn("no_data_read_retry", str(agent.last_trace))
             self.assertIn("sayfaları", result["answer"])
 
+    def test_empty_source_search_does_not_trigger_the_data_read_nudge(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            agent = self.make_agent(temp_dir)
+            agent._generate_content = Mock(side_effect=[
+                self.tool_response("find_registered_sources", {"query": "erişimzzz"}),
+                self.text_response("Bu adla kayıtlı kaynak bulamadım."),
+            ])
+            result = self.run_chat(agent, "erişemediğin e tablo var mı kontrol et")
+
+            self.assertEqual(agent._generate_content.call_count, 2)
+            self.assertNotIn("no_data_read_retry", str(agent.last_trace))
+            self.assertIn("bulamadım", result["answer"])
+            # Tur sinyali gece döngüsü için kaydedilir (ajanın kendi veritabanına).
+            from nora.modules.conversations.turn_signals import TurnSignalStore
+            health = TurnSignalStore(agent.admin_registry.db_path).summary(0)
+            self.assertEqual(health["counts"].get("empty_source_search"), 1)
+
+    def test_answer_echoing_the_control_message_falls_back_to_the_draft(self):
+        # 2026-12-23 canlı vaka: model dürtmeyi kullanıcı talimatı sanıp "beklentilerinizi netleştirdiğiniz için" dedi.
+        echo = (
+            "Anladım. Soru bir veri değeri, tarih, kayıt veya toplam istiyorsa sonucu sonra "
+            "iletmeyi vaat etmeden report_table_query, sheet_get_date_summary gibi araçlarla "
+            "veriyi okuyup hesaplanmış sonucu yazacağım; okuyamıyorsam nedenini açıkça söyleyeceğim."
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            agent = self.make_agent(temp_dir)
+            agent._generate_content = Mock(side_effect=[
+                self.tool_response("find_registered_sources", {"query": "WHOUSE_STOCKS"}),
+                self.text_response("WHOUSE_STOCKS depo stok kaynağıdır."),
+                self.text_response(echo),
+            ])
+            result = self.run_chat(agent, "WHOUSE_STOCKS ne işe yarar?")
+
+            control = agent._generate_content.call_args_list[2].args[1][-1].parts[0].text
+            self.assertTrue(control.startswith("[Otomatik sistem kontrolü"))
+            self.assertIn('Kullanıcının sorusu: "WHOUSE_STOCKS ne işe yarar?"', control)
+            self.assertIn("control_echo", str(agent.last_trace))
+            self.assertEqual(result["answer"].split("\n\n⚠️")[0], "WHOUSE_STOCKS depo stok kaynağıdır.")
+
     def test_values_invented_without_a_tool_call_are_nudged_then_flagged(self):
         # 2026-12-22 canlı vaka: araç çağrılmadan "data_interim'i inceledim" + uydurma tarih/tutar.
         invented = "Son hakediş 15.12.2026 tarihinde, 450.000 TL."

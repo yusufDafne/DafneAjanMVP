@@ -119,6 +119,44 @@ class ProjectSourceTests(ReportsTestCase):
         self.assertIn("test kopyası", self.registry.get_sheet(IDS["test"])["description"])
         self.assertEqual(self.registry.get_sheet(IDS["test"])["sourceKind"], "test")
 
+    def test_recheck_registers_a_source_once_access_is_granted_even_without_registry(self):
+        self.sync(FakeGas())
+        self.assertFalse(next(r for r in self.sources.rows() if r["spreadsheetId"] == IDS["closed"])["accessible"])
+
+        class GrantedGas(FakeGas):
+            async def call(self, action, params):
+                if action == "sheet_access_check":
+                    self.calls.append((action, params))
+                    return [{"spreadsheetId": sid, "accessible": True, "name": "İzin"} for sid in params["spreadsheetIds"]]
+                if action == "sheet_inspect_by_id" and params["spreadsheetId"] == IDS["closed"]:
+                    return {"spreadsheetId": IDS["closed"], "spreadsheetName": "İzin", "tabs": []}
+                if action == "projects_registry_read":
+                    raise RuntimeError("kayıt defteri erişilemez")
+                return await super().call(action, params)
+
+        gas = GrantedGas()
+        summary = asyncio.run(sync_from_registry(gas, self.registry, self.sources))
+
+        self.assertEqual(summary["recheck"], {"checked": 1, "opened": 1, "stillClosed": 0})
+        self.assertEqual([p["spreadsheetIds"] for a, p in gas.calls if a == "sheet_access_check"], [[IDS["closed"]]])
+        self.assertIsNotNone(self.registry.get_sheet(IDS["closed"]))
+        self.assertFalse(self.note_path.exists())  # erişim bekleyen kalmadı
+
+    def test_recheck_keeps_closed_source_with_gas_reason(self):
+        self.sync(FakeGas())
+
+        class ClosedGas(FakeGas):
+            async def call(self, action, params):
+                if action == "sheet_access_check":
+                    return [{"spreadsheetId": sid, "accessible": False, "errorKind": "no_permission"}
+                            for sid in params["spreadsheetIds"]]
+                return await super().call(action, params)
+
+        summary = asyncio.run(sync_from_registry(ClosedGas(), self.registry, self.sources))
+        self.assertEqual(summary["recheck"]["stillClosed"], 1)
+        row = next(r for r in self.sources.rows() if r["spreadsheetId"] == IDS["closed"])
+        self.assertIn("no_permission", row["note"])
+
     def test_access_note_is_removed_when_everything_is_accessible(self):
         self.note_path.write_text("eski", encoding="utf-8")
         self.assertEqual(write_access_note(self.sources, self.note_path), 0)
@@ -331,3 +369,25 @@ class AuditMailTableTests(unittest.TestCase):
         balance = dict(alert, top=[{"key": "Çimento", "net": -8.0, "positive": 2.0, "negative": 10.0}],
                        delta={"previousCount": None, "newKeys": ["Çimento"]})
         self.assertIn("| Çimento | -8 | 2 | 10 | yeni |", audit_session._alert_markdown([balance]))
+
+
+class SourceAccessStatusTests(ReportsTestCase):
+    def test_lists_waiting_sources_hides_ids_from_public_and_live_checks_only_for_admin(self):
+        from nora.modules.reports.access_status import source_access_status
+
+        self.sync(FakeGas())
+        gas = FakeGas({"sheet_access_check": lambda p: [
+            {"spreadsheetId": sid, "accessible": sid != IDS["closed"], "errorKind": None} for sid in p["spreadsheetIds"]
+        ]})
+        admin = asyncio.run(source_access_status(gas=gas, registry=self.registry, sources=self.sources,
+                                                 admin=True, live=True))
+        public = asyncio.run(source_access_status(gas=gas, registry=self.registry, sources=self.sources,
+                                                  admin=False, live=True))
+
+        waiting = admin["projectSourcesWaitingForAccess"]
+        self.assertEqual([(w["project"], w["spreadsheetId"]) for w in waiting], [("LIBYA SAHAT", IDS["closed"])])
+        self.assertIn(IDS["closed"], [c["spreadsheetId"] for c in admin["liveCheck"]])
+        self.assertEqual(len([a for a, _ in gas.calls if a == "sheet_access_check"]), 1)  # public canlı çağırmaz
+        self.assertNotIn(IDS["closed"], json.dumps(public))
+        self.assertIn("yöneticiye", public["liveCheck"])
+        self.assertEqual(public["projectSourcesWaitingForAccess"][0]["project"], "LIBYA SAHAT")

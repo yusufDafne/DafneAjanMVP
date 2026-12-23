@@ -212,7 +212,42 @@ async def sync_from_registry(gas, registry, store: ProjectSourceStore) -> dict:
                     "source": f"Projects kayıt defteri · {column}",
                 })
                 summary["accessible" if ok else "inaccessible"] += 1
+    try:
+        summary["recheck"] = await recheck_inaccessible(gas, registry, store)
+    except Exception as error:  # erişim denemesi senkronu düşürmez
+        summary["errors"].append(f"recheck: {type(error).__name__}")
     write_access_note(store)
+    return summary
+
+
+async def recheck_inaccessible(gas, registry, store: ProjectSourceStore) -> dict:
+    """Erişilemeyen proje kaynaklarını tek GAS çağrısıyla dener; açılanı kaydeder.
+
+    21 Aralık'tan beri kayıt defteri erişilemediği için hiçbir aday yeniden denenmiyordu;
+    bu adım kayıt defterinden bağımsızdır.
+    """
+    pending = [
+        row for row in store.rows()
+        if not row["accessible"] and SHEET_ID_PATTERN.fullmatch(row["spreadsheetId"])
+    ]
+    summary = {"checked": 0, "opened": 0, "stillClosed": 0}
+    if not pending:
+        return summary
+    ids = sorted({row["spreadsheetId"] for row in pending})[:50]
+    results = await gas.call("sheet_access_check", {"spreadsheetIds": ids})
+    status = {item.get("spreadsheetId"): item for item in results or [] if isinstance(item, dict)}
+    for row in pending:
+        item = status.get(row["spreadsheetId"])
+        if item is None:
+            continue
+        summary["checked"] += 1
+        if item.get("accessible") and await verify_and_register(gas, registry, store, row):
+            summary["opened"] += 1
+            continue
+        store.upsert(row["project"], row["role"], row["spreadsheetId"], origin=row["origin"],
+                     accessible=False, is_test=row["isTest"], status=row["status"],
+                     note=f"GAS erişim kontrolü: {item.get('errorKind') or 'erişilemedi'}")
+        summary["stillClosed"] += 1
     return summary
 
 

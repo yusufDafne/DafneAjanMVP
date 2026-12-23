@@ -34,15 +34,15 @@
 
 | Alan | Action'lar (handler) | Dosya |
 |---|---|---|
-| system | `system.ping` (`ping`), `system.logs.read` (`readGasLogs`) | `web_app.js`, `system/gas_log.js` |
+| system | `system.ping` (`ping`), `system.health` (`systemHealth`), `system.capabilities` (`systemCapabilities`), `system.logs.read` (`readGasLogs`) | `web_app.js`, `system/health.js`, `system/gas_log.js` |
 | drive | `drive.search_files`, `drive.shared_drives.list`, `drive.inventory.page`, `drive.analysis_spreadsheet.create`, `drive.analysis_document.create` | `drive/search.js`, `inventory.js`, `outputs.js` |
-| sheets (genel) | `sheets.metadata`, `sheets.profile_batch`, `sheets.inspect_by_id`, `sheets.read_range`, `sheets.date_summary`, `sheets.export_csv` | `sheets/sheet_tools.js` |
+| sheets (genel) | `sheets.metadata`, `sheets.profile_batch`, `sheets.inspect_by_id`, `sheets.access_check` (`sheetAccessCheck`, `system/health.js`), `sheets.read_range`, `sheets.date_summary`, `sheets.export_csv` | `sheets/sheet_tools.js` |
 | sheets (satın alma) | `sheets.procurement.latest`, `sheets.procurement.quality_summary` | `sheets/sheet_tools.js` |
 | sheets (analiz) | `sheets.matrix_summary`, `sheets.long_table_summary` | `sheets/analysis_scripts.js` |
 | sheets (puantaj) | `sheets.attendance.describe`, `.aggregate`, `.person` | `sheets/attendance_tools.js` |
 | sheets (tablo sorgusu) | `sheets.table.describe` (`sheetTableDescribe`), `.query`, `.match`, `.balance`; `projects.registry.read` (`projectsRegistryRead`) | `sheets/table_query.js` |
 | monitor | `monitor.spreadsheets.list`, `monitor.sheet_scopes.list`, `monitor.sheet_scope.get` | `sheets/sheet_tools.js` |
-| gmail | `gmail.threads.search`, `gmail.inbox.search`, `gmail.messages.get`, `gmail.email.send` | `gmail/gmail_tools.js` |
+| gmail | `gmail.threads.search`, `gmail.inbox.search`, `gmail.messages.get` (`includeExternalBody`), `gmail.email.send`, `gmail.messages.forward` | `gmail/gmail_tools.js` |
 | scheduler | `scheduler.system_sheets.initialize`, `scheduler.master.disable`, `scheduler.sheet_alert.create|list|cancel` | `scheduler/scheduler.js`, `sheet_event_alerts.js` |
 
 ## Çalışma kuralları
@@ -91,6 +91,8 @@
 
 ## Değişiklik günlüğü
 
+- 2026-12-23 — `table_query.js` (@50): `sort.by` artık select/filtrede olmak zorunda değil (sütun otomatik okunur); sıralamasız ve kesilmiş sonuçta `hint` "en son ya da en büyük değildir". Gerileme seti yakaladı: model sort reddedilince kesik listeden en son ödemeyi 2025 sanıyordu. `npm test` 82/82.
+- 2026-12-23 — **temel paket (@48–@49)**: `system.health` (sürüm damgası, yetki, tetikleyici; izin kapsamı eksik sondalar `unavailableProbes`), `system.capabilities` (katalog `gatewayHandlers_` ile birebir, test korur), `sheets.access_check` (≤50 kimlik, **DriveApp** ile: `SpreadsheetApp.openById` izinsiz dosyada yakalanamayan HTML hata sayfası üretiyor), yanıt zarfında `gasVersion` (`deploy.ps1` push süresince `build_info.js` yazar). `sheetResolveTab_`: tüm okuma aksiyonları tam ad → kırpılmış → harf duyarsız tek eşleşme. `gmail.messages.forward` (tek iç alıcı, Nora özeti + orijinal + ekler, `sendEmail` ile deterministik); `gmail.messages.get` `includeExternalBody` ile dış gövdeyi yalnızca yönlendirme için döndürür. `monitor.*` bilinçli kapalı anahtar olarak kaldı. `npm test` 81/81.
 - 2026-12-22 — `sheet_tools.js` `sheetImportedFrom_`: `sheets.metadata` ve `sheets.table.describe` ilk 10×26 hücrede ilk IMPORTRANGE'i bulup `importedFrom` {cell, sourceId, range, filtered, wrappers} döndürür; `scope` whole_tab (A sütunundan ≥2 sütun) / partial / unknown (salt `getFormulas`; formül metni/hücre değeri dönmez; okuma hatası metadata'yı bozmaz). Argüman hücre başvurusuysa (`sources!B2`) değeri okunup kimlik çıkarılır. R9 düzeltildi. `npm test` 75/75.
 - 2026-12-22 — `table_query.js`: `gt`/`lt`/`between` sınırı ISO tarihse yalnızca tarih hücreleri kıyaslanır (metin ileri tarih sayılmaz). @45. `npm test` 73/74 (R9).
 - 2026-12-21 — `sheets/table_query.js`: `sheets.table.describe|query|match|balance` + `projects.registry.read` (proje raporları/gece denetimi için parametrik sorgu). `npm test` 72/73 (R9).

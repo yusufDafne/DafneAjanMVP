@@ -39,12 +39,19 @@ IDEA_DISCOVERY_METRICS = (
 )
 
 
+CHAT_IDEA_SIGNALS = {
+    "capability_gap", "empty_source_search", "control_echo", "ungrounded_flagged",
+    "tool_error", "step_limit", "nudge_data_read",
+}
+
+
 def build_idea_discovery_context(
     sheet_findings: list[dict],
     profile_findings: list[dict],
     metrics: dict,
     drive_summary: dict | None = None,
     gas_capabilities: dict | None = None,
+    chat_signals: dict | None = None,
 ) -> dict:
     sheet_categories = {"data_quality", "schema_change", "tab_removed", "other"}
     severities = {"info", "warning", "critical"}
@@ -160,7 +167,17 @@ def build_idea_discovery_context(
             "id": "gas:large_tab_without_script",
             "count": gas["coverage"]["largeTabsWithoutScript"],
         })
+    # Gün içinde karşılanamayan sohbet istekleri (operatör, 2026-12-23); kategori + sayı.
+    chat = chat_signals if isinstance(chat_signals, dict) else {}
+    for name, count in sorted((chat.get("counts") or {}).items()):
+        if name in CHAT_IDEA_SIGNALS and _safe_count(count):
+            signals.append({"id": f"chat:{name}", "count": _safe_count(count)})
     return {
+        "chatUnmetNeeds": [
+            {"needLabel": str(item.get("needLabel") or "")[:80], "signals": list(item.get("signals") or [])[:6]}
+            for item in (chat.get("unmetNeeds") or [])[:10]
+            if isinstance(item, dict)
+        ],
         "sheetFindings": {
             "openCount": sheet_count,
             "byCategory": dict(sorted(sheet_categories_count.items())),
@@ -192,6 +209,30 @@ def _gas_capability_context(summary: dict | None) -> dict:
             for field in ("eligibleTabs", "analyzedTabs", "pendingTabs", "largeTabsWithoutScript")
         },
     }
+
+
+def _chat_health_table(health: dict | None) -> str:
+    """Gece bildirimi için sohbet sağlığı tablosu (yalnızca sayı, sinyal ve maskeli etiket)."""
+    if not isinstance(health, dict) or not health.get("turns"):
+        return ""
+    lines = [
+        "",
+        "Sohbet sağlığı (son 24 saat)" + (" — KRİTİK" if health.get("critical") else "") + ":",
+        "",
+        "| Sinyal | Tur |",
+        "|---|---|",
+        f"| Toplam tur | {health['turns']} |",
+        f"| Sinyalli tur | {health.get('turnsWithSignals', 0)} |",
+    ]
+    lines += [f"| {name} | {count} |" for name, count in sorted((health.get("counts") or {}).items())]
+    worst = health.get("worstTurns") or []
+    if worst:
+        lines += ["", "| En sorunlu turlar | Sinyaller |", "|---|---|"]
+        lines += [
+            f"| {str(item.get('needLabel') or '').replace('|', '/')} | {', '.join(item.get('signals') or [])} |"
+            for item in worst
+        ]
+    return "\n".join(lines) + "\n\n"
 
 
 def _safe_count(value: object) -> int:
@@ -507,7 +548,8 @@ class NightlyImprovementWorker:
                             "nightly_review_complete",
                             "Ajan",
                             details=self._notification_details(
-                                date_key, status, report, review_files, plan_path
+                                date_key, status, report, review_files, plan_path,
+                                (maintenance_result or {}).get("chatHealth"),
                             ),
                         )
                         notification_status = "sent"
@@ -628,6 +670,7 @@ class NightlyImprovementWorker:
         report: str,
         review_files: list[str],
         plan_path: Path | None,
+        chat_health: dict | None = None,
     ) -> str:
         return (
             f"Tarih: {run_date}\n"
@@ -636,7 +679,8 @@ class NightlyImprovementWorker:
             "İnceleme dosyaları: "
             f"{', '.join(review_files) if review_files else 'yok'}\n"
             f"Agentic plan: {plan_path.name if plan_path else 'yok'}\n"
-            "Kaynak kod değişikliği, commit, push veya deploy yapılmadı."
+            + _chat_health_table(chat_health)
+            + "Kaynak kod değişikliği, commit, push veya deploy yapılmadı."
         )
 
     def _write_agentic_plan(self, plan: dict, run_date: str) -> Path:

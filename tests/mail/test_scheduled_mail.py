@@ -19,6 +19,7 @@ from nora.modules.mail.scheduled_mail import (
 )
 from nora.modules.administration.maintenance_mode import MaintenanceStore
 from nora.modules.planning.development_backlog import DevelopmentIdeaStore
+from nora.modules.contacts.contact_store import register_internal_contact
 
 
 class ScheduledMailStoreTests(unittest.TestCase):
@@ -1679,55 +1680,77 @@ class MorningMailWorkerTests(unittest.IsolatedAsyncioTestCase):
                 ],
             )
 
-    async def test_external_feature_request_creates_draft_and_idea(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            store = ScheduledMailStore(
-                root / "mail.sqlite3",
-                root / "contacts.sqlite3",
-            )
-            idea_store = DevelopmentIdeaStore(root / "agentic_reviews")
-            store.record_inbox_messages([{
-                "messageId": "msg-ext",
-                "from": "Partner <partner@example.com>",
-                "subject": "Yeni panel",
-                "date": "2026-06-01T07:00:00Z",
-                "body": "Mobil panel talebimiz var.",
-            }])
-            gas = type("Gas", (), {})()
-            gas.call = AsyncMock(return_value=[{
-                "messageId": "msg-ext",
-                "from": "Partner <partner@example.com>",
-                "subject": "Yeni panel",
-                "body": "Mobil kullanıcılar için yeni filtre paneli talep ediyoruz.",
-            }])
-            draft_reply = AsyncMock(return_value={
-                "decision": "feature_request",
-                "title": "Mobil veri filtresi",
-                "description": (
-                    "Mobil kullanıcı arayüzüne filtre seçimi ekle; beklenen davranış "
-                    "IP dışında kurum kimliğiyle filtreleme, olası etki performans "
-                    "kısıtı, test kapsamı mobil ve masaüstü senaryoları."
-                ),
-                "subject": "Re: Yeni panel",
-                "body": "Talebiniz teknik backlog'a kaydedildi.",
-            })
-            worker = MorningMailWorker(
-                gas,
-                store,
-                draft_reply,
-                idea_store,
-            )
+    async def _run_external(self, decision, *, to="Nora <nora@dafneconstruction.com>", cc=""):
+        """Dış e-postayı verilen yönlendirme kararıyla işler; (sonuç, gas çağrıları, store) döner."""
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        store = ScheduledMailStore(root / "mail.sqlite3", root / "contacts.sqlite3")
+        register_internal_contact("Yusuf Akçakaya", "yusufakcakaya@dafneconstruction.com", root / "contacts.sqlite3")
+        register_internal_contact("Ali Satın", "ali@dafneconstruction.com", root / "contacts.sqlite3")
+        store.record_inbox_messages([{
+            "messageId": "msg-ext", "from": "Partner <partner@example.com>",
+            "subject": "Teklif", "date": "2026-06-01T07:00:00Z",
+        }])
+        gas = type("Gas", (), {})()
+        gas.call = AsyncMock(side_effect=lambda action, params: (
+            [{"messageId": "msg-ext", "from": "Partner <partner@example.com>", "subject": "Teklif",
+              "body": "Çimento teklifimiz ektedir.", "to": to, "cc": cc}]
+            if action == "gmail_get_messages" else {"forwarded": True, "to": params["to"]}
+        ))
+        idea_store = DevelopmentIdeaStore(root / "agentic_reviews")
+        worker = MorningMailWorker(gas, store, AsyncMock(return_value=decision), idea_store)
+        result = await worker.draft_replies(
+            "2026-06-01", current_time=datetime(2026, 6, 1, 13, 0).astimezone(),
+        )
+        forwards = [c.args[1] for c in gas.call.await_args_list if c.args[0] == "gmail_forward_message"]
+        return result, forwards, store, idea_store
 
-            result = await worker.draft_replies(
-                "2026-06-01",
-                current_time=datetime(2026, 6, 1, 13, 0).astimezone(),
-            )
+    async def test_external_mail_is_forwarded_to_the_matching_owner(self):
+        result, forwards, store, _ = await self._run_external({
+            "decision": "route", "recipientEmail": "ali@dafneconstruction.com",
+            "reason": "Satın alma sorumlusu", "summary": "Çimento teklifi", "confidence": 0.9,
+            "suspicious": False,
+        })
 
-            self.assertEqual(result["draftCount"], 1)
-            self.assertEqual(idea_store.open_count(), 1)
-            self.assertEqual(len(store.list_pending_drafts()), 1)
-            self.assertTrue(store.status()["externalReviewCount"] >= 0)
+        self.assertEqual([f["to"] for f in forwards], ["ali@dafneconstruction.com"])
+        self.assertIn("Neden siz: Satın alma sorumlusu", forwards[0]["introText"])
+        self.assertIn("Dış gönderen", forwards[0]["introText"])
+        self.assertEqual(store.list_pending_drafts(), [])  # dış göndericiye taslak yok
+        self.assertEqual(result["sentInternalCount"], 1)
+
+    async def test_low_confidence_suspicious_or_unknown_recipient_goes_to_admin(self):
+        for decision in (
+            {"decision": "route", "recipientEmail": "ali@dafneconstruction.com", "confidence": 0.4},
+            {"decision": "route", "recipientEmail": "ali@dafneconstruction.com", "confidence": 0.9, "suspicious": True},
+            {"decision": "route", "recipientEmail": "uydurma@dafneconstruction.com", "confidence": 0.95},
+            {"decision": "escalate", "reason": "Belirsiz"},
+        ):
+            with self.subTest(decision=decision):
+                _, forwards, store, _ = await self._run_external(decision)
+                self.assertEqual([f["to"] for f in forwards], ["yusufakcakaya@dafneconstruction.com"])
+                self.assertEqual(store.list_pending_drafts(), [])
+
+    async def test_external_mail_already_sent_to_owner_or_ignored_is_not_forwarded(self):
+        _, forwards, _, _ = await self._run_external(
+            {"decision": "route", "recipientEmail": "ali@dafneconstruction.com", "confidence": 0.9},
+            cc="Ali <ali@dafneconstruction.com>",
+        )
+        self.assertEqual(forwards, [])
+        _, forwards, _, _ = await self._run_external({"decision": "ignore"})
+        self.assertEqual(forwards, [])
+
+    async def test_external_feature_request_records_idea_and_goes_to_admin(self):
+        _, forwards, store, idea_store = await self._run_external({
+            "decision": "feature_request", "title": "Mobil veri filtresi",
+            "description": "Mobil arayüze filtre seçimi ekle; masaüstü ve mobil test edilir.",
+            "summary": "Panel talebi",
+        })
+        self.assertEqual(idea_store.open_count(), 1)
+        self.assertEqual([f["to"] for f in forwards], ["yusufakcakaya@dafneconstruction.com"])
+        self.assertIn("geliştirme fikri", forwards[0]["introText"])
+        self.assertEqual(store.list_pending_drafts(), [])
+
 
 
 if __name__ == "__main__":

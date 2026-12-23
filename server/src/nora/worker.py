@@ -6,6 +6,7 @@ from datetime import datetime
 
 from nora.adapters.google_apps_script.mcp_bridge import gas
 from nora.modules.conversations.agent_engine import AgentEngine
+from nora.modules.conversations.turn_signals import TurnSignalStore, chat_health
 from nora.modules.monitoring.autonomous_discovery import (
     AutonomousSheetDiscoveryWorker,
     local_discovery_recommendation,
@@ -92,6 +93,7 @@ async def _run() -> None:
                 agent.admin_registry, agent.sheet_context_index, knowledge,
                 [sheet["spreadsheetId"] for sheet in agent.admin_registry.list_sheets(limit=100)],
             ),
+            chat_health(TurnSignalStore(agent.admin_registry.db_path)),
         )
 
     idea_generation = DevelopmentIdeaGenerationWorker(

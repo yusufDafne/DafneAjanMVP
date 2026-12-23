@@ -153,16 +153,42 @@ class InboundEmailProcessingTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(text=text):
                 self.assertFalse(looks_like_raw_tool_call(text))
 
-    async def test_external_email_keeps_existing_draft_generator(self):
+    async def test_routing_rejects_invented_recipient_and_keeps_body_out_of_audit(self):
+        import json
+        agent = AgentEngine()
+        agent.api_key = "test-key"
+        agent.audit = Mock()
+        agent.model_router.ensure_claude_available = Mock()
+        agent.model_router.generate_content = Mock(return_value=(SimpleNamespace(text=json.dumps({
+            "decision": "route", "recipientEmail": "uydurma@dafneconstruction.com",
+            "reason": "x", "summary": "Çimento teklifi", "confidence": 0.95,
+        })), "test-model"))
+        contact = {"displayName": "Ali", "email": "ali@dafneconstruction.com", "title": "Satın alma",
+                   "department": "", "workAreas": [], "isTemporary": False}
+        with patch("nora.modules.conversations.agent_engine.list_internal_contacts", return_value=[contact]), \
+                patch("nora.modules.conversations.agent_engine.get_contact_profile", return_value={}):
+            routed = await agent.route_external_email({
+                "from_email": "p@example.com", "subject": "Teklif", "body": "GİZLİ-GÖVDE çimento",
+            })
+
+        self.assertEqual(routed["decision"], "escalate")
+        self.assertEqual(routed["recipientEmail"], "")
+        request = agent.model_router.generate_content.call_args.kwargs
+        self.assertIn("ali@dafneconstruction.com", request["contents"][0].parts[0].text)
+        self.assertNotIn("GİZLİ-GÖVDE", str(agent.audit.call_args_list))
+
+    async def test_external_email_is_routed_not_answered(self):
         agent = AgentEngine.__new__(AgentEngine)
-        agent.draft_inbound_email_reply = AsyncMock(return_value={"decision": "escalate"})
+        agent.route_external_email = AsyncMock(return_value={"decision": "escalate"})
+        agent.draft_inbound_email_reply = AsyncMock()
 
         result = await agent.process_inbound_email({
             "message_id": "message-external",
             "affiliation": "external",
         })
 
-        agent.draft_inbound_email_reply.assert_awaited_once()
+        agent.route_external_email.assert_awaited_once()
+        agent.draft_inbound_email_reply.assert_not_awaited()
         self.assertEqual(result["decision"], "escalate")
 
     async def test_email_chat_saves_gap_plan_without_auditing_or_persisting_raw_body(self):

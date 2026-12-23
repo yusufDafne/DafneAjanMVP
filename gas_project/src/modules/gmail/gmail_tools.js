@@ -156,9 +156,11 @@ function gmailGetMessages(params) {
       date: messageDate.toISOString(),
       to: String(message.getTo() || '').slice(0, 1000),
       cc: String(message.getCc() || '').slice(0, 1000),
-      body: allowedAddress.test(senderEmail)
+      // Dış gövde yalnızca yönlendirme kararı için istenirse döner; Python onu saklamaz (operatör, 2026-12-23).
+      body: allowedAddress.test(senderEmail) || params.includeExternalBody === true
         ? String(message.getPlainBody() || '').slice(0, 6000)
         : '',
+      bodyTrust: allowedAddress.test(senderEmail) ? 'internal' : 'external',
       threadHistory: threadHistory,
       historyStatus: historyStatus,
       threadRecipientStatus: threadRecipientStatus,
@@ -220,6 +222,48 @@ function getAgentEmailAddresses_() {
   return Array.from(new Set(addresses.map(function(address) {
     return String(address).trim().toLowerCase();
   }).filter(Boolean)));
+}
+
+// Kurum dışı e-postayı tek bir iç alıcıya iletir: üstte Nora özeti ve uyarı, altta orijinal başlıklar,
+// gövde ve ekler. forward() yerine sendEmail: içerik deterministik (orijinal bir kez, özet üstte).
+function gmailForwardMessage(params) {
+  const allowedAddress = /^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@dafneconstruction\.com$/i;
+  const to = String(params.to || '').trim();
+  if (!allowedAddress.test(to)) {
+    throw new Error('Only one @dafneconstruction.com recipient is allowed');
+  }
+  const messageId = String(params.messageId || '').trim();
+  if (!messageId || messageId.length > 200) throw new Error('Invalid Gmail message id');
+  const intro = String(params.introText || '').trim();
+  if (!intro || intro.length > 2000) throw new Error('Invalid forward intro');
+  const message = GmailApp.getMessageById(messageId);
+  if (!message) throw new Error('Gmail message not found');
+
+  const escape = function(text) {
+    return String(text || '').replace(/[&<>"']/g, function(ch) {
+      return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch];
+    });
+  };
+  const header = [
+    '---------- İletilen ileti ----------',
+    'Kimden: ' + String(message.getFrom() || ''),
+    'Tarih: ' + message.getDate().toISOString(),
+    'Konu: ' + String(message.getSubject() || ''),
+    'Kime: ' + String(message.getTo() || '')
+  ];
+  const subject = ('Fwd: ' + String(message.getSubject() || '(Konu yok)')).slice(0, 255).replace(/[\r\n]+/g, ' ');
+  const plainBody = intro + '\n\n' + header.join('\n') + '\n\n' + String(message.getPlainBody() || '');
+  const htmlBody =
+    '<div style="border-left:4px solid #d97706;padding:8px 12px;margin-bottom:16px;font-family:Arial,sans-serif">' +
+    escape(intro).replace(/\n/g, '<br>') + '</div>' +
+    '<div style="color:#555;font-family:Arial,sans-serif">' + header.map(escape).join('<br>') + '</div><br>' +
+    String(message.getBody() || escape(message.getPlainBody()));
+  GmailApp.sendEmail(to, subject, plainBody, {
+    htmlBody: htmlBody,
+    attachments: message.getAttachments(),
+    name: 'Nora'
+  });
+  return {forwarded: true, to: to.toLowerCase()};
 }
 
 function gmailSendEmail(params) {

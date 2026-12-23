@@ -113,13 +113,18 @@ function authorizeNoraCapabilities() {
   });
   const gmailReadProbe = GmailApp.search('in:trash', 0, 1);
   const triggersProbe = ScriptApp.getProjectTriggers();
+  // system.health sondaları (2026-12-23): hesap alanı userinfo.email, kota script.send_mail ister.
+  const accountEmailProbe = String(Session.getEffectiveUser().getEmail() || '');
+  const mailQuotaProbe = MailApp.getRemainingDailyQuota();
   if (
     !driveFilesProbe ||
     !Array.isArray(driveFilesProbe.files) ||
     !sharedDrivesProbe ||
     !Array.isArray(sharedDrivesProbe.drives) ||
     !Array.isArray(gmailReadProbe) ||
-    !Array.isArray(triggersProbe)
+    !Array.isArray(triggersProbe) ||
+    accountEmailProbe.indexOf('@') === -1 ||
+    typeof mailQuotaProbe !== 'number'
   ) {
     throw new Error('A Nora authorization capability probe returned invalid data');
   }
@@ -147,6 +152,8 @@ function authorizeNoraCapabilities() {
         sharedDrivesApi: true,
         gmailRead: true,
         triggerAccess: true,
+        accountEmail: true,
+        mailQuota: true,
         spreadsheets: true,
         documents: true
       }

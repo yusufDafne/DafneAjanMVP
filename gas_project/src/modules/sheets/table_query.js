@@ -92,13 +92,8 @@ function tableCompare_(left, right) {
 // eşleşen satır; PlanlananIzin tekniği) ve sütun referanslarını (başlık adı ya da A1 harfi) çözer.
 function tableLoad_(spreadsheet, spec, refs) {
   const sheetName = String(spec.sheetName || '').trim();
-  let sheet = sheetName ? spreadsheet.getSheetByName(sheetName) : null;
-  if (!sheet && sheetName && spreadsheet.getSheets) {
-    // MailServisi aynı sekmeyi 'Data_cash' ve 'Data_Cash' diye okuyor: büyük/küçük harf farkını tolere et.
-    sheet = spreadsheet.getSheets().filter(function(s) {
-      return tableFold_(s.getName()) === tableFold_(sheetName);
-    })[0] || null;
-  }
+  // MailServisi aynı sekmeyi 'Data_cash' ve 'Data_Cash' diye okuyor; çözücü harf ve boşluk farkını tolere eder.
+  const sheet = sheetResolveTab_(spreadsheet, spec.sheetName);
   if (!sheet) throw new Error('İzinli Spreadsheet içinde sekme bulunamadı: ' + sheetName);
   const lastRow = sheet.getLastRow();
   const lastColumn = sheet.getLastColumn();
@@ -276,7 +271,7 @@ function sheetTableDescribe(params) {
       return {letter: tableColumnLetter_(i), name: name.slice(0, 100), sensitive: tableIsSensitive_(name)};
     }).filter(function(column) { return column.name; })
   };
-  const importedFrom = sheetImportedFrom_(spreadsheet, spreadsheet.getSheetByName(table.sheetName));
+  const importedFrom = sheetImportedFrom_(spreadsheet, sheetResolveTab_(spreadsheet, table.sheetName));
   if (importedFrom) result.importedFrom = importedFrom;
   return result;
 }
@@ -298,7 +293,9 @@ function sheetTableQuery(params) {
     }
   });
   const refs = tableFilterRefs_(filters).concat(groupBy, select,
-    aggregates.map(function(a) { return a.column; }), params.dateColumn ? [params.dateColumn] : []);
+    aggregates.map(function(a) { return a.column; }), params.dateColumn ? [params.dateColumn] : [],
+    // Sıralama sütunu select'te olmak zorunda değil (model sıralamayı bırakıp kesik listeden "en son" okuyordu).
+    !groupBy.length && params.sort && params.sort.by ? [String(params.sort.by)] : []);
   const table = tableLoad_(spreadsheet, params, refs);
   const matched = tableSelectRows_(table, params, filters);
   const limit = tableLimit_(params.limit, 20);
@@ -387,6 +384,10 @@ function sheetTableQuery(params) {
     return item;
   });
   result.truncated = rows.length > result.rows.length;
+  if (result.truncated && !sortBy) {
+    result.hint = 'Sonuç kesildi ve sıralanmadı: satırlar sayfa sırasındadır, en son ya da en büyük değildir. ' +
+      '"En son" için sort.by kullan.';
+  }
   return result;
 }
 

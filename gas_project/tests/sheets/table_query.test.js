@@ -232,3 +232,33 @@ test("IMPORTRANGE tabs report source id, range and filter wrapper, never formula
   assert.deepEqual(describe("plain").importedFrom, {cell: "B2", sourceId: ID, range: "data!A2:C", filtered: false, wrappers: [], scope: "partial"});
   assert.equal(describe("local").importedFrom, undefined);
 });
+
+test("tab resolver tolerates trailing spaces and case, but never guesses between two tabs", () => {
+  const context = {};
+  loadGasSources(context);
+  const tab = (name) => ({getName: () => name});
+  const tabs = [tab("29.08.2026 "), tab("Data_Cash"), tab("Kopya"), tab("KOPYA ")];
+  const spreadsheet = {
+    getSheetByName: (n) => tabs.find((t) => t.getName() === n) || null,
+    getSheets: () => tabs,
+  };
+  const resolve = (n) => (context.sheetResolveTab_(spreadsheet, n) || {getName: () => null}).getName();
+
+  assert.equal(resolve("29.08.2026"), "29.08.2026 ");
+  assert.equal(resolve("data_cash"), "Data_Cash");
+  assert.equal(resolve("Kopya"), "Kopya"); // tam ad önce
+  assert.equal(resolve("kopya"), null); // iki aday: tahmin yok
+  assert.equal(resolve("  "), null);
+});
+
+test("sort column need not be selected, and an unsorted truncated list says it is not the latest", () => {
+  // 2026-12-23 canlı vaka: sort reddedilince model kesik listeden "en son" ödemeyi 2025 sandı.
+  const base = {spreadsheetId: "talep", ...approved("talep"), sheetName: "Onay_listesi", select: ["TALEP NO"], limit: 2};
+  const sorted = run("sheetTableQuery", {...base, sort: {by: "TARİH", dir: "desc"}});
+  assert.deepEqual(sorted.rows.map((r) => r.values[0]), ["T-3", "T-4"]);
+  assert.equal(sorted.hint, undefined);
+
+  const unsorted = run("sheetTableQuery", base);
+  assert.equal(unsorted.truncated, true);
+  assert.match(unsorted.hint, /en son ya da en büyük değildir/);
+});

@@ -115,6 +115,25 @@ class PuantajAgentTests(unittest.TestCase):
         self.assertIn("Adam Osman Yousif Abdelsalam (DFN-9): 118 saat", result["answer"])
         self.assertNotIn("Zahid Zaim", result["answer"])
 
+    def test_number_free_model_comment_follows_the_template(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            agent = self.make_agent(temp_dir)
+            args = {"measure": "overtime_hours", "period": "month:2026-11", "groupBy": "person"}
+            comment = "Dönemin son günleri henüz girilmemiş olabilir; ay kapanınca tekrar bakın."
+            agent._generate_content = Mock(side_effect=[
+                self.tool_response("puantaj_aggregate", args),
+                self.text_response(comment),
+            ])
+            with patch(
+                "nora.modules.conversations.agent_engine.gas.call",
+                new_callable=AsyncMock, return_value=AGGREGATE_RESULT,
+            ):
+                result = self.run_chat(agent)
+
+        template, _, tail = result["answer"].partition(comment)
+        self.assertIn("Adam Osman Yousif Abdelsalam (DFN-9): 118 saat", template)
+        self.assertEqual(tail.split("\n\n⚠️")[0], "")  # yorum şablondan sonra gelir
+
     def test_model_can_chain_both_measures_and_both_templates_are_returned(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             agent = self.make_agent(temp_dir)

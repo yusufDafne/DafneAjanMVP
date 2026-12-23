@@ -66,6 +66,9 @@ class GasResponse(TypedDict, total=False):
 
 GAS_ACTION_NAMES = {
     "ping": "system.ping",
+    "system_health": "system.health",
+    "system_capabilities": "system.capabilities",
+    "sheet_access_check": "sheets.access_check",
     "system_logs_read": "system.logs.read",
     "drive_search_files": "drive.search_files",
     "drive_list_shared_drives": "drive.shared_drives.list",
@@ -97,6 +100,7 @@ GAS_ACTION_NAMES = {
     "gmail_search_inbox": "gmail.inbox.search",
     "gmail_get_messages": "gmail.messages.get",
     "gmail_send_email": "gmail.email.send",
+    "gmail_forward_message": "gmail.messages.forward",
     "init_system_sheets": "scheduler.system_sheets.initialize",
     "disable_master_scheduler": "scheduler.master.disable",
     "sheet_event_alert_create": "scheduler.sheet_alert.create",
@@ -120,6 +124,7 @@ GAS_CONNECT_TIMEOUT_SECONDS = 10.0
 GAS_READ_RETRY_ACTIONS = {"gmail_search_inbox"}
 # Büyük okuma yapan eylemler (metadata + analiz betikleri) uzun zaman aşımı kullanır.
 GAS_LONG_ACTIONS = {
+    "sheet_access_check",
     "sheet_get_metadata",
     "sheet_matrix_summary",
     "sheet_long_table_summary",

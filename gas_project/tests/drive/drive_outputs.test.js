@@ -190,6 +190,8 @@ function createHarness() {
         return [];
       },
     },
+    Session: {getEffectiveUser: () => ({getEmail: () => "nora@dafneconstruction.com"})},
+    MailApp: {getRemainingDailyQuota: () => 1500},
     SpreadsheetApp,
     DocumentApp,
     PropertiesService: {
@@ -331,6 +333,8 @@ test("authorization probe creates the folder and trashes its temporary files", (
       sharedDrivesApi: true,
       gmailRead: true,
       triggerAccess: true,
+      accountEmail: true,
+      mailQuota: true,
       spreadsheets: true,
       documents: true,
     },
@@ -475,12 +479,14 @@ test("gateway wraps handler failures in the standard response envelope", () => {
   assert.deepEqual(Object.keys(payload).sort(), [
     "body",
     "error",
+    "gasVersion",
     "requestId",
     "status",
     "version",
   ]);
   assert.deepEqual(payload, {
     version: 1,
+    gasVersion: "dev",
     requestId: "failure-request",
     status: "error",
     body: null,

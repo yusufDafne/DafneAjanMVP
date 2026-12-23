@@ -19,10 +19,22 @@ if (-not (Get-Command clasp -ErrorAction SilentlyContinue)) {
 
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    Write-Host 'Uploading local Apps Script files...'
-    clasp push
-    if ($LASTEXITCODE -ne 0) {
-        throw "clasp push failed with exit code $LASTEXITCODE"
+    # system.health ve her yanıt zarfı bu damgayı taşır; dosya yalnızca push süresince vardır.
+    $BuildInfo = Join-Path $PSScriptRoot 'src\modules\system\build_info.js'
+    $Stamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    Set-Content -LiteralPath $BuildInfo -Value "var GAS_BUILD = '$Stamp';" -Encoding UTF8
+    try {
+        Write-Host "Uploading local Apps Script files (build $Stamp)..."
+        # --force: manifest (appsscript.json) değişince clasp onay sorar, etkileşimsiz oturumda
+        # "Skipping push" deyip 0 ile çıkar ve deploy eski kodu yayınlar (2026-12-23 @51).
+        $PushOutput = clasp push --force 2>&1
+        $PushOutput | ForEach-Object { Write-Host $_ }
+        if ($LASTEXITCODE -ne 0 -or ($PushOutput -match 'Skipping push')) {
+            throw "clasp push did not upload files (exit $LASTEXITCODE)"
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $BuildInfo -ErrorAction SilentlyContinue
     }
 
     Write-Host "Updating deployment $DeploymentId..."

@@ -19,6 +19,53 @@ function doPost(e) {
   }
 }
 
+// Aksiyon tablosu: system.capabilities ve sözleşme testi aynı tabloyu okur.
+function gatewayHandlers_() {
+  return {
+    'system.ping': ping,
+    'system.health': systemHealth,
+    'system.capabilities': systemCapabilities,
+    'system.logs.read': readGasLogs,
+    'drive.search_files': driveSearchFiles,
+    'drive.shared_drives.list': driveListSharedDrives,
+    'drive.inventory.page': driveInventoryPage,
+    'sheets.metadata': sheetGetMetadata,
+    'sheets.profile_batch': sheetProfileBatch,
+    'sheets.inspect_by_id': sheetInspectById,
+    'sheets.access_check': sheetAccessCheck,
+    'monitor.spreadsheets.list': monitorListSpreadsheets,
+    'monitor.sheet_scopes.list': monitorGetSheetScopes,
+    'monitor.sheet_scope.get': monitorSheetScope,
+    'sheets.read_range': sheetReadRange,
+    'sheets.date_summary': sheetGetDateSummary,
+    'sheets.matrix_summary': sheetMatrixSummary,
+    'sheets.long_table_summary': sheetLongTableSummary,
+    'sheets.attendance.describe': sheetAttendanceDescribe,
+    'sheets.attendance.aggregate': sheetAttendanceAggregate,
+    'sheets.attendance.person': sheetAttendancePerson,
+    'sheets.procurement.latest': procurementGetLatest,
+    'sheets.table.describe': sheetTableDescribe,
+    'sheets.table.query': sheetTableQuery,
+    'sheets.table.match': sheetTableMatch,
+    'sheets.table.balance': sheetTableBalance,
+    'projects.registry.read': projectsRegistryRead,
+    'sheets.procurement.quality_summary': procurementQualitySummary,
+    'sheets.export_csv': sheetExportCsv,
+    'drive.analysis_spreadsheet.create': createAnalysisSpreadsheet,
+    'drive.analysis_document.create': createAnalysisDocument,
+    'gmail.threads.search': gmailSearchThreads,
+    'gmail.inbox.search': gmailSearchInbox,
+    'gmail.messages.get': gmailGetMessages,
+    'gmail.email.send': gmailSendEmail,
+    'gmail.messages.forward': gmailForwardMessage,
+    'scheduler.system_sheets.initialize': initSystemSheets,
+    'scheduler.master.disable': disableMasterSchedulerTrigger,
+    'scheduler.sheet_alert.create': createSheetRowAlert,
+    'scheduler.sheet_alert.list': listSheetRowAlerts,
+    'scheduler.sheet_alert.cancel': cancelSheetRowAlert
+  };
+}
+
 function handleGatewayPost_(e, context) {
   let requestId = '';
   try {
@@ -55,45 +102,7 @@ function handleGatewayPost_(e, context) {
       });
     }
 
-    const handlers = {
-      'system.ping': ping,
-      'system.logs.read': readGasLogs,
-      'drive.search_files': driveSearchFiles,
-      'drive.shared_drives.list': driveListSharedDrives,
-      'drive.inventory.page': driveInventoryPage,
-      'sheets.metadata': sheetGetMetadata,
-      'sheets.profile_batch': sheetProfileBatch,
-      'sheets.inspect_by_id': sheetInspectById,
-      'monitor.spreadsheets.list': monitorListSpreadsheets,
-      'monitor.sheet_scopes.list': monitorGetSheetScopes,
-      'monitor.sheet_scope.get': monitorSheetScope,
-      'sheets.read_range': sheetReadRange,
-      'sheets.date_summary': sheetGetDateSummary,
-      'sheets.matrix_summary': sheetMatrixSummary,
-      'sheets.long_table_summary': sheetLongTableSummary,
-      'sheets.attendance.describe': sheetAttendanceDescribe,
-      'sheets.attendance.aggregate': sheetAttendanceAggregate,
-      'sheets.attendance.person': sheetAttendancePerson,
-      'sheets.procurement.latest': procurementGetLatest,
-      'sheets.table.describe': sheetTableDescribe,
-      'sheets.table.query': sheetTableQuery,
-      'sheets.table.match': sheetTableMatch,
-      'sheets.table.balance': sheetTableBalance,
-      'projects.registry.read': projectsRegistryRead,
-      'sheets.procurement.quality_summary': procurementQualitySummary,
-      'sheets.export_csv': sheetExportCsv,
-      'drive.analysis_spreadsheet.create': createAnalysisSpreadsheet,
-      'drive.analysis_document.create': createAnalysisDocument,
-      'gmail.threads.search': gmailSearchThreads,
-      'gmail.inbox.search': gmailSearchInbox,
-      'gmail.messages.get': gmailGetMessages,
-      'gmail.email.send': gmailSendEmail,
-      'scheduler.system_sheets.initialize': initSystemSheets,
-      'scheduler.master.disable': disableMasterSchedulerTrigger,
-      'scheduler.sheet_alert.create': createSheetRowAlert,
-      'scheduler.sheet_alert.list': listSheetRowAlerts,
-      'scheduler.sheet_alert.cancel': cancelSheetRowAlert
-    };
+    const handlers = gatewayHandlers_();
 
     const handler = handlers[String(body.action || '')];
     if (!handler) {
@@ -124,6 +133,7 @@ function gatewayResponse(requestId, body, error) {
   };
   const response = {
     version: 1,
+    gasVersion: gasVersion_(),
     requestId: requestId,
     status: isError ? 'error' : 'ok',
     body: isError ? null : body,

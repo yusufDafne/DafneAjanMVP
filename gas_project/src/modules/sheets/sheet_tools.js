@@ -12,6 +12,20 @@ function assertApprovedSpreadsheet(spreadsheetId, approvedSpreadsheetIds) {
   throw new Error('Bu Sheet tam ID allowlist onayında bulunmuyor');
 }
 
+// Tek sekme adı çözücüsü: tam ad → kırpılmış ad → büyük/küçük harf duyarsız tek eşleşme.
+// Operatör sekmelerinde sondaki boşluk ("29.08.2026 ") ve harf farkı ("Data_cash") var.
+function sheetResolveTab_(spreadsheet, name) {
+  const raw = String(name === null || typeof name === 'undefined' ? '' : name);
+  if (!raw.trim()) return null;
+  const sheet = spreadsheet.getSheetByName(raw) || spreadsheet.getSheetByName(raw.trim());
+  if (sheet || typeof spreadsheet.getSheets !== 'function') return sheet || null;
+  const key = raw.trim().toLocaleLowerCase('tr');
+  const matches = spreadsheet.getSheets().filter(function(item) {
+    return String(item.getName()).trim().toLocaleLowerCase('tr') === key;
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
+
 function sheetGetMetadata(params) {
   const sheet = assertApprovedSpreadsheet(
     params.spreadsheetId,
@@ -32,9 +46,9 @@ function sheetProfileBatch(params) {
     params.spreadsheetId,
     params.approvedSpreadsheetIds
   );
-  const sheetName = String(params.sheetName || '').trim();
-  const sheet = spreadsheet.getSheetByName(sheetName);
+  const sheet = sheetResolveTab_(spreadsheet, params.sheetName);
   if (!sheet) throw new Error('İzinli Spreadsheet içinde sekme bulunamadı');
+  const sheetName = String(params.sheetName || '').trim();
 
   const dataRows = sheet.getLastRow();
   const dataColumns = sheet.getLastColumn();
@@ -302,8 +316,7 @@ function sheetReadRange(params) {
     params.spreadsheetId,
     params.approvedSpreadsheetIds
   );
-  const tabName = String(params.sheetName || '').trim();
-  const tab = sheet.getSheetByName(tabName);
+  const tab = sheetResolveTab_(sheet, params.sheetName);
   if (!tab) throw new Error('İzinli Spreadsheet içinde sekme bulunamadı');
   const range = tab.getRange(params.rangeA1);
   return range.getValues();
@@ -314,9 +327,9 @@ function sheetGetDateSummary(params) {
     params.spreadsheetId,
     params.approvedSpreadsheetIds
   );
-  const sheetName = String(params.sheetName || '').trim();
-  const sheet = spreadsheet.getSheetByName(sheetName);
+  const sheet = sheetResolveTab_(spreadsheet, params.sheetName);
   if (!sheet) throw new Error('İzinli Spreadsheet içinde sekme bulunamadı');
+  const sheetName = String(params.sheetName || '').trim();
 
   const mode = String(params.mode || '');
   if (mode !== 'column_values' && mode !== 'date_headers') {
@@ -474,8 +487,7 @@ function procurementGetLatest(params) {
     params.spreadsheetId,
     params.approvedSpreadsheetIds
   );
-  const requestedSheetName = String(params.sheetName || 'Data_Proc').trim();
-  const sheet = spreadsheet.getSheetByName(requestedSheetName);
+  const sheet = sheetResolveTab_(spreadsheet, params.sheetName || 'Data_Proc');
   if (!sheet) {
     throw new Error('İzinli satın alma Sheet içinde istenen sekme bulunamadı');
   }
@@ -538,7 +550,7 @@ function procurementGetLatest(params) {
   });
 
   return {
-    sourceSheet: requestedSheetName,
+    sourceSheet: String(params.sheetName || 'Data_Proc').trim(),
     asOfDate: today,
     latestByDateType: latestByDateType
   };
@@ -709,10 +721,11 @@ function procurementDateToIso(value, timeZone) {
 }
 
 function sheetExportCsv(params) {
-  const sheet = assertApprovedSpreadsheet(
+  const spreadsheet = assertApprovedSpreadsheet(
     params.spreadsheetId,
     params.approvedSpreadsheetIds
-  ).getSheetByName(params.sheetName);
+  );
+  const sheet = sheetResolveTab_(spreadsheet, params.sheetName);
   if (!sheet) {
     throw new Error('İstenen sekme bulunamadı');
   }

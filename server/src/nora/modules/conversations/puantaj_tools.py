@@ -17,9 +17,12 @@ PUANTAJ_RENDERED_TOOLS = {"puantaj_aggregate", "puantaj_person"}
 
 # Araç sonucuyla birlikte modele döner; model nihai metni yazmaz, yalnızca gerekirse başka araç çağırır.
 PUANTAJ_RESULT_NOTE = (
-    "Bu sonucun kullanıcıya gidecek metni sistem tarafından yazılır. Sorunun "
-    "kalan kısmı için başka puantaj aracı çağrısı gerekiyorsa şimdi çağır; "
-    "gerekmiyorsa yalnızca 'Tamam' yaz, sayı veya isim yazma."
+    "Bu sonucun sayılı metni sistem tarafından yazılır ve cevabın başına doğrulanmış "
+    "sonuç olarak eklenir. Sorunun kalan kısmı için başka puantaj aracı çağrısı "
+    "gerekiyorsa şimdi çağır. Gerekmiyorsa sonucu yorumla: sorunun cevaplanıp "
+    "cevaplanmadığını, dönem ya da eksik veri uyarısını en çok iki cümleyle yaz; "
+    "sayı, tarih veya isim yazma (yazarsan yorum atılır). Söyleyecek ek bir şey "
+    "yoksa yalnızca 'Tamam' yaz."
 )
 
 PUANTAJ_PROMPT = (

@@ -14,9 +14,9 @@ function analysisOpenTab_(params) {
     params.spreadsheetId,
     params.approvedSpreadsheetIds
   );
-  const sheetName = String(params.sheetName || '').trim();
-  const sheet = spreadsheet.getSheetByName(sheetName);
+  const sheet = sheetResolveTab_(spreadsheet, params.sheetName);
   if (!sheet) throw new Error('İzinli Spreadsheet içinde sekme bulunamadı');
+  const sheetName = String(params.sheetName || '').trim();
   const headerRow = Number(params.headerRow || 1);
   const dataStartRow = Number(params.dataStartRow || headerRow + 1);
   if (

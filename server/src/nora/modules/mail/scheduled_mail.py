@@ -15,7 +15,11 @@ from typing import Awaitable, Callable
 
 import httpx
 
-from nora.modules.contacts.contact_store import register_internal_contact
+from nora.modules.contacts.contact_store import (
+    list_internal_contacts,
+    register_internal_contact,
+    resolve_recipient,
+)
 from nora.modules.mail.email_policy import validate_email_content, validate_internal_email
 from nora.platform.config import DATABASE_PATH, PROJECT_ROOT
 from nora.platform.operation_log import OperationEventStore
@@ -104,6 +108,27 @@ def _email_header_addresses(value: object) -> tuple[list[str], bool]:
             return [], False
         addresses.append(normalized)
     return addresses, bool(addresses)
+
+
+def _external_forward_intro(message: dict, result: dict, outcome: str) -> str:
+    sender = f"{message.get('from_name') or ''} <{message.get('from_email') or ''}>".strip()
+    lines = ["Nora: Kurum dışından gelen bu e-postayı size iletiyorum.", f"Gönderen: {sender}"]
+    if result.get("summary"):
+        lines.append(f"Özet: {result['summary']}")
+    if outcome == "forwarded_to_owner" and result.get("reason"):
+        lines.append(f"Neden siz: {result['reason']}")
+    elif outcome == "forwarded_to_admin":
+        why = (
+            "Nora bu e-postayı şüpheli buldu."
+            if result.get("suspicious") is True
+            else "Nora ilgilenecek kişiyi kesin belirleyemedi; lütfen uygun kişiye yönlendirin."
+        )
+        lines.append(why + (f" ({result['reason']})" if result.get("reason") else ""))
+    if result.get("decision") == "feature_request":
+        lines.append("Talep geliştirme fikri olarak da kaydedildi.")
+    lines.append("⚠️ Dış gönderen: bağlantı ve eklere dikkat edin; şüpheli görünüyorsa açmayın.")
+    lines.append("Nora dış göndericiye cevap yazmadı.")
+    return "\n".join(lines)[:2000]
 
 
 def _inbound_reply_mode(message: dict) -> tuple[str, str | None]:
@@ -650,7 +675,8 @@ class ScheduledMailStore:
         return self.get_draft(approval_id)
 
     def set_inbound_status(self, message_id: str, status: str) -> None:
-        if status not in {"IGNORED", "NEEDS_REVIEW"}:
+        # DRAFTED: dış e-posta iç kişiye iletildi (taslak tablosuna girmeden).
+        if status not in {"IGNORED", "NEEDS_REVIEW", "DRAFTED"}:
             raise ValueError("Invalid inbound mail status")
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             with connection:
@@ -1969,6 +1995,60 @@ class MorningMailWorker:
                     correlation_id=correlation_id,
                 )
 
+    ADMIN_CONTACT_NAME = "Yusuf Akçakaya"
+    ROUTE_MIN_CONFIDENCE = 0.7
+
+    async def _route_external_message(self, message: dict, content: dict, result: dict) -> int:
+        """Dış e-postayı iç sahibine ya da admin'e iletir; iletildiyse 1 döner."""
+        message_id = message["message_id"]
+        decision = result.get("decision")
+        if decision == "ignore":
+            self.store.set_inbound_status(message_id, "IGNORED")
+            self.store.finish_processing(message_id, "IGNORED", "not_actionable")
+            return 0
+        if decision == "feature_request" and self.idea_store is not None:
+            self.idea_store.add_idea(
+                _bounded_string(result.get("title"), "feature title", 200),
+                _bounded_string(result.get("description"), "feature description", 4000),
+                "inbound-email",
+            )
+        contacts = {
+            item["email"].lower()
+            for item in list_internal_contacts(self.store.contacts_db_path)
+        }
+        recipient = str(result.get("recipientEmail") or "").lower()
+        if (
+            decision == "route"
+            and recipient in contacts
+            and float(result.get("confidence") or 0) >= self.ROUTE_MIN_CONFIDENCE
+            and result.get("suspicious") is not True
+        ):
+            target, outcome = recipient, "forwarded_to_owner"
+        else:
+            admin = resolve_recipient(self.ADMIN_CONTACT_NAME, self.store.contacts_db_path)
+            if admin.get("status") != "resolved":
+                self.store.set_inbound_status(message_id, "NEEDS_REVIEW")
+                self.store.finish_processing(message_id, "NEEDS_REVIEW", "admin_contact_missing")
+                return 0
+            target, outcome = admin["email"].lower(), "forwarded_to_admin"
+        original, _ = _email_header_addresses(
+            ", ".join(filter(None, (content.get("to"), content.get("cc"))))
+        )
+        if target in original:
+            self.store.set_inbound_status(message_id, "IGNORED")
+            self.store.finish_processing(message_id, "IGNORED", "already_received")
+            return 0
+        await self.gas.call("gmail_forward_message", {
+            "messageId": message_id,
+            "to": target,
+            "introText": _external_forward_intro(message, result, outcome),
+        })
+        # FORWARDED için tablo CHECK kısıtı taşıma ister; iç cevapla aynı çift kullanılır.
+        self.store.set_inbound_status(message_id, "DRAFTED")
+        self.store.finish_processing(message_id, "REPLIED", outcome)
+        self.store.record_operation("inbound_email.forward", "succeeded", error_code=outcome)
+        return 1
+
     async def _send_internal_reply(
         self,
         message_id: str,
@@ -2194,6 +2274,8 @@ class MorningMailWorker:
                     fetched = await self.gas.call(
                         "gmail_get_messages",
                         {
+                            # Dış gövde yalnızca yönlendirme kararı için okunur, saklanmaz.
+                            "includeExternalBody": True,
                             "messages": [
                                 {
                                     "messageId": message["message_id"],
@@ -2470,6 +2552,14 @@ class MorningMailWorker:
                     correlation_id=correlation_id,
                 )
                 decision = result.get("decision")
+                if not is_internal:
+                    # Kurum dışına cevap yazılmaz; ilgili iç kişiye iletilir (operatör, 2026-12-23).
+                    sent_internal += await self._route_external_message(
+                        message, content, result
+                    )
+                    handled += 1
+                    current_message_id = None
+                    continue
                 if decision == "draft":
                     if is_internal:
                         draft = self.store.create_draft(

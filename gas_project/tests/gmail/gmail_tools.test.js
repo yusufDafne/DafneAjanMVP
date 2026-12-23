@@ -410,3 +410,44 @@ test("reply cannot use an internal recipient to target an external message", () 
     /does not match an allowed internal sender/,
   );
 });
+
+test("external body is returned only when routing asks for it", () => {
+  const external = createMessage({id: "ext", from: "Partner <p@example.com>", body: "Teklif"});
+  const tools = loadTools({GmailApp: {getMessageById: () => external, getThreadById: (id) => createThread(id, [external])}});
+  const request = {messages: [{messageId: "ext", threadId: "thread-1"}]};
+
+  assert.equal(tools.gmailGetMessages(request)[0].body, "");
+  const [routed] = tools.gmailGetMessages({...request, includeExternalBody: true});
+  assert.equal(routed.body, "Teklif");
+  assert.equal(routed.bodyTrust, "external");
+});
+
+test("forward goes to one internal recipient with the Nora intro above the original and attachments", () => {
+  const sent = [];
+  const original = {
+    ...createMessage({id: "ext", from: "Partner <p@example.com>", subject: "Teklif", body: "Fiyat <b>listesi</b>"}),
+    getBody: () => "<p>Fiyat listesi</p>",
+    getAttachments: () => ["teklif.pdf"],
+  };
+  const tools = loadTools({GmailApp: {
+    getMessageById: (id) => (id === "ext" ? original : null),
+    sendEmail: (...args) => sent.push(args),
+  }});
+
+  assert.throws(() => tools.gmailForwardMessage({messageId: "ext", to: "x@example.com", introText: "a"}), /Only one/);
+  assert.throws(() => tools.gmailForwardMessage({messageId: "ext", to: "a@dafneconstruction.com,b@dafneconstruction.com", introText: "a"}), /Only one/);
+  assert.throws(() => tools.gmailForwardMessage({messageId: "ext", to: "a@dafneconstruction.com", introText: ""}), /intro/);
+
+  const result = tools.gmailForwardMessage({
+    messageId: "ext", to: "Ali@dafneconstruction.com", introText: "Nora: <özet>\n⚠️ Dış gönderen",
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), {forwarded: true, to: "ali@dafneconstruction.com"});
+  const [to, subject, plain, options] = sent[0];
+  assert.equal(to, "Ali@dafneconstruction.com");
+  assert.equal(subject, "Fwd: Teklif");
+  assert.ok(plain.startsWith("Nora: <özet>"));
+  assert.ok(plain.includes("Kimden: Partner <p@example.com>"));
+  assert.ok(options.htmlBody.indexOf("Nora: &lt;özet&gt;") < options.htmlBody.indexOf("<p>Fiyat listesi</p>"));
+  assert.deepEqual(JSON.parse(JSON.stringify(options.attachments)), ["teklif.pdf"]);
+  assert.equal(options.name, "Nora");
+});
