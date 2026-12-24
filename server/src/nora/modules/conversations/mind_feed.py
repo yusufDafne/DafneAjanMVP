@@ -194,10 +194,11 @@ def conversation_turns(db_path: Path | str, *, limit: int = 40, sessions: int = 
             for message in reversed(messages):
                 if message["role"] == "user":
                     pending = {"id": message["id"], "who": who, "at": message["created_at"],
+                               "questionAt": message["created_at"], "answerAt": None,
                                "question": _clip(message["content"], 4000), "answer": None}
                     turns.append(pending)
                 elif pending is not None and pending["answer"] is None:
                     pending["answer"] = _clip(message["content"], 4000)
-                    pending["at"] = message["created_at"]
+                    pending["at"] = pending["answerAt"] = message["created_at"]
     turns.sort(key=lambda turn: turn["at"], reverse=True)
     return turns[:limit]

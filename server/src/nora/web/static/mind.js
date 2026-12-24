@@ -36,65 +36,109 @@
   };
   const kilo = (n) => (n == null ? '—' : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
+  // Rozete tıklanınca açılan küçük ayrıntı penceresi (model, süre, token); akışta maliyet yazmaz.
+  const popover = document.createElement('div');
+  popover.className = 'mind-popover';
+  popover.setAttribute('popover', '');
+  popover.setAttribute('role', 'dialog');
+  popover.setAttribute('aria-label', 'AI çağrısı ayrıntısı');
+  card.appendChild(popover);
+  let popoverOwner = null;
+
+  function showCallDetail(button, call, roleLabel) {
+    if (popoverOwner === button && popover.matches(':popover-open')) {
+      popover.hidePopover();
+      return;
+    }
+    const lines = [
+      [roleLabel, clock(call.at)],
+      ['Model', call.model || '—'],
+      ['Süre', call.durationMs ? `${(call.durationMs / 1000).toFixed(1)} sn` : '—'],
+      ['Girdi / çıktı token', `${kilo(call.inputTokens)} / ${kilo(call.outputTokens)}`],
+    ];
+    if (call.error) lines.push(['Hata', call.error]);
+    if (call.stripped) lines.push(['İçerik', 'saklama süresi doldu']);
+    popover.replaceChildren(...lines.map(([key, value]) => {
+      const row = document.createElement('div');
+      const term = document.createElement('span');
+      term.textContent = key;
+      const detail = document.createElement('strong');
+      detail.textContent = value;
+      row.append(term, detail);
+      return row;
+    }));
+    popoverOwner = button;
+    popover.showPopover();
+    const anchor = button.getBoundingClientRect();
+    const box = popover.getBoundingClientRect();
+    const top = anchor.top - box.height - 8;
+    popover.style.top = `${top > 8 ? top : anchor.bottom + 8}px`;
+    popover.style.left = `${Math.min(Math.max(8, anchor.left), window.innerWidth - box.width - 8)}px`;
+  }
+  card.addEventListener('scroll', () => popover.matches(':popover-open') && popover.hidePopover(), true);
+
+  // Uzun metin 2 satırda kısalır; metne tıklamak (ya da Enter) tamamını açar, "devamı" satırı yok.
   function clampedText(text, className) {
-    const wrap = document.createElement('div');
-    wrap.className = 'mind-text-wrap';
     const body = document.createElement('p');
     body.className = className;
-    body.textContent = String(text || '').replace(/\n{2,}/g, '\n').trim();  // boş satırlar kısaltmayı bozuyordu
-    wrap.appendChild(body);
+    const clean = String(text || '');
+    body.textContent = className.includes('mind-data')
+      ? clean.replace(/\s+/g, ' ').trim()  // JSON/araç verisi tek satırda okunur
+      : clean.replace(/\n{2,}/g, '\n').trim();
     requestAnimationFrame(() => {
       if (body.scrollHeight <= body.clientHeight + 2) return;
-      const more = document.createElement('button');
-      more.type = 'button';
-      more.className = 'mind-more';
-      more.textContent = 'devamı';
-      more.setAttribute('aria-expanded', 'false');
-      more.addEventListener('click', () => {
-        const open = body.classList.toggle('is-open');
-        more.textContent = open ? 'kısalt' : 'devamı';
-        more.setAttribute('aria-expanded', String(open));
+      body.classList.add('is-clamped');
+      body.tabIndex = 0;
+      body.setAttribute('role', 'button');
+      body.setAttribute('aria-expanded', 'false');
+      body.title = 'Tamamını göstermek için tıklayın';
+      const toggle = () => body.setAttribute('aria-expanded', String(body.classList.toggle('is-open')));
+      body.addEventListener('click', toggle);
+      body.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggle(); }
       });
-      wrap.appendChild(more);
     });
-    return wrap;
+    return body;
   }
 
-  function step(item, who) {
+  function step(item, who, at, call) {
     const row = document.createElement('li');
     row.className = 'mind-step';
     row.dataset.role = item.role;
-    const role = document.createElement('span');
+    if (call?.error) row.dataset.error = 'true';
+    const label = item.role === 'user' ? who : (ROLE_LABELS[item.role] || item.role);
+    const role = document.createElement(call ? 'button' : 'span');
     role.className = 'mind-role';
-    role.textContent = item.role === 'user' ? who : (ROLE_LABELS[item.role] || item.role);
-    if (item.role === 'user') row.style.setProperty('--role-color', toneFor(who));
+    role.textContent = label;
+    if (call) {
+      role.type = 'button';
+      role.setAttribute('aria-haspopup', 'dialog');
+      role.title = 'Model, süre ve token';
+      role.addEventListener('click', () => showCallDetail(role, call, label));
+    }
     row.appendChild(role);
+    if (item.role === 'user') row.style.setProperty('--role-color', toneFor(who));
+    const content = document.createElement('div');
+    content.className = 'mind-content';
     if (item.name) {
       const name = document.createElement('code');
       name.className = 'mind-tool';
       name.textContent = item.name;
-      row.appendChild(name);
+      content.appendChild(name);
     }
     const isData = item.role === 'tool_call' || item.role === 'tool_result' || item.role === 'check';
-    row.appendChild(clampedText(item.text || '', isData ? 'mind-text mind-data' : 'mind-text'));
+    content.appendChild(clampedText(item.text || '', isData ? 'mind-text mind-data' : 'mind-text'));
+    row.appendChild(content);
+    if (at) {  // mesajın gönderildiği saat, satırın sonunda
+      const when = document.createElement('time');
+      when.className = 'mind-step-time';
+      when.textContent = clock(at);
+      row.appendChild(when);
+    }
     return row;
   }
 
-  function turnHead(who, meta, at) {
-    const head = document.createElement('div');
-    head.className = 'mind-turn-head';
-    const name = document.createElement('strong');
-    name.textContent = who || '';  // sohbet turunda kimlik kullanıcı satırında yazar
-    const info = document.createElement('span');
-    info.className = 'mind-run-meta';
-    info.textContent = meta;
-    const when = document.createElement('time');
-    when.textContent = clock(at);
-    head.append(name, info, when);
-    return head;
-  }
-
-  // En yeni tur üstte; yeni turlar geldiğinde okunan yer kaymasın diye kaydırma korunur.
+  // En yeni üstte; yeni turlar geldiğinde okunan yer kaymasın diye kaydırma korunur.
   function replaceKeepingScroll(target, fragment) {
     const atTop = target.scrollTop < 8;
     const before = target.scrollHeight;
@@ -112,30 +156,32 @@
     for (const turn of data.turns) {
       const section = document.createElement('section');
       section.className = 'mind-turn';
-      const tokens = turn.calls.reduce((sum, call) => sum + (call.inputTokens || 0), 0);
-      section.appendChild(turnHead(turn.kind === 'chat' && turn.question ? '' : turn.who,
-        `${turn.calls.length} AI çağrısı · ${kilo(tokens)} girdi token`, turn.at));
+      if (!(turn.kind === 'chat' && turn.question)) {  // arka plan işi: adı başlıkta
+        const head = document.createElement('div');
+        head.className = 'mind-turn-head';
+        head.textContent = turn.who;
+        section.appendChild(head);
+      }
       const list = document.createElement('ol');
       list.className = 'mind-steps';
       let previous = '';
       let fresh = false;
+      const groups = [];
       for (const call of turn.calls) {
-        const marker = document.createElement('li');
-        marker.className = 'mind-call';
-        marker.dataset.status = call.status;
-        const seconds = call.durationMs ? ` · ${(call.durationMs / 1000).toFixed(1)} sn` : '';
-        marker.textContent = `${call.model}${call.inputTokens ? ` · ${kilo(call.inputTokens)} girdi` : ''}${seconds}`
-          + (call.error ? ` · ${call.error}` : '') + (call.stripped ? ' · içerik saklama süresi doldu' : '');
         fresh = fresh || (!firstLoad.thinking && !seen.thinking.has(call.id));
         seen.thinking.add(call.id);
-        list.appendChild(marker);
+        const rows = [];
         for (const item of call.steps) {
           const key = `${item.role}|${item.name || ''}|${item.text}`;
           if (key === previous) continue;  // aynı kullanıcı mesajı her çağrıda tekrar gönderilir
           previous = key;
-          list.appendChild(step(item, turn.who));
+          const timed = item.role === 'user' || item.role === 'ai_text';
+          rows.push(step(item, turn.who, timed ? call.at : null, call));
         }
+        groups.push(rows.reverse());
       }
+      // Kronoloji daima ters: en yeni çağrı üstte, çağrı içinde en yeni adım üstte.
+      for (const group of groups.reverse()) list.append(...group);
       if (fresh) section.classList.add('is-new');
       section.appendChild(list);
       fragment.appendChild(section);
@@ -154,11 +200,10 @@
     for (const turn of data.turns) {
       const section = document.createElement('section');
       section.className = 'mind-turn';
-      section.appendChild(turnHead('', turn.answer ? '' : 'cevap bekleniyor', turn.at));
       const list = document.createElement('ol');
       list.className = 'mind-steps';
-      list.appendChild(step({role: 'user', text: turn.question}, turn.who));
-      if (turn.answer) list.appendChild(step({role: 'ai_text', text: turn.answer}, turn.who));
+      if (turn.answer) list.appendChild(step({role: 'ai_text', text: turn.answer}, turn.who, turn.answerAt));  // yeni üstte
+      list.appendChild(step({role: 'user', text: turn.question}, turn.who, turn.questionAt || turn.at));
       section.appendChild(list);
       if (!firstLoad.conversations && !seen.conversations.has(turn.id)) section.classList.add('is-new');
       seen.conversations.add(turn.id);
