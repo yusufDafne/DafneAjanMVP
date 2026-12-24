@@ -65,6 +65,7 @@ from nora.modules.administration.audit import AuditStore
 from nora.modules.administration.people_store import user_context_text
 from nora.modules.catalog.catalog import CatalogStore
 from nora.modules.catalog.schema_store import SchemaStore
+from nora.modules.knowledge import query_recipes
 from nora.modules.conversations import injection_guard
 from nora.modules.conversations.root_tools import (
     ADMIN_ROOT_PROMPT,
@@ -1029,6 +1030,11 @@ class AgentEngine:
                 if related:
                     result["relatedSources"] = related
                 result.update(CatalogStore(db_path).enrichment(source["spreadsheetId"]))
+                if query_recipes.enabled():  # Kök 12: doğrulanmış sorgu tarifleri
+                    recipes = query_recipes.RecipeStore(db_path).for_chat(
+                        source["spreadsheetId"], getattr(self, "_chat_message", "") or query)
+                    if recipes:
+                        result["queryRecipes"] = recipes
             except Exception:
                 LOGGER.exception("Source enrichment failed")
             result["metadataStatus"] = (
@@ -1295,6 +1301,19 @@ class AgentEngine:
         except Exception:
             LOGGER.exception("Root plan nightly steps failed")
         return result
+
+    def generate_query_recipes(self, instruction: str, payload: str) -> str | None:
+        """Kök 12: sekme başına tipik soru + sorgu parametresi (kompleks hücre; hücre değeri gönderilmez)."""
+        contents = [types.Content(role="user", parts=[types.Part(text=payload[:12000])])]
+        config = types.GenerateContentConfig(system_instruction=instruction, temperature=0.2,
+                                             max_output_tokens=2048, response_mime_type="application/json")
+        try:
+            client = Anthropic(api_key=self.api_key) if self.api_key else None
+            response = self._generate_content(client, contents, config, "complex")
+        except Exception as error:
+            LOGGER.warning("Query recipe generation failed (error_type=%s)", type(error).__name__)
+            return None
+        return getattr(response, "text", "") or None
 
     def extract_meeting_items(self, text: str) -> str | None:
         """Kök 06: toplantı sekmesi metninden karar/eylem JSON'u (basit hücre, sıcaklık 0)."""
@@ -3006,6 +3025,7 @@ class AgentEngine:
         self._chat_email_mode = email_mode
         self._chat_user = user  # Kök 01: kişi kaydı (None = tanınmayan)
         self._chat_eval = eval_mode
+        self._chat_message = "" if email_mode else message
         self._chat_device = device
         self._chat_injection = False  # Kök 10: bu turda dış içerikte talimat kalıbı görüldü mü
         if eval_mode:  # Kök 08: değerlendirme koşusu kalıcı hafıza okumaz/yazmaz
@@ -4735,7 +4755,7 @@ class AgentEngine:
                             "tool": name,
                             "error": isinstance(result, dict) and bool(result.get("error")),
                             "empty": isinstance(result, dict) and result.get("sources") == [],
-                            "truncated": isinstance(result, dict) and bool(result.get("truncated")),
+                            "truncated": answer_check.misleadingly_truncated(result, args),
                             "hint": isinstance(result, dict) and bool(result.get("hint")),
                         })
                         if isinstance(result, dict) and result.get("error"):

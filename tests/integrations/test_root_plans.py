@@ -187,6 +187,9 @@ class CatalogTests(Base):
         self.assertEqual(infer_tab_kind(0.05, 140, 100)[0], "data")
         self.assertEqual(infer_tab_kind(0.2, None, None, matrix_layout=True)[0], "matrix")
         self.assertEqual(infer_tab_kind(0.2, 100, None)[0], "unknown")
+        self.assertEqual(infer_tab_kind(0.997, 9690, None)[0], "unknown")  # formüllü büyük veri sekmesi
+        self.assertEqual(infer_tab_kind(0.997, 9700, 9690)[0], "data")
+        self.assertEqual(infer_tab_kind(0.9, 40, None)[0], "report_screen")
 
     def test_lineage_shows_unshared_link_and_links_validate(self):
         catalog = CatalogStore(self.db)

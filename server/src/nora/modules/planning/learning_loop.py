@@ -20,7 +20,7 @@ from nora.platform.config import DATABASE_PATH
 from nora.platform.database.connection import database_connection
 
 AUTO_CLOSE_KINDS = {"expected_rollover", "report_screen_churn", "content_tab_growth", "noise"}
-CARD_KINDS = {"schema_change", "quality_drift", "schema_mismatch", "ai_idea"}
+CARD_KINDS = {"schema_change", "quality_drift", "schema_mismatch", "ai_idea", "tool_gap"}
 INFO_KINDS = {"sensitive_column_seen"}
 DECISIONS = ("update_note", "add_check", "expected", "ignore", "done")
 SENSITIVE_HEADER = re.compile(r"\b(t ?c|tckn|kimlik|iban|maas|ucret|salary|pasaport)\b")
@@ -183,6 +183,18 @@ class LearningLoop:
              signals, now, now),
         )
         return True
+
+    def record_tool_gap(self, source: str, tab: str, question: str, reason: str) -> str:
+        """Kök 12: çalışmayan sorgu tarifi → operatör için hazır araç talebi (sekme başına tek kart)."""
+        cid = card_id(source, tab, "tool_gap")
+        with database_connection(self.db_path) as connection:
+            self._upsert_card(
+                connection, cid, source, tab, "tool_gap", [], [],
+                title=f"Araç boşluğu: {source} / {tab}",
+                summary=f"Soru: {question[:160]} — mevcut araçla çalışmadı: {reason[:300]}",
+                root_plan="Kök 12",
+            )
+        return cid
 
     def cards(self, status: str | None = "OPEN", limit: int = 100) -> list[dict]:
         query, args = "SELECT * FROM review_cards", []

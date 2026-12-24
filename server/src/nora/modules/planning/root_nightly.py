@@ -11,11 +11,13 @@ from nora.modules.catalog import fold
 from nora.modules.catalog.catalog import CatalogStore
 from nora.modules.catalog.schema_hypotheses import HypothesisStore
 from nora.modules.catalog.schema_store import SchemaStore
+from nora.modules.knowledge import query_recipes
 from nora.modules.knowledge.kb_store import LEGACY_TAB, KnowledgeBaseStore, index_source
 from nora.modules.knowledge.meeting_decisions import EXTRACT_INSTRUCTION, MeetingStore, parse_items, tab_date
 from nora.modules.monitoring.shared_files import SharedFileStore
 from nora.modules.monitoring.source_onboarding import matrix_tabs
-from nora.modules.planning.learning_loop import LearningLoop
+from nora.modules.planning.learning_loop import REPORT_TABS, LearningLoop
+from nora.modules.reports.relations import HELPER_TABS
 from nora.modules.reports.relations import RelationStore, candidate_pairs, measure_pairs
 from nora.platform import gas_budget, log_retention
 
@@ -24,6 +26,8 @@ FORMULA_SOURCES_PER_NIGHT = 3
 RELATION_CALLS_PER_NIGHT = 12
 KB_SOURCES_PER_NIGHT = 10
 MEETING_TABS_PER_NIGHT = 3
+RECIPE_TABS_PER_NIGHT = 3
+RECIPE_REVERIFY_PER_NIGHT = 8
 
 
 def _sources_with_tabs(registry) -> list[dict]:
@@ -160,10 +164,65 @@ async def run_root_nightly(agent, gas) -> dict:
         return {"tabs": processed, "overdue": len(store.overdue())}
     await step("meetings", meetings)
 
+    if budget["ratio"] < gas_budget.HEAVY_JOB_RATIO:
+        await step("queryRecipes", lambda: refresh_query_recipes(agent, gas, sources, catalog, db_path))
+
     await step("learning", lambda: LearningLoop(db_path).summary())
     await step("aiLogRetention", lambda: log_retention.apply_retention(db_path))
     out["finishedAt"] = time.time()
     return out
+
+
+def recipe_candidates(sources: list[dict], catalog: CatalogStore, have: set) -> list[tuple[dict, dict]]:
+    """Tarifi olmayan veri sekmeleri; rapor ekranı, içe aktarım kopyası ve yardımcı sekmeler hariç, büyük olan önce."""
+    kinds = catalog.tab_kinds()
+    registered = {source["spreadsheetId"] for source in sources}
+    out = []
+    for source in sources:
+        for tab in source["tabs"]:
+            if not isinstance(tab, dict) or (source["spreadsheetId"], tab.get("name")) in have:
+                continue
+            origin = (tab.get("importedFrom") or {}).get("sourceId")
+            if origin in registered:  # asıl tablo paylaşılmışsa tarif asıl tabloya yazılır
+                continue
+            if tab.get("matrixLayout") or (tab.get("dataRows") or 0) < 20:
+                continue
+            folded = fold(tab["name"])
+            if HELPER_TABS.search(folded.replace(" ", "")) or REPORT_TABS.search(folded):
+                continue  # açılır liste, kod listesi ve rapor ekranlarına tarif yazılmaz
+            if kinds.get((source["spreadsheetId"], tab["name"]), {}).get("kind") == "report_screen":
+                continue
+            out.append((source, tab))
+    return sorted(out, key=lambda pair: -(pair[1].get("dataRows") or 0))
+
+
+async def refresh_query_recipes(agent, gas, sources, catalog, db_path) -> dict:
+    """Kök 12: yapısı değişen tarifleri bayatlatıp yeniden doğrular, tarifi olmayan birkaç sekme için üretir."""
+    store = query_recipes.RecipeStore(db_path)
+    loop = LearningLoop(db_path)
+    stale = 0
+    for source in sources:
+        for tab in source["tabs"]:
+            if isinstance(tab, dict) and tab.get("name"):
+                _, fingerprint = query_recipes.tab_profile(db_path, source["spreadsheetId"], tab["name"])
+                stale += store.mark_stale(source["spreadsheetId"], tab["name"], fingerprint)
+    reverified = 0
+    for recipe in store.list(status="stale")[:RECIPE_REVERIFY_PER_NIGHT]:
+        columns, fingerprint = query_recipes.tab_profile(db_path, recipe["spreadsheetId"], recipe["sheetName"])
+        try:  # güncel başlıklara ve kurallara (ör. para birimi kırılımı) karşı yeniden doğrula
+            recipe = {**recipe, "args": query_recipes.validate_args(recipe["args"], [c["header"] for c in columns])}
+        except ValueError as error:
+            store.save(recipe["spreadsheetId"], recipe["sheetName"], recipe, status="failed", matched_rows=None,
+                       failure=f"yapı değişti: {error}", fingerprint=fingerprint)
+            continue
+        await query_recipes.verify(gas, store, recipe["spreadsheetId"], recipe["sheetName"], recipe, fingerprint)
+        reverified += 1
+    generated = []
+    for source, tab in recipe_candidates(sources, catalog, store.tabs_with_recipes())[:RECIPE_TABS_PER_NIGHT]:
+        outcome = await query_recipes.generate_for_tab(agent, gas, store, source, tab, loop)
+        generated.append({"tab": f"{source['displayName']}/{tab['name']}", **outcome})
+    return {"staleMarked": stale, "reverified": reverified, "generated": generated,
+            "verifiedTotal": len(store.list(status="verified"))}
 
 
 def _contact_names() -> list[str]:
@@ -195,6 +254,9 @@ def summary_text(out: dict | None) -> str:
         f"yeni öneri {get('relations', 'proposals')}",
         f"- Bilgi tabanı: indekslenen {get('knowledgeBase', 'indexed')}; toplantı sekmesi {get('meetings', 'tabs')}, "
         f"geciken eylem {get('meetings', 'overdue')}",
+        f"- Sorgu tarifleri: doğrulanmış {get('queryRecipes', 'verifiedTotal')}, yeniden doğrulanan "
+        f"{get('queryRecipes', 'reverified')}, bu gece üretilen sekme "
+        f"{len(out['queryRecipes'].get('generated', [])) if isinstance(out.get('queryRecipes'), dict) else '-'}",
         f"- Öğrenme döngüsü: kendiliğinden kapanan olay {auto}, açık karar kartı {learning.get('openCards', '-')}",
         f"- AI kayıt saklama: {get('aiLogRetention', 'mode')} (7–30 gün meta: {get('aiLogRetention', 'aiStripped')},"
         f" >30 gün: {get('aiLogRetention', 'aiDeleted')})",

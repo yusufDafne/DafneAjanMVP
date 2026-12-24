@@ -27,6 +27,14 @@ def mode() -> str:
     return value if value in {"off", "shadow", "on"} else "on"
 
 
+def misleadingly_truncated(result, args) -> bool:
+    """Kesik sonuç yalnızca sıralanmamışsa yanıltıcıdır; sort.by + limit ile 'en son' doğru kullanımdır (2026-12-24)."""
+    if not isinstance(result, dict) or not result.get("truncated"):
+        return False
+    sort = args.get("sort") if isinstance(args, dict) else None
+    return not (isinstance(sort, dict) and sort.get("by"))
+
+
 def tool_summary(trace: list[dict]) -> list[dict]:
     return [
         {key: item.get(key) for key in ("tool", "error", "empty", "truncated", "hint") if item.get(key)}

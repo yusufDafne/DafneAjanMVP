@@ -146,6 +146,12 @@
     note.className = 'usage-note';
     note.textContent = `Son 24 saatte kendiliğinden kapanan: ${auto}. Açık kart: ${data.summary.openCards}.`;
     target.appendChild(note);
+    const recipes = (await api('/recipes')).recipes;
+    const counts = recipes.reduce((acc, r) => ({...acc, [r.status]: (acc[r.status] || 0) + 1}), {});
+    renderMetricTable(target, `Sorgu tarifleri (Kök 12) · doğrulanmış ${counts.verified || 0}, boş ${counts.empty || 0}, `
+      + `başarısız ${counts.failed || 0}, bayat ${counts.stale || 0}`, ['Kaynak / sekme', 'Soru', 'Durum'],
+      recipes.slice(0, 60).map((r) => [`${r.sourceName} / ${r.sheetName}`, r.question,
+        r.status + (r.matchedRows != null ? ` · ${r.matchedRows} satır` : '')]), 'Henüz tarif yok (gece üretilir).');
     for (const card of data.cards) {
       const item = document.createElement('div');
       item.className = 'management-form';

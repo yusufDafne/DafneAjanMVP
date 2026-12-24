@@ -77,18 +77,24 @@ CREATE TABLE IF NOT EXISTS catalog_links (
 """
 
 
+REPORT_MAX_ROWS = 500  # büyüme ölçülmeden yalnızca küçük, formüllü sekme rapor ekranı sayılır
+
+
 def infer_tab_kind(formula_ratio: float | None, rows: int | None, previous_rows: int | None,
                    matrix_layout: bool = False) -> tuple[str, str]:
+    """Formülle beslenen büyük veri sekmeleri (ör. Data_Cash, formül oranı %99) rapor ekranı sanılmaz (2026-12-24)."""
     if matrix_layout:
         return "matrix", "matrixLayout (tarih başlıkları yatay)"
     if formula_ratio is None:
         return "unknown", "formül oranı ölçülmedi"
     growth = None if previous_rows is None or rows is None else rows - previous_rows
-    if formula_ratio >= REPORT_FORMULA_RATIO and (growth is None or growth <= 0):
-        return "report_screen", f"formül oranı %{round(formula_ratio * 100)}" + (
-            ", satır büyümesi yok" if growth is not None else ", büyüme henüz ölçülmedi")
-    if growth is not None and growth > 0 and formula_ratio < DATA_FORMULA_RATIO:
+    if growth is not None and growth > 0:
         return "data", f"satırlar artıyor (+{growth}), formül oranı %{round(formula_ratio * 100)}"
+    if formula_ratio >= REPORT_FORMULA_RATIO and (growth is not None or (rows or 0) < REPORT_MAX_ROWS):
+        return "report_screen", f"formül oranı %{round(formula_ratio * 100)}" + (
+            ", satır büyümesi yok" if growth is not None else f", küçük sekme ({rows} satır)")
+    if growth is None:
+        return "unknown", "büyüme henüz ölçülmedi"
     return "unknown", "belirsiz (az gözlem ya da karışık sekme)"
 
 

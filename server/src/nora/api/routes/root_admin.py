@@ -13,6 +13,7 @@ from nora.modules.catalog.schema_hypotheses import HypothesisStore
 from nora.modules.catalog.schema_store import SchemaStore
 from nora.modules.conversations import mind_feed
 from nora.modules.knowledge.kb_store import KnowledgeBaseStore
+from nora.modules.knowledge.query_recipes import RecipeStore
 from nora.modules.knowledge.meeting_decisions import MeetingStore
 from nora.modules.monitoring.shared_files import SharedFileStore
 from nora.modules.monitoring.source_onboarding import recent_runs
@@ -325,3 +326,11 @@ async def mind(view: str = "thinking", runs: int = 12, services: AppServices = D
     if view == "conversations":
         return {"turns": mind_feed.conversation_turns(_db(services), limit=max(1, min(runs * 3, 60)))}
     return mind_feed.thinking_turns(_db(services), limit=max(1, min(runs * 2, 40)))
+
+
+# --- Kök 12: sorgu tarifleri ---
+@router.get("/recipes")
+async def recipes(services: AppServices = Depends(get_services)):
+    names = _names(services)
+    return {"recipes": [{**r, "sourceName": names.get(r["spreadsheetId"], r["spreadsheetId"])}
+                        for r in RecipeStore(_db(services)).list()]}

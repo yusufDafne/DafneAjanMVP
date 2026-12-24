@@ -25,6 +25,8 @@ ROOT_PROMPT = (
     "- Süreç, karar, 'nasıl yapılır', yönerge soruları → knowledge_search. Cevabı yalnızca dönen parçalardan "
     "kur ve [1] biçiminde kaynak göster. 'eski yönerge' etiketli parça eski olabilir: öyle belirt; veriyle "
     "çelişirse veri esastır. E-tablolardaki Yönerge sekmelerini tek başına doğru kabul etme.\n"
+    "- find_registered_sources sonucunda queryRecipes varsa ve soru bir tarife benziyorsa o tarifin aracını ve "
+    "parametrelerini aynen kullan (gece doğrulanmıştır); gerekirse yalnızca filtre değerini ya da dönemi soruya uyarla.\n"
     "- Toplantı kararları/açık eylemler → meeting_items.\n"
     "- 'X formu/ekranı nerede', 'talep açmak istiyorum' → action_link; formu sen göndermezsin, kullanıcı gönderir.\n"
     "- Rapor aboneliği (her sabah gönder, aboneliklerim, durdur) → report_subscription.\n"

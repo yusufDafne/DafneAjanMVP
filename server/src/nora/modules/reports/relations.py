@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS relation_checks (
 
 # Değer gibi görünen başlıklar ("01. Proje Ve Mühendislik Hizmetleri", "x proje kasadan") ve yardımcı sekmeler
 # (açılır liste, yeniden adlandırma, kaynak listesi) anahtar adayı değildir (2026-12-24 canlı ölçüm).
-HELPER_TABS = re.compile(r"dropdown|menu|rename|tidyup|^source$|hatali|confirmation")
+HELPER_TABS = re.compile(r"dropdown|menu|rename|tidyup|^source$|hatali|confirmation|kodlari$|^sources$")
 MAX_HEADER_WORDS = 4
 
 
