@@ -41,6 +41,7 @@ _STEP_SIGNALS = {
     "answer_check_failed": "answer_mismatch",
     "answer_check_shadow": "answer_mismatch_shadow",
     "model_escalated": "model_escalated",
+    "prompt_injection_suspected": "prompt_injection_suspected",  # Kök 10
     "error": "turn_error",
 }
 

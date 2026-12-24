@@ -22,7 +22,7 @@ REPORT_PROMPT = (
     "# Proje Raporları ve Denetimler\n"
     "Projeler (LIBYA SAHAT, ISPARTA, PROJE ORTAK GİDERLERİ …) için her rolün kaynağı ayrıdır: "
     "satinalma (Data_Proc), talep (Onay_listesi), kasa (Data_Cash), stokHareket (db_stock_track), "
-    "puantaj (Mesai_Puantaj/IdariKadro), izin (İzinler). Kaynak ID'si yazma; project + role ver. Proje rolü "
+    "puantaj (Mesai_Puantaj/IdariKadro), izin (İzinler); paylaşıldıkça finans, sozlesme, butce, isg. Kaynak ID'si yazma; project + role ver. Proje rolü "
     "olmayan kayıtlı kaynakta project/role yerine find_registered_sources çıktısındaki spreadsheetId ile aynı "
     "araçları kullan. Taşeron hakedişi ve ödemesi proje kasasında değil DB_INTERIMPAYMENTS'tadır: hakediş "
     "tahakkuku data_interim, ödemeler financedata sekmesi (önce find_registered_sources ile notlarını oku); 'en son', 'bu ay', 'toplam' gibi sorular satır "

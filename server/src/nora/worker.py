@@ -4,6 +4,9 @@ import logging
 import secrets
 from datetime import datetime
 
+from nora.modules.catalog.catalog import CatalogStore
+from nora.modules.monitoring.source_onboarding import onboard_source
+from nora.modules.planning.learning_loop import LearningLoop
 from nora.adapters.google_apps_script.mcp_bridge import gas
 from nora.modules.conversations.agent_engine import AgentEngine
 from nora.modules.conversations.turn_signals import TurnSignalStore, chat_health
@@ -74,6 +77,7 @@ async def _run() -> None:
             type(log_error).__name__,
         )
     agent = AgentEngine()
+    learning = LearningLoop(agent.admin_registry.db_path)  # Kök 09
     sheet_discovery_store = SheetDiscoveryStore()
     drive_inventory_store = DriveInventoryStore()
     reviews = NightlyImprovementWorker(
@@ -85,9 +89,16 @@ async def _run() -> None:
     )
 
     def idea_discovery_context() -> dict:
+        # Kök 09: fikir üretimine ham profil sinyali değil açık karar kartları girer.
+        card_findings = [
+            {"status": "OPEN",
+             "category": "profile_mismatch" if card["kind"] in ("schema_change", "quality_drift", "schema_mismatch")
+             else "other"}
+            for card in LearningLoop(agent.admin_registry.db_path).cards("OPEN", limit=100)
+        ]
         return build_idea_discovery_context(
             sheet_discovery_store.list_findings(limit=100),
-            agent.sheet_context_index.list_findings(limit=100),
+            card_findings,
             agent.sheet_context_index.discovery_metrics(),
             drive_inventory_store.latest_completed_summary(),
             capability_coverage(
@@ -101,6 +112,7 @@ async def _run() -> None:
         agent.development_ideas,
         agent.generate_development_idea,
         discovery_context_provider=idea_discovery_context,
+        learning_loop=learning,
     )
 
     async def run_development_review(payload: dict) -> dict:
@@ -165,34 +177,37 @@ async def _run() -> None:
             gas, agent.admin_registry, agent.sheet_context_index, knowledge, source_ids
         )
 
+    async def run_source_onboarding(payload: dict) -> dict:
+        return await onboard_source(gas, agent, str(payload.get("spreadsheetId") or ""))
+
     async def run_report_audit(payload: dict) -> dict:
         return await run_audit_session(gas, agent.admin_registry, knowledge, ReminderStore())
 
     def record_context_mismatch(record: dict) -> None:
+        """Kök 09: sütun bulgusu dosya üretmez; olay olur. Yalnızca karar kartı türü tek inceleme dosyası açar."""
         source = record["source"]
         tab = record["tab"]
         mismatch = record["mismatch"]
-        details = {
-            "source": source["displayName"],
-            "tab": tab["name"],
-            "columnIndex": mismatch["columnIndex"],
-            "header": mismatch["header"],
-            "changes": mismatch["changes"],
-            "previous": mismatch["previous"],
-            "current": mismatch["current"],
-        }
-        agent.development_ideas.add_idea(
-            title=(
-                f"Kaynak bağlamını incele: "
-                f"{source['displayName'][:100]} / {tab['name'][:70]}"
-            )[:200],
+        catalog = CatalogStore(agent.admin_registry.db_path)
+        outcome = learning.ingest(
+            source=source["displayName"], tab=tab["name"], change_types=list(mismatch["changes"] or []),
+            columns=[{"header": mismatch["header"], "columnIndex": mismatch["columnIndex"],
+                      "changes": mismatch["changes"]}],
+            matrix_tab=bool(tab.get("matrixLayout")),
+            tab_kind=catalog.tab_kind(source["spreadsheetId"], tab["name"]) if source.get("spreadsheetId") else "unknown",
+        )
+        if not outcome["cardCreated"]:
+            return
+        card = next((c for c in learning.cards("OPEN") if c["cardId"] == outcome["cardId"]), None)
+        idea = agent.development_ideas.add_idea(
+            title=(f"Kaynak bağlamını incele: {source['displayName'][:100]} / {tab['name'][:70]}")[:200],
             description=(
-                "Keşif profilinde önceki bağlamla uyuşmayan yapısal/veri "
-                "kalitesi farkı bulundu. Ham hücre değeri saklanmadı. "
-                + json.dumps(details, ensure_ascii=False)[:3500]
-            ),
+                f"Karar kartı ({outcome['kind']}, Kök 09). {card['summary'] if card else ''} "
+                "Seçenekler: notu güncelle · denetime ekle · beklenen davranış · yok say."
+            )[:3900],
             source="sheet-context-discovery",
         )
+        learning.link_idea(outcome["cardId"], idea.get("id") or "")
 
     sheet_discovery_worker = AutonomousSheetDiscoveryWorker(
         gas,
@@ -373,6 +388,7 @@ async def _run() -> None:
             "knowledge_quality": run_knowledge_quality,
             "knowledge_analysis": run_knowledge_analysis,
             "report_audit": run_report_audit,
+            "source_onboarding": run_source_onboarding,
         },
     )
     reminder_worker = LocalReminderScheduler(

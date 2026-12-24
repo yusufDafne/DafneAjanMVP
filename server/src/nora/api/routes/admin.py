@@ -238,7 +238,7 @@ async def agent_runs(
 # seans türü -> iş türleri; panelde "keşif ve kalite" / "fikir" olarak gösterilir
 SESSION_KINDS = {
     "discovery": (
-        "sheet_template_index", "knowledge_deepen", "knowledge_quality", "knowledge_analysis",
+        "sheet_template_index", "knowledge_deepen", "knowledge_quality", "knowledge_analysis", "source_onboarding",
         "report_audit",
     ),
     "idea": ("idea_generation",),

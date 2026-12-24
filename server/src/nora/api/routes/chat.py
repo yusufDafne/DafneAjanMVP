@@ -1,5 +1,3 @@
-import hashlib
-
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
@@ -12,14 +10,18 @@ from nora.api.dependencies import (
 from nora.api.schemas.requests import ChatFeedbackRequest, ChatRequest
 from nora.api.services import AppServices
 from nora.modules.administration.admin_access import (
+    ADMIN_IP,
     sanitize_admin_access_details,
 )
+from nora.modules.administration.people_store import PeopleStore
 from nora.modules.conversations.agent_engine import sanitize_public_answer
 from nora.modules.conversations.table_briefings import welcome_payload
 from nora.modules.conversations.turn_signals import TurnSignalStore
 
 
 router = APIRouter()
+EVAL_CLIENTS = {str(ADMIN_IP), "127.0.0.1", "::1"}
+ADMIN_NAME = "Yusuf Akçakaya"
 
 
 @router.get("/briefing/welcome")
@@ -51,8 +53,10 @@ async def chat(
 ):
     client_ip = client_ip_from_request(http_request)
     is_admin = is_admin_request(http_request)
+    # Kök 08: değerlendirme koşusu yalnızca bu makineden (admin cihazı ya da loopback) kabul edilir.
+    eval_mode = http_request.headers.get("x-nora-eval") == "1" and client_ip in EVAL_CLIENTS
     maintenance = services.maintenance_store.status()
-    if not is_admin and maintenance["active"]:
+    if not is_admin and maintenance["active"] and not eval_mode:
         services.client_usage_store.record(
             client_ip,
             len(request.message),
@@ -78,11 +82,16 @@ async def chat(
         )
     context_token = client_ip_context.set(client_ip)
     try:
-        memory_key = None
-        if client_ip:
-            memory_key = "ip-sha256:" + hashlib.sha256(
-                client_ip.encode("utf-8")
-            ).hexdigest()
+        # Kök 01: kişi kaydından tanıma (cihaz/IP eşlemesi); hafıza kişiye bağlı, tanınmayana kalıcı hafıza yok.
+        user = None
+        if not eval_mode:
+            people = PeopleStore(services.agent.admin_registry.db_path)
+            user = people.by_device(client_ip)
+            if user is None and is_admin:
+                user = people.ensure_admin(ADMIN_NAME, client_ip)
+            if user:
+                people.touch(user["id"])
+        memory_key = f"user:{user['id']}" if user else None
         result = await services.agent.chat(
             request.message,
             request.session_id,
@@ -90,6 +99,8 @@ async def chat(
             public_user=not is_admin,
             self_patch_enabled=is_admin and maintenance["active"],
             admin_user=is_admin,
+            user=user,
+            eval_mode=eval_mode,
         )
     finally:
         client_ip_context.reset(context_token)

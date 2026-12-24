@@ -30,6 +30,11 @@ ROLE_LABELS = {
     "stokHareket": "Stok hareketi (db_stock_track)",
     "puantaj": "Puantaj (Mesai_Puantaj/IdariKadro)",
     "izin": "İzin (İzinler)",
+    # Kök 04: dosyalar Nora'yla paylaşılınca açılan roller
+    "finans": "Finans (DATA_FIN)",
+    "sozlesme": "Sözleşme (contracts_db)",
+    "butce": "Bütçe",
+    "isg": "İSG aksiyon takip",
 }
 REGISTRY_UNIT = "Proje kayıt defteri"
 ACCESS_NOTE_PATH = PROJECT_ROOT / "AgentPlans" / "ErisimBekleyenSSID.md"

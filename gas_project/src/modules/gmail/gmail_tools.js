@@ -161,6 +161,8 @@ function gmailGetMessages(params) {
         ? String(message.getPlainBody() || '').slice(0, 6000)
         : '',
       bodyTrust: allowedAddress.test(senderEmail) ? 'internal' : 'external',
+      // Kök 01: gönderici doğrulaması (SPF/DKIM/DMARC) — yalnızca sonuç başlığı, içerik değil.
+      authResults: gmailAuthResults_(message),
       threadHistory: threadHistory,
       historyStatus: historyStatus,
       threadRecipientStatus: threadRecipientStatus,
@@ -399,4 +401,12 @@ function gmailSendEmail(params) {
     threadId: threadId || null,
     replyAll: replyAll
   };
+}
+
+function gmailAuthResults_(message) {
+  try {
+    return String(message.getHeader('Authentication-Results') || '').slice(0, 500);
+  } catch (error) {
+    return '';
+  }
 }

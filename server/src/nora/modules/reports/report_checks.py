@@ -225,6 +225,73 @@ SEED_CHECKS = [
 ]
 
 
+# Kök 04: paylaşılan dosyalar geldikçe açılan aileler. Kapalı başlar; sütun adları operatör tarifiyle
+# düzeltilir ve şirket ekranıyla sayı tutarlılığı (consistency) kaydedilmeden açılamaz.
+CONSISTENCY_GATED = {"kasa_finans_reconcile", "cari_balance", "budget_vs_actual", "isg_overdue_actions"}
+DOMAIN_CHECKS = [
+    {
+        "id": "kasa_finans_reconcile",
+        "title": "Kasa ↔ finans mutabakatı",
+        "description": "Kasa işlemleri finans kaydıyla işlem kimliği üzerinden gruplanıp |tutar| toplamı karşılaştırılır "
+                       "(bölünmüş işlem hata değildir). Sütunlar operatör tarifiyle düzeltilir.",
+        "action": "sheet_table_match",
+        "params": {
+            "mode": "sum_diff", "sumTolerance": 1,
+            "left": {"spreadsheetId": "{role:kasa}", "sheetName": "Data_Cash", "keyColumns": ["İŞLEM NO"],
+                     "amountColumn": "TUTAR"},
+            "right": {"spreadsheetId": "{role:finans}", "sheetName": "DATA_FIN", "keyColumns": ["İŞLEM NO"],
+                      "amountColumn": "TUTAR"},
+            "limit": MAX_KEYS,
+        },
+        "rule": {"type": "count_gt", "threshold": 0},
+        "interests": ["muhasebe", "finans", "kasa"],
+        "severity": "high",
+        "enabledByDefault": False,
+    },
+    {
+        "id": "cari_balance",
+        "title": "Firma cari bakiyesi (para birimine göre)",
+        "description": "Sözleşme kaynağında firma ve para birimi bazında toplam; farklı para birimleri toplanmaz.",
+        "action": "sheet_table_query",
+        "params": {"spreadsheetId": "{role:sozlesme}", "sheetName": "contracts_db",
+                   "groupBy": ["TAŞERON", "KUR"], "aggregates": [{"column": "SÖZLEŞME BEDELİ", "fn": "sum"}],
+                   "limit": MAX_KEYS},
+        "rule": {"type": "info"},
+        "interests": ["hakediş", "cari", "finans"],
+        "severity": "low",
+        "enabledByDefault": False,
+    },
+    {
+        "id": "budget_vs_actual",
+        "title": "Bütçe aşımı (maliyet kodu)",
+        "description": "Gerçekleşen tutarı bütçeyi aşan maliyet kodları.",
+        "action": "sheet_table_query",
+        "params": {"spreadsheetId": "{role:butce}", "sheetName": "Bütçe",
+                   "filters": [{"column": "GERÇEKLEŞEN", "op": "gtColumn", "other": "BÜTÇE"}],
+                   "select": ["MALİYET KODU", "BÜTÇE", "GERÇEKLEŞEN"], "limit": MAX_KEYS},
+        "rule": {"type": "count_gt", "threshold": 0},
+        "interests": ["bütçe", "maliyet", "planlama"],
+        "severity": "medium",
+        "enabledByDefault": False,
+    },
+    {
+        "id": "isg_overdue_actions",
+        "title": "Termini geçmiş İSG düzeltici faaliyetleri",
+        "description": "İSG NCR-CVHR aksiyon takibinde kapanış termini geçmiş, kapanmamış ve kanıtı olmayan aksiyonlar.",
+        "action": "sheet_table_query",
+        "params": {"spreadsheetId": "{role:isg}", "sheetName": "Aksiyon Takip",
+                   "filters": [{"column": "TERMİN", "op": "lt", "value": "{today}"},
+                               {"column": "DURUM", "op": "ne", "value": "KAPANDI"},
+                               {"column": "KANIT", "op": "empty"}],
+                   "select": ["NO", "AKSİYON", "SORUMLU", "TERMİN"], "limit": MAX_KEYS},
+        "rule": {"type": "count_gt", "threshold": 0},
+        "interests": ["isg", "kalite", "iş güvenliği"],
+        "severity": "high",
+        "enabledByDefault": False,
+    },
+]
+
+
 def validate_check(check: dict) -> dict:
     if not re.fullmatch(r"[a-z][a-z0-9_]{2,60}", str(check.get("id") or "")):
         raise ValueError("Denetim id: küçük harf, rakam ve _ (3-61 karakter)")
@@ -344,9 +411,17 @@ class ReportCheckStore:
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             with connection:
                 connection.executescript(_SCHEMA)
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                columns = {r[1] for r in connection.execute("PRAGMA table_info(report_checks)")}
+                if "consistency_json" not in columns:  # Kök 04 tutarlılık kapısı
+                    connection.execute("ALTER TABLE report_checks ADD COLUMN consistency_json TEXT")
         if seed:
             for check in SEED_CHECKS:
                 self.save(check, origin="seed", only_if_seed=True)
+            for check in DOMAIN_CHECKS:
+                if not self.get(check["id"]):
+                    self.save(check, origin="seed", only_if_seed=True, enabled=False)
 
     def save(self, check: dict, *, origin: str, only_if_seed: bool = False, enabled: bool | None = None) -> dict:
         check = validate_check(dict(check))
@@ -395,7 +470,20 @@ class ReportCheckStore:
                 )
         return self.get(check["id"])
 
+    def record_consistency(self, check_id: str, *, matches: bool, note: str, project: str = "") -> dict | None:
+        """Kök 04: operatörün şirket ekranıyla karşılaştırması; fark varsa denetim açılmaz."""
+        payload = json.dumps({"matches": bool(matches), "note": str(note)[:500], "project": project[:80],
+                              "at": time.time()}, ensure_ascii=False)
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            with connection:
+                connection.execute("UPDATE report_checks SET consistency_json = ? WHERE id = ?", (payload, check_id))
+        return self.get(check_id)
+
     def set_flags(self, check_id: str, *, enabled: bool | None = None, notify_contacts: bool | None = None) -> dict | None:
+        if enabled and check_id in CONSISTENCY_GATED:
+            current = self.get(check_id) or {}
+            if not (current.get("consistency") or {}).get("matches"):
+                raise ValueError("Bu denetim şirket ekranıyla sayı tutarlılığı kaydedilmeden açılamaz (Kök 04)")
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             with connection:
                 for column, value in (("enabled", enabled), ("notify_contacts", notify_contacts)):
@@ -431,6 +519,8 @@ class ReportCheckStore:
                     "severity": r["severity"], "enabled": bool(r["enabled"]),
                     "notifyContacts": bool(r["notify_contacts"]), "origin": r["origin"],
                     "version": r["version"], "updatedAt": r["updated_at"],
+                    "consistency": json.loads(r["consistency_json"]) if "consistency_json" in r.keys()
+                    and r["consistency_json"] else None,
                 }
                 for r in connection.execute(query + " ORDER BY id", args)
             ]

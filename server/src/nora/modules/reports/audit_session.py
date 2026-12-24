@@ -163,29 +163,51 @@ def _alert_markdown(alerts: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def queue_notifications(alerts: list[dict], checks: dict[str, dict], reminders, *, now: float) -> int:
-    """Admin özeti + notify_contacts denetimleri için tahmini ilgiliye; mesai saatine planlanır."""
-    if not alerts:
+def queue_notifications(alerts: list[dict], checks: dict[str, dict], reminders, *, now: float,
+                        subscriptions=None, people: list[dict] | None = None,
+                        extra_admin_lines: list[str] | None = None) -> int:
+    """Kök 07: admin özeti + abonelere kişi başına tek özet; mesai saatine planlanır.
+
+    `notify_contacts` bayrağı artık gönderim yapmaz: tahmini ilgili yalnızca öneri olarak admin özetine yazılır.
+    Kota için alıcılar sıralanır (dünden kısılan → admin → yönetici → diğer); sınırı aşanlar ertesi gün önce gelir.
+    """
+    if not alerts and not extra_admin_lines:
         return 0
+    from nora.modules.notifications.subscriptions import recipient_rank
+
     run_at = next_daytime_timestamp(now)
     day = time.strftime("%Y-%m-%d", time.localtime(run_at))
-    outbox: dict[str, list[dict]] = {INITIAL_CONTACT[1]: list(alerts)}
+    admin_email = INITIAL_CONTACT[1].lower()
+    outbox: dict[str, list[dict]] = {admin_email: list(alerts)}
+    suggestions = []
     for alert in alerts:
         check = checks[alert["checkId"]]
-        if not check.get("notifyContacts") or not check.get("interests"):
-            continue
-        selected = find_contact_for_interests(check["interests"][:10])
-        if selected.get("status") == "resolved" and selected.get("matched"):
-            outbox.setdefault(selected["contact"]["email"], []).append(alert)
+        if subscriptions is not None:
+            for email in subscriptions.recipients(alert["checkId"], alert["project"]):
+                outbox.setdefault(email, []).append(alert)
+        if check.get("notifyContacts") and check.get("interests"):
+            selected = find_contact_for_interests(check["interests"][:10])
+            if selected.get("status") == "resolved" and selected.get("matched"):
+                suggestions.append(f"{alert['title']} → {selected['contact']['email']} (abone değil; öneri)")
+    deferred = subscriptions.deferred() if subscriptions is not None else set()
+    ordered = sorted(outbox, key=lambda email: recipient_rank(email, people or [], admin_email, deferred))
+    served, cut = ordered[:MAX_MAILS_PER_RUN], ordered[MAX_MAILS_PER_RUN:]
+    if subscriptions is not None:
+        subscriptions.set_deferred(cut, served)
     queued = 0
-    for recipient, items in list(outbox.items())[:MAX_MAILS_PER_RUN]:
+    for recipient in served:
+        items = outbox[recipient]
+        extra = (extra_admin_lines or []) + [f"- {line}" for line in suggestions] if recipient == admin_email else []
+        if not items and not extra:
+            continue
         key = "audit:" + recipient + ":" + ",".join(sorted(f"{a['checkId']}@{a['fingerprint']}" for a in items))
         body = (
-            "Gece denetiminde önceki denetime göre **yeni ya da kötüleşen** bulgular:\n\n"
-            + _alert_markdown(items[:MAX_TOP])
+            ("Gece denetiminde önceki denetime göre **yeni ya da kötüleşen** bulgular:\n\n"
+             + _alert_markdown(items[:MAX_TOP]) if items else "")
+            + ("\n### Ek bilgiler\n" + "\n".join(extra) + "\n" if extra else "")
             + "\nAyrıntı için Nora'ya proje ve denetim adını yazarak sorabilirsin."
         )
-        reminders.enqueue(run_at, key[:300], recipient,
+        reminders.enqueue(run_at, (key + (":extra" if extra else ""))[:300], recipient,
                           f"Nora gece denetimi — {day} — {len(items)} bulgu", body[:20000])
         queued += 1
     return queued
@@ -220,6 +242,14 @@ async def run_audit_session(gas, registry, knowledge, reminders, *, sources: Pro
             total["anomalies"] += int(outcome["anomaly"])
             if outcome["anomaly"] and outcome["delta"]["worsened"]:
                 alerts.append(outcome)
-    mails = queue_notifications(alerts, enabled, reminders, now=now)
+    from nora.modules.administration.people_store import PeopleStore
+    from nora.modules.knowledge.meeting_decisions import MeetingStore
+    from nora.modules.notifications.subscriptions import SubscriptionStore
+
+    overdue = [f"- Toplantı eylemi gecikti: {item['text']} (sorumlu: {item['owner']}, termin {item['due']})"
+               for item in MeetingStore(registry.db_path).overdue()[:10]]
+    mails = queue_notifications(alerts, enabled, reminders, now=now,
+                                subscriptions=SubscriptionStore(registry.db_path),
+                                people=PeopleStore(registry.db_path).list(), extra_admin_lines=overdue)
     return {"status": "completed", "sync": sync, **total, "alerts": len(alerts), "mailsQueued": mails,
             "aiCalls": 0, "estimatedTokens": 0}

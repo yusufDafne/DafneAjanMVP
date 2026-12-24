@@ -398,8 +398,9 @@ function tableSide_(spec, approved) {
     throw new Error('keyColumns 1-4 sütun olmalı');
   }
   const filters = tableValidateFilters_(spec.filters);
+  const amountRefs = spec.amountColumn ? [spec.amountColumn] : [];
   const table = tableLoad_(tableOpenApproved_(spec.spreadsheetId, approved), spec,
-    keyColumns.concat(tableFilterRefs_(filters)));
+    keyColumns.concat(tableFilterRefs_(filters), amountRefs));
   keyColumns.forEach(function(ref) {
     if (tableIsSensitive_(table.headers[table.index[ref]])) throw new Error('Hassas sütun anahtar olamaz: ' + ref);
   });
@@ -409,8 +410,10 @@ function tableSide_(spec, approved) {
     const parts = keyColumns.map(function(ref) { return tableText_(row.v[table.index[ref]], table.timeZone); });
     if (parts.every(function(p) { return p === ''; })) return;
     const id = JSON.stringify(fold ? parts.map(tableFold_) : parts);
-    if (!keys[id]) keys[id] = {key: parts, row: row.n, count: 0};
+    if (!keys[id]) keys[id] = {key: parts, row: row.n, count: 0, sum: 0};
     keys[id].count++;
+    // Kök 04 mutabakat: bölünmüş işlem tek anahtarda toplanır; işaret farkı (gider/gelir) için mutlak değer.
+    if (spec.amountColumn) keys[id].sum += Math.abs(tableNumber_(row.v[table.index[spec.amountColumn]]) || 0);
   });
   return {table: table, keyColumns: keyColumns, keys: keys};
 }
@@ -418,10 +421,13 @@ function tableSide_(spec, approved) {
 // HataliKasaKoduMail genellemesi: iki tablo arasında anahtar (örn. firma|kod) eşleşmesi.
 function sheetTableMatch(params) {
   const mode = String(params.mode || 'left_only');
-  if (['left_only', 'right_only', 'both'].indexOf(mode) === -1) throw new Error('mode: left_only|right_only|both');
+  if (['left_only', 'right_only', 'both', 'sum_diff'].indexOf(mode) === -1) {
+    throw new Error('mode: left_only|right_only|both|sum_diff');
+  }
   const left = tableSide_(params.left, params.approvedSpreadsheetIds);
   const right = tableSide_(params.right, params.approvedSpreadsheetIds);
   const limit = tableLimit_(params.limit, 30);
+  if (mode === 'sum_diff') return tableSumDiff_(left, right, params, limit);
   const base = mode === 'right_only' ? right : left;
   const other = mode === 'right_only' ? left : right;
   const ids = Object.keys(base.keys).filter(function(id) {
@@ -445,6 +451,40 @@ function sheetTableMatch(params) {
       };
     }),
     truncated: ids.length > limit
+  };
+}
+
+// Kök 04: iki taraf da aynı anahtarda varsa |tutar| toplamlarını karşılaştırır (sumTolerance üstü fark).
+function tableSumDiff_(left, right, params, limit) {
+  if (!params.left.amountColumn || !params.right.amountColumn) throw new Error('sum_diff için iki tarafta amountColumn gerekli');
+  const tolerance = Math.max(0, Number(params.sumTolerance || 0.01));
+  const items = [];
+  Object.keys(left.keys).forEach(function(id) {
+    if (!Object.prototype.hasOwnProperty.call(right.keys, id)) return;
+    const a = left.keys[id];
+    const b = right.keys[id];
+    const diff = Math.round((a.sum - b.sum) * 100) / 100;
+    if (Math.abs(diff) <= tolerance) return;
+    items.push({
+      key: a.key.map(function(k) { return k.slice(0, TABLE_MAX_TEXT); }),
+      leftSum: Math.round(a.sum * 100) / 100,
+      rightSum: Math.round(b.sum * 100) / 100,
+      diff: diff,
+      leftRows: a.count,
+      rightRows: b.count,
+      link: tableLink_(left.table, a.row, left.table.index[left.keyColumns[left.keyColumns.length - 1]])
+    });
+  });
+  items.sort(function(x, y) { return Math.abs(y.diff) - Math.abs(x.diff); });
+  return {
+    mode: 'sum_diff',
+    leftKeys: Object.keys(left.keys).length,
+    rightKeys: Object.keys(right.keys).length,
+    sumTolerance: tolerance,
+    count: items.length,
+    keyColumns: left.keyColumns,
+    items: items.slice(0, limit),
+    truncated: items.length > limit
   };
 }
 

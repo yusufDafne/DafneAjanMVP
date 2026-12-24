@@ -241,6 +241,71 @@
           <div id="regressionCandidates">Açınca yüklenir.</div>
         </details>
       </div>
+      <div data-col="2" class="card">
+        <h3>Kullanıcılar ve yetki</h3>
+        <details class="management-disclosure list-disclosure root-disclosure" data-loader="people">
+          <summary>Pilot ekip, kapsamlar, alışkanlıklar</summary>
+          <p class="usage-note">Doğal dille yazın: "Ahmet Yılmaz'ı ekle, ahmet@…, Isparta satınalma, bilgisayarı 192.168.1.60", "Ahmet'e Isparta kasa yetkisi ver", "Mehmet'in finans yetkisini al", "Ayşe sabahları puantaj sorar". Belirsizlikte uygulanmaz; her değişiklik geri alınabilir.</p>
+          <form id="peopleNlForm" class="management-form">
+            <label>Talimat<textarea id="peopleNlText" rows="3" maxlength="4000" required></textarea></label>
+            <button type="submit">Uygula</button>
+            <div id="peopleNlState" class="management-state" role="status"></div>
+          </form>
+          <div id="peopleList">Açınca yüklenir.</div>
+        </details>
+      </div>
+      <div data-col="1" class="card">
+        <h3>Sistem şeması</h3>
+        <details class="management-disclosure list-disclosure root-disclosure" data-loader="schema">
+          <summary>Şema sürümü, kaynak ↔ düğüm eşlemesi, hipotezler</summary>
+          <p class="usage-note">Şema admin'in verdiği sezgisel referanstır. Yeni JSON'u yapıştırın; fark çıkarılır, etkilenen eşlemeler "gözden geçir" olur.</p>
+          <form id="schemaForm" class="management-form">
+            <label>Şema JSON<textarea id="schemaJson" rows="3" maxlength="2000000"></textarea></label>
+            <button type="submit">Şemayı güncelle</button>
+            <div id="schemaState" class="management-state" role="status"></div>
+          </form>
+          <div id="schemaInfo">Açınca yüklenir.</div>
+        </details>
+      </div>
+      <div data-col="2" class="card">
+        <h3>Yeni paylaşılanlar ve ilişkiler</h3>
+        <details class="management-disclosure list-disclosure root-disclosure" data-loader="shared">
+          <summary>Nora ile paylaşılan dosyalar, tanıma özetleri, ölçülen ilişkiler</summary>
+          <p class="usage-note">Paylaşım izindir. Kaydet dediğinizde tanıma hattı tek işte çalışır (sekmeler, sekme türü, şema eşlemesi, ilişki keşfi, öneri). İlişki önerileri onaylanmadan çalışmaz.</p>
+          <div id="sharedFiles">Açınca yüklenir.</div>
+          <div id="relationList"></div>
+        </details>
+      </div>
+      <div data-col="1" class="card">
+        <h3>Karar kartları</h3>
+        <details class="management-disclosure list-disclosure root-disclosure" data-loader="cards">
+          <summary>Gece öğrenme döngüsü: açık kartlar</summary>
+          <p class="usage-note">Beklenen dönüşüm, rapor ekranı oynaması ve gürültü kendiliğinden kapanır; burada yalnızca karar isteyenler var. "Beklenen davranış" aynı türün bir daha kart üretmesini durdurur.</p>
+          <div id="cardList">Açınca yüklenir.</div>
+        </details>
+      </div>
+      <div data-col="2" class="card">
+        <h3>Bilgi kaynakları, bağlantılar, abonelikler</h3>
+        <details class="management-disclosure list-disclosure root-disclosure" data-loader="knowledge">
+          <summary>Belgeler, toplantı eylemleri, form bağlantıları, varsayılan aboneler</summary>
+          <p class="usage-note">Yönerge sekmeleri varsayılan "eski olabilir" (legacy) etiketlidir. Bağlantılar yalnızca sizin girdiğiniz adreslerdir; Nora formu kendisi göndermez.</p>
+          <form id="linkForm" class="management-form">
+            <label>Bağlantı başlığı<input id="linkTitle" maxlength="200" required></label>
+            <label>Adres (https://)<input id="linkUrl" maxlength="1000" required></label>
+            <label>Ön doldurma alanları (ad=entry.N, virgülle)<input id="linkFields" maxlength="500"></label>
+            <button type="submit">Bağlantı ekle</button>
+            <div id="linkState" class="management-state" role="status"></div>
+          </form>
+          <form id="subscriptionForm" class="management-form">
+            <label>Varsayılan abone e-postası<input id="subEmail" maxlength="200" required></label>
+            <label>Denetim kimliği<input id="subCheck" maxlength="80" required placeholder="ör. negative_stock"></label>
+            <label>Proje (boş = tümü)<input id="subProject" maxlength="80"></label>
+            <button type="submit">Abone ekle</button>
+            <div id="subState" class="management-state" role="status"></div>
+          </form>
+          <div id="knowledgeInfo">Açınca yüklenir.</div>
+        </details>
+      </div>
       <div data-col="1" class="card">
         <h3>Üst Akıl Yardım & Müdahale</h3>
         <div id="escalations">Aktif yardım paketi yok.</div>
@@ -365,6 +430,7 @@
     <!-- ADMIN_PANEL_END -->
   </main>
   <script src="/static/app.js"></script>
+  <script src="/static/root_admin.js"></script>
 </body>
 </html>
 

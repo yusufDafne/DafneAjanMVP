@@ -94,6 +94,10 @@ GAS_ACTION_NAMES = {
     "sheet_table_query": "sheets.table.query",
     "sheet_table_match": "sheets.table.match",
     "sheet_table_balance": "sheets.table.balance",
+    "sheet_key_overlap": "sheets.table.key_overlap",
+    "sheet_formula_ratio": "sheets.formula_ratio",
+    "drive_shared_files": "drive.shared_files.list",
+    "docs_read_text": "docs.read_text",
     "projects_registry_read": "projects.registry.read",
     "create_analysis_spreadsheet": "drive.analysis_spreadsheet.create",
     "create_analysis_document": "drive.analysis_document.create",
@@ -135,9 +139,13 @@ GAS_LONG_ACTIONS = {
     "sheet_table_query",
     "sheet_table_match",
     "sheet_table_balance",
+    "sheet_key_overlap",
+    "sheet_formula_ratio",
+    "drive_shared_files",
+    "docs_read_text",
 }
 # Birden çok kaynak okuyan eylemler: iç içe her spreadsheetId kayıt defterinde olmalı.
-GAS_MULTI_SOURCE_ACTIONS = {"sheet_table_match", "sheet_table_balance"}
+GAS_MULTI_SOURCE_ACTIONS = {"sheet_table_match", "sheet_table_balance", "sheet_key_overlap"}
 
 
 def _nested_spreadsheet_ids(params: dict) -> list[str]:
@@ -277,6 +285,7 @@ class GasClient:
             "sheet_table_describe",
             "sheet_table_query",
             "projects_registry_read",
+            "sheet_formula_ratio",
         }:
             spreadsheet_id = str(request_params.get("spreadsheetId", "")).strip()
             if not AdminRegistryStore().get_sheet(spreadsheet_id):
@@ -295,6 +304,13 @@ class GasClient:
             if not ids:
                 raise ValueError("Pilot modu kapalı: erişim kontrolü yalnızca kayıtlı kimliklerle yapılır")
             request_params["spreadsheetIds"] = ids
+        if action == "docs_read_text":
+            # Kök 06: yalnızca admin'in bilgi kaynağı olarak kaydettiği (paylaşılmış) doküman okunur.
+            from nora.modules.knowledge.kb_store import KnowledgeBaseStore
+            document_id = str(request_params.get("documentId", "")).strip()
+            if not KnowledgeBaseStore().is_registered_doc(document_id):
+                raise ValueError("Doküman kayıtlı bilgi kaynakları arasında değil")
+            request_params["approvedDocumentIds"] = [document_id]
         if action == "gmail_send_email":
             request_params = render_agent_email(request_params)
         request_id = request_id or uuid.uuid4().hex

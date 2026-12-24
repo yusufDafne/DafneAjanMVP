@@ -2481,6 +2481,7 @@ class MorningMailWorker:
                     "to": str(content.get("to") or "")[:1000],
                     "cc": str(content.get("cc") or "")[:1000],
                     "self_addresses": content.get("selfAddresses", []),
+                    "auth_results": str(content.get("authResults") or "")[:500],
                     "thread_history_status": content.get(
                         "historyStatus",
                         "unavailable",

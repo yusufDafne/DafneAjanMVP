@@ -252,13 +252,24 @@ class AuditSessionTests(ReportsTestCase):
         lines = audit_fact_lines(self.knowledge)
         self.assertTrue(any("Onay bekleyen" in line and "ANOMALİ" in line for line in lines))
 
-    def test_notify_contacts_adds_matched_recipient(self):
+    def test_notify_contacts_is_only_a_suggestion_in_admin_digest(self):
+        # Kök 07: tahmini ilgiliye gönderim yok; öneri admin özetine yazılır, alıcılar abonelikten gelir.
         self.checks.set_flags("negative_stock", notify_contacts=True)
         reminders = SimpleNamespace(items=[])
         reminders.enqueue = lambda *args: reminders.items.append(args)
         self.run_session(FakeGas(self.results([])), reminders)
         recipients = sorted(item[2] for item in reminders.items)
-        self.assertEqual(recipients, ["depo@dafneconstruction.com", "yusufakcakaya@dafneconstruction.com"])
+        self.assertEqual(recipients, ["yusufakcakaya@dafneconstruction.com"])
+        self.assertIn("depo@dafneconstruction.com (abone değil; öneri)", reminders.items[0][4])
+
+    def test_subscriber_gets_one_digest(self):
+        from nora.modules.notifications.subscriptions import SubscriptionStore
+        SubscriptionStore(self.registry.db_path).subscribe("ali@dafneconstruction.com", "negative_stock")
+        reminders = SimpleNamespace(items=[])
+        reminders.enqueue = lambda *args: reminders.items.append(args)
+        self.run_session(FakeGas(self.results([])), reminders)
+        recipients = sorted(item[2] for item in reminders.items)
+        self.assertEqual(recipients, ["ali@dafneconstruction.com", "yusufakcakaya@dafneconstruction.com"])
 
     def test_chat_check_run_does_not_touch_memory(self):
         self.sync(FakeGas())

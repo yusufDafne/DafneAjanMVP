@@ -365,10 +365,12 @@ class DevelopmentIdeaGenerationWorker:
         idea_store: DevelopmentIdeaStore,
         generator: Callable[[list[str], dict], Awaitable[dict]],
         discovery_context_provider: Callable[[], dict] | None = None,
+        learning_loop=None,
     ):
         self.idea_store = idea_store
         self.generator = generator
         self.discovery_context_provider = discovery_context_provider
+        self.learning_loop = learning_loop  # Kök 09: gece içi anlamsal tekrar önleme ve kök plan bağı
 
     async def run_once(self, run_date: str | None = None) -> dict:
         date_key = run_date or date.today().isoformat()
@@ -408,12 +410,24 @@ class DevelopmentIdeaGenerationWorker:
             ):
                 existing_titles.insert(0, candidate_title)
                 continue
+            description = _generated_idea_description(candidate)
+            if self.learning_loop is not None:
+                existing = [{"title": idea["title"], "description": str(idea.get("description") or "")}
+                            for idea in ai_ideas[:100]] + [
+                    {"title": card["title"], "description": card["summary"]}
+                    for card in self.learning_loop.cards(status=None, limit=200) if card["kind"] == "ai_idea"]
+                recorded = self.learning_loop.record_ai_idea(candidate_title, description, existing)
+                if recorded["duplicateOf"]:
+                    return {"status": "skipped", "run_date": date_key, "reason": "semantic_duplicate",
+                            "duplicateOf": recorded["duplicateOf"]}
+                from nora.modules.planning.learning_loop import root_plan_for
+                description = f"{description}\n\nBağlı kök plan: {root_plan_for(candidate_title + ' ' + description)}"
             model_name = candidate.get("model")
             if not isinstance(model_name, str) or not model_name.strip():
                 raise RuntimeError("Idea generator did not return the selected model")
             idea = self.idea_store.add_idea(
                 candidate_title,
-                _generated_idea_description(candidate),
+                description,
                 source="ai-generated",
                 created_on=date_key,
                 model_name=model_name,
@@ -564,6 +578,7 @@ class NightlyImprovementWorker:
                                 (maintenance_result or {}).get("chatHealth"),
                                 (maintenance_result or {}).get("overdueNotes"),
                                 (maintenance_result or {}).get("mailQuotaRemaining"),
+                                (maintenance_result or {}).get("rootSummary"),
                             ),
                         )
                         notification_status = "sent"
@@ -687,6 +702,7 @@ class NightlyImprovementWorker:
         chat_health: dict | None = None,
         overdue_notes: list[dict] | None = None,
         mail_quota_remaining: int | None = None,
+        root_summary: str | None = None,
     ) -> str:
         return (
             f"Tarih: {run_date}\n"
@@ -699,6 +715,7 @@ class NightlyImprovementWorker:
             + _overdue_notes_section(overdue_notes)
             + (f"E-posta kotası (GAS, günlük): kalan {mail_quota_remaining}\n\n"
                if mail_quota_remaining is not None else "")
+            + (root_summary or "")
             + "Kaynak kod değişikliği, commit, push veya deploy yapılmadı."
         )
 
