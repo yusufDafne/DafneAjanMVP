@@ -324,6 +324,166 @@ function renderMailScanStatus(mail) {
   }
 }
 
+// Gelen talep incelemesi modal pencerede: okuma ve yanıt yazma odak ister (native <dialog>: Esc, odak tuzağı).
+async function openMailReview(request, opener) {
+  const dialog = document.querySelector('#mailReviewDialog');
+  const detail = document.querySelector('#mailReviewContent');
+  if (!dialog || !detail) return;
+  document.querySelector('#mailReviewTitle').textContent = request.subject || 'İleti incelemesi';
+  detail.textContent = 'İleti yükleniyor…';
+  dialog.showModal();
+  dialog.addEventListener('close', () => opener?.focus(), {once: true});
+  try {
+    const detailResponse = await fetch(
+      `/api/v1/gmail/requests/${encodeURIComponent(request.messageId)}`
+    );
+    const detailData = await detailResponse.json();
+    if (!detailResponse.ok) {
+      throw new Error(detailData.detail || 'İleti ayrıntısı alınamadı.');
+    }
+    detail.replaceChildren();
+    const reviewReasons = {
+      unsafe_thread_recipients_require_review:
+        'Gönderen kurum içi olarak doğrulandı; ancak önceki sürüm Nora’nın adresi veya konuşmadaki alıcıları doğrulayamadığı için otomatik yanıtı durdurdu. Bu, gönderenin güvensiz olduğu anlamına gelmez.',
+      nora_address_unverified:
+        'Gönderen kurum içi olarak doğrulandı; ancak Nora’nın alıcı adresi Gmail tarafından doğrulanamadığı için otomatik yanıt durduruldu.',
+      external_current_recipient:
+        'İletinin To/Cc alanında kurum dışı bir alıcı bulundu. Dış alıcıya otomatik yanıt gönderilmedi.',
+      external_thread_participant:
+        'Konuşmanın önceki iletilerinde kurum dışı bir katılımcı bulundu. Otomatik yanıt durduruldu.',
+      current_recipient_header_unreadable:
+        'Gelen iletinin To/Cc alıcı bilgileri okunamadı; otomatik yanıt durduruldu.',
+      thread_history_header_unreadable:
+        'Önceki iletilerin alıcı bilgileri doğrulanamadı; otomatik yanıt durduruldu.',
+      thread_participants_unverified:
+        'Grup konuşmasının tüm alıcıları doğrulanamadı. Güvenli olmadığı için Tümünü Yanıtla yapılmadı.',
+      group_thread_history_unavailable:
+        'Grup konuşmasının geçmişi doğrulanamadığı için alıcı listesi teyit edilemedi; otomatik yanıt durduruldu.',
+      sender_not_internal:
+        'Gönderen izinli kurum içi adreslerden biri olarak doğrulanamadı.',
+      sender_is_nora:
+        'İleti Nora’nın kendi adreslerinden birinden gelmiş görünüyor; otomatik yanıt durduruldu.',
+      escalated_for_review:
+        'İstek yönetici incelemesine yönlendirildi.',
+      sender_mismatch:
+        'Gönderen bilgisi doğrulanamadı.',
+      missing_message_body:
+        'İleti gövdesi alınamadı.'
+    };
+    const reason = document.createElement('p');
+    reason.className = 'mail-review-reason';
+    reason.textContent =
+      `İnceleme nedeni: ${reviewReasons[detailData.outcome] || 'Ek doğrulama gerekiyor.'}`;
+    const senderLine = document.createElement('p');
+    senderLine.className = 'mail-review-meta';
+    senderLine.textContent =
+      `Gönderen: ${detailData.fromName || ''} ` +
+      `<${detailData.fromEmail}> · ` +
+      `${new Date(detailData.receivedAt).toLocaleString()}`;
+    const subjectLine = document.createElement('p');
+    subjectLine.className = 'mail-review-meta';
+    subjectLine.textContent = `Konu: ${detailData.subject}`;
+    const body = document.createElement('div');
+    body.className = 'mail-review-body';
+    body.textContent = detailData.body;
+    detail.append(reason, senderLine, subjectLine, body);
+
+    const form = document.createElement('form');
+    form.className = 'mail-review-form';
+    const replySubject = document.createElement('input');
+    replySubject.maxLength = 255;
+    replySubject.required = true;
+    replySubject.setAttribute('aria-label', 'Yanıt konusu');
+    replySubject.value = /^re\s*:/i.test(detailData.subject || '')
+      ? detailData.subject
+      : `Re: ${detailData.subject || ''}`;
+    const replyBody = document.createElement('textarea');
+    replyBody.rows = 8;
+    replyBody.maxLength = 6000;
+    replyBody.required = true;
+    replyBody.placeholder = 'Göndericiye yanıtınızı yazın';
+    replyBody.setAttribute('aria-label', 'Yanıt metni');
+    const actions = document.createElement('div');
+    actions.className = 'mail-review-actions';
+    const draftButton = document.createElement('button');
+    draftButton.type = 'submit';
+    draftButton.textContent = 'Yanıtla';
+    const dismissButton = document.createElement('button');
+    dismissButton.type = 'button';
+    dismissButton.className = 'button-quiet';
+    dismissButton.textContent = 'İletiyi yoksay';
+    const actionStatus = document.createElement('span');
+    actionStatus.className = 'email-status';
+    actions.append(draftButton, dismissButton, actionStatus);
+    form.append(replySubject, replyBody, actions);
+    detail.appendChild(form);
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      draftButton.disabled = true;
+      actionStatus.textContent = 'Yanıt gönderiliyor...';
+      try {
+        const draftResponse = await fetch(
+          `/api/v1/gmail/requests/${encodeURIComponent(request.messageId)}/reply`,
+          {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+              subject: replySubject.value,
+              body: replyBody.value
+            })
+          }
+        );
+        const draftData = await draftResponse.json();
+        if (!draftResponse.ok) {
+          throw new Error(
+            draftData.detail || 'Yanıt gönderilemedi.'
+          );
+        }
+        actionStatus.textContent = 'Yanıt gönderildi.';
+        setTimeout(() => dialog.close(), 900);
+        await Promise.all([
+          refreshMailRequestHistory(),
+          refreshScheduledMailDrafts()
+        ]);
+      } catch (error) {
+        actionStatus.textContent = error.message;
+        draftButton.disabled = false;
+      }
+    });
+    dismissButton.addEventListener('click', async () => {
+      if (!confirm('Bu ileti yoksayılsın mı?')) return;
+      dismissButton.disabled = true;
+      try {
+        const dismissResponse = await fetch(
+          `/api/v1/gmail/requests/${encodeURIComponent(request.messageId)}/dismiss`,
+          {method: 'POST'}
+        );
+        const dismissData = await dismissResponse.json();
+        if (!dismissResponse.ok) {
+          throw new Error(
+            dismissData.detail || 'İleti yoksayılamadı.'
+          );
+        }
+        await refreshMailRequestHistory();
+        dialog.close();
+      } catch (error) {
+        actionStatus.textContent = error.message;
+        dismissButton.disabled = false;
+      }
+    });
+    dialog.querySelector('textarea')?.focus();
+  } catch (error) {
+    detail.textContent = `İleti açılamadı: ${error.message}`;
+  }
+}
+
+document.querySelector('#mailReviewClose')?.addEventListener('click', () => {
+  document.querySelector('#mailReviewDialog')?.close();
+});
+document.querySelector('#mailReviewDialog')?.addEventListener('click', (event) => {
+  if (event.target === event.currentTarget) event.currentTarget.close();  // arka plana tıklama kapatır
+});
+
 async function refreshMailRequestHistory() {
   const target = document.querySelector('#mailRequestHistory');
   if (!target) return;
@@ -372,198 +532,46 @@ async function refreshMailRequestHistory() {
         throw new Error('Talep geçmişinde geçersiz e-posta kaydı var.');
       }
       const card = document.createElement('article');
-      card.className = 'mail-request-card';
-      const fields = document.createElement('div');
-      fields.className = 'mail-request-fields';
-      const subject = document.createElement('div');
-      subject.className = 'mail-request-field';
-      const subjectLabel = document.createElement('span');
-      subjectLabel.className = 'mail-request-label';
-      subjectLabel.textContent = 'Konu';
-      const subjectValue = document.createElement('strong');
-      subjectValue.className = 'mail-request-subject';
-      subjectValue.textContent = request.subject || 'Konu yok';
-      subject.append(subjectLabel, subjectValue);
-      const sender = document.createElement('div');
-      sender.className = 'mail-request-field';
-      const senderLabel = document.createElement('span');
-      senderLabel.className = 'mail-request-label';
-      senderLabel.textContent = 'Gönderen';
-      const senderValue = document.createElement('span');
-      senderValue.className = 'mail-request-sender';
-      senderValue.textContent = request.fromName
-        ? `${request.fromName} · ${request.fromEmail || ''}`
-        : request.fromEmail || 'Bilinmiyor';
-      sender.append(senderLabel, senderValue);
-      fields.append(subject, sender);
+      card.className = 'mail-row';
+      card.dataset.status = request.status || 'UNKNOWN';
       const status = document.createElement('span');
       status.className = 'mail-request-status';
       status.dataset.status = request.status || 'UNKNOWN';
-      status.textContent =
-        statusLabels[request.status] || request.status || 'Bilinmiyor';
+      status.textContent = statusLabels[request.status] || request.status || 'Bilinmiyor';
       if (request.status === 'NEEDS_REVIEW' && !request.reviewAvailable) {
-        status.textContent = 'İnceleme gerekli · içerik yok';
+        status.textContent = 'İnceleme · içerik yok';
       }
-      card.append(fields, status);
+      const fields = document.createElement('div');
+      fields.className = 'mail-row-main';
+      const subjectValue = document.createElement('strong');
+      subjectValue.className = 'mail-row-subject';
+      subjectValue.textContent = request.subject || 'Konu yok';
+      subjectValue.title = request.subject || '';
+      const senderValue = document.createElement('span');
+      senderValue.className = 'mail-row-sender';
+      senderValue.textContent = request.fromName
+        ? `${request.fromName} · ${request.fromEmail || ''}`
+        : request.fromEmail || 'Bilinmiyor';
+      senderValue.title = senderValue.textContent;
+      fields.append(subjectValue, senderValue);
+      const when = document.createElement('time');
+      when.className = 'mail-row-time';
+      const received = request.receivedAt ? new Date(request.receivedAt) : null;
+      when.textContent = received && !Number.isNaN(received.getTime())
+        ? received.toLocaleString('tr-TR', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'})
+        : '';
+      card.append(status, fields, when);
       if (request.status === 'NEEDS_REVIEW' && request.reviewAvailable) {
         const review = document.createElement('button');
         review.type = 'button';
+        review.className = 'mail-row-action';
         review.textContent = 'İncele';
-        const detail = document.createElement('div');
-        detail.className = 'mail-review-detail';
-        detail.hidden = true;
-        let detailLoaded = false;
-        review.addEventListener('click', async () => {
-          detail.hidden = !detail.hidden;
-          if (detail.hidden || detailLoaded) return;
-          review.disabled = true;
-          detail.textContent = 'İleti yükleniyor...';
-          try {
-            const detailResponse = await fetch(
-              `/api/v1/gmail/requests/${encodeURIComponent(request.messageId)}`
-            );
-            const detailData = await detailResponse.json();
-            if (!detailResponse.ok) {
-              throw new Error(
-                detailData.detail || 'İleti ayrıntısı alınamadı.'
-              );
-            }
-            detail.replaceChildren();
-            const reviewReasons = {
-              unsafe_thread_recipients_require_review:
-                'Gönderen kurum içi olarak doğrulandı; ancak önceki sürüm Nora’nın adresi veya konuşmadaki alıcıları doğrulayamadığı için otomatik yanıtı durdurdu. Bu, gönderenin güvensiz olduğu anlamına gelmez.',
-              nora_address_unverified:
-                'Gönderen kurum içi olarak doğrulandı; ancak Nora’nın alıcı adresi Gmail tarafından doğrulanamadığı için otomatik yanıt durduruldu.',
-              external_current_recipient:
-                'İletinin To/Cc alanında kurum dışı bir alıcı bulundu. Dış alıcıya otomatik yanıt gönderilmedi.',
-              external_thread_participant:
-                'Konuşmanın önceki iletilerinde kurum dışı bir katılımcı bulundu. Otomatik yanıt durduruldu.',
-              current_recipient_header_unreadable:
-                'Gelen iletinin To/Cc alıcı bilgileri okunamadı; otomatik yanıt durduruldu.',
-              thread_history_header_unreadable:
-                'Önceki iletilerin alıcı bilgileri doğrulanamadı; otomatik yanıt durduruldu.',
-              thread_participants_unverified:
-                'Grup konuşmasının tüm alıcıları doğrulanamadı. Güvenli olmadığı için Tümünü Yanıtla yapılmadı.',
-              group_thread_history_unavailable:
-                'Grup konuşmasının geçmişi doğrulanamadığı için alıcı listesi teyit edilemedi; otomatik yanıt durduruldu.',
-              sender_not_internal:
-                'Gönderen izinli kurum içi adreslerden biri olarak doğrulanamadı.',
-              sender_is_nora:
-                'İleti Nora’nın kendi adreslerinden birinden gelmiş görünüyor; otomatik yanıt durduruldu.',
-              escalated_for_review:
-                'İstek yönetici incelemesine yönlendirildi.',
-              sender_mismatch:
-                'Gönderen bilgisi doğrulanamadı.',
-              missing_message_body:
-                'İleti gövdesi alınamadı.'
-            };
-            const reason = document.createElement('p');
-            reason.textContent =
-              `İnceleme nedeni: ${reviewReasons[detailData.outcome] || 'Ek doğrulama gerekiyor.'}`;
-            const senderLine = document.createElement('p');
-            senderLine.textContent =
-              `Gönderen: ${detailData.fromName || ''} ` +
-              `<${detailData.fromEmail}> · ` +
-              `${new Date(detailData.receivedAt).toLocaleString()}`;
-            const subjectLine = document.createElement('p');
-            subjectLine.textContent = `Konu: ${detailData.subject}`;
-            const body = document.createElement('div');
-            body.className = 'mail-review-body';
-            body.textContent = detailData.body;
-            detail.append(reason, senderLine, subjectLine, body);
-
-            const form = document.createElement('form');
-            form.className = 'mail-review-form';
-            const replySubject = document.createElement('input');
-            replySubject.maxLength = 255;
-            replySubject.required = true;
-            replySubject.setAttribute('aria-label', 'Yanıt konusu');
-            replySubject.value = /^re\s*:/i.test(detailData.subject || '')
-              ? detailData.subject
-              : `Re: ${detailData.subject || ''}`;
-            const replyBody = document.createElement('textarea');
-            replyBody.rows = 4;
-            replyBody.maxLength = 6000;
-            replyBody.required = true;
-            replyBody.placeholder = 'Göndericiye yanıtınızı yazın';
-            replyBody.setAttribute('aria-label', 'Yanıt metni');
-            const actions = document.createElement('div');
-            actions.className = 'mail-review-actions';
-            const draftButton = document.createElement('button');
-            draftButton.type = 'submit';
-            draftButton.textContent = 'Yanıtla';
-            const dismissButton = document.createElement('button');
-            dismissButton.type = 'button';
-            dismissButton.textContent = 'İletiyi yoksay';
-            const actionStatus = document.createElement('span');
-            actionStatus.className = 'email-status';
-            actions.append(draftButton, dismissButton, actionStatus);
-            form.append(replySubject, replyBody, actions);
-            detail.appendChild(form);
-            form.addEventListener('submit', async event => {
-              event.preventDefault();
-              draftButton.disabled = true;
-              actionStatus.textContent = 'Yanıt gönderiliyor...';
-              try {
-                const draftResponse = await fetch(
-                  `/api/v1/gmail/requests/${encodeURIComponent(request.messageId)}/reply`,
-                  {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({
-                      subject: replySubject.value,
-                      body: replyBody.value
-                    })
-                  }
-                );
-                const draftData = await draftResponse.json();
-                if (!draftResponse.ok) {
-                  throw new Error(
-                    draftData.detail || 'Yanıt gönderilemedi.'
-                  );
-                }
-                actionStatus.textContent = 'Yanıt gönderildi.';
-                await Promise.all([
-                  refreshMailRequestHistory(),
-                  refreshScheduledMailDrafts()
-                ]);
-              } catch (error) {
-                actionStatus.textContent = error.message;
-                draftButton.disabled = false;
-              }
-            });
-            dismissButton.addEventListener('click', async () => {
-              if (!confirm('Bu ileti yoksayılsın mı?')) return;
-              dismissButton.disabled = true;
-              try {
-                const dismissResponse = await fetch(
-                  `/api/v1/gmail/requests/${encodeURIComponent(request.messageId)}/dismiss`,
-                  {method: 'POST'}
-                );
-                const dismissData = await dismissResponse.json();
-                if (!dismissResponse.ok) {
-                  throw new Error(
-                    dismissData.detail || 'İleti yoksayılamadı.'
-                  );
-                }
-                await refreshMailRequestHistory();
-              } catch (error) {
-                actionStatus.textContent = error.message;
-                dismissButton.disabled = false;
-              }
-            });
-            detailLoaded = true;
-          } catch (error) {
-            detail.textContent = `İleti açılamadı: ${error.message}`;
-          } finally {
-            review.disabled = false;
-          }
-        });
-        card.append(review, detail);
+        review.addEventListener('click', () => openMailReview(request, review));
+        card.appendChild(review);
       }
       if (request.status === 'FAILED' && request.nextProcessAt) {
         const retry = document.createElement('span');
-        retry.className = 'mail-request-sender';
+        retry.className = 'mail-row-sender';
         retry.textContent =
           `Yeniden deneme: ${new Date(request.nextProcessAt).toLocaleTimeString()}`;
         fields.appendChild(retry);
@@ -967,7 +975,7 @@ function renderAiApiRequests(calls) {
   table.className = 'ai-api-request-table';
   const head = document.createElement('thead');
   const headerRow = document.createElement('tr');
-  for (const label of ['Saat / tarih', 'Model', 'Girdi t', 'Çıktı t', 'Toplam t']) {
+  for (const label of ['Saat', 'Model', 'Girdi', 'Çıktı', 'Toplam']) {
     const header = document.createElement('th');
     header.scope = 'col';
     header.textContent = label;
@@ -986,8 +994,11 @@ function renderAiApiRequests(calls) {
     if (Number.isFinite(timestamp)) {
       const date = new Date(timestamp * 1000);
       timeValue.dateTime = date.toISOString();
-      timeValue.textContent =
-        `${date.toLocaleTimeString('tr-TR')} ${date.toLocaleDateString('tr-TR')}`;
+      const today = date.toDateString() === new Date().toDateString();
+      timeValue.textContent = today
+        ? date.toLocaleTimeString('tr-TR')
+        : date.toLocaleString('tr-TR', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'});
+      timeValue.title = date.toLocaleString('tr-TR');
     } else {
       timeValue.textContent = 'Zaman bilgisi yok';
     }
@@ -999,7 +1010,10 @@ function renderAiApiRequests(calls) {
       : call.provider === 'gemini'
         ? 'Gemini'
         : 'AI';
-    model.textContent = `${provider} · ${call.model || 'Model bilgisi yok'}`;
+    const shortModel = String(call.model || 'Model bilgisi yok').replace(/^(gemini|claude)-/, '');
+    model.textContent = shortModel;
+    model.title = `${provider} · ${call.model || ''}`;
+    model.dataset.provider = call.provider || 'ai';
     row.appendChild(model);
     for (const value of [call.inputTokens, call.outputTokens, call.tokens]) {
       const cell = document.createElement('td');
@@ -2635,11 +2649,26 @@ function createProgressMessage() {
   };
 }
 
+// Enter gönderir, Shift+Enter yeni satır; kutu yazdıkça büyür (en çok ~8 satır).
+const INPUT_MAX_HEIGHT = 180;
+function resizeInput() {
+  input.style.height = 'auto';
+  input.style.height = `${Math.min(input.scrollHeight, INPUT_MAX_HEIGHT)}px`;
+  input.style.overflowY = input.scrollHeight > INPUT_MAX_HEIGHT ? 'auto' : 'hidden';
+}
+input.addEventListener('input', resizeInput);
+input.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+  event.preventDefault();
+  form.requestSubmit();
+});
+
 form.addEventListener('submit', async event => {
   event.preventDefault();
   const message = input.value.trim();
   if (!message) return;
   input.value = '';
+  resizeInput();
   userScrolledUp = false;
   const submit = form.querySelector('button');
   submit.disabled = true;
@@ -2823,6 +2852,7 @@ async function renderWelcome() {
         chip.textContent = table.briefings ? `${table.name} · ${table.briefings} not` : table.name;
         chip.addEventListener('click', () => {
           input.value = `${table.name} tablosunu tanıtmak istiyorum`;
+          resizeInput();
           form.requestSubmit();
         });
         chips.appendChild(chip);
@@ -2858,6 +2888,7 @@ function renderWelcomeSuggestions(box, data) {
       chip.title = 'Kutuya yaz; düzenleyip gönderin';
       chip.addEventListener('click', () => {
         input.value = text;
+        resizeInput();
         input.focus();
         input.setSelectionRange(text.length, text.length);
         input.dispatchEvent(new Event('input', {bubbles: true}));

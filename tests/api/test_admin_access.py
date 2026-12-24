@@ -301,7 +301,7 @@ class AdminAccessTests(unittest.TestCase):
             page.text.index("Son 50 AI API isteği"),
         )
         self.assertIn('id="operationActivityFeed"', page.text)
-        self.assertIn("Sistem hareketleri ve canlı akış", page.text)
+        self.assertIn("Nora'nın zihni", page.text)
         self.assertIn("id=\"mailDraftCard\"", page.text)
         self.assertIn('id="adminPlanForm"', page.text)
         self.assertIn('id="adminSheetForm"', page.text)

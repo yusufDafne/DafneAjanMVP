@@ -31,6 +31,8 @@ _CAPABILITY_GAP = re.compile(
 _USAGE_COLUMNS = (
     ("model", "TEXT"), ("input_tokens", "INTEGER"), ("output_tokens", "INTEGER"),
     ("cached_tokens", "INTEGER"), ("duration_ms", "INTEGER"), ("model_calls", "INTEGER"),
+    ("user_id", "INTEGER"), ("channel", "TEXT"),  # Kök 01 kişi kaydı; web | eval (canlı bakışta kimlik)
+    ("device_tag", "TEXT"),  # tanınmayan cihazları ayırmak için LAN adresinin tek yönlü kısa özeti
 )
 _STEP_SIGNALS = {
     "no_data_read_retry": "nudge_data_read",
@@ -66,6 +68,13 @@ def extract_signals(trace: list[dict], answer: str) -> dict:
            for item in trace if isinstance(item, dict) and item.get("step") == "error"):
         signals.add("step_limit")
     return {"steps": steps, "tools": [t for t in tools if t], "toolErrors": tool_errors, "signals": sorted(signals)}
+
+
+def device_tag(client_ip: str | None) -> str | None:
+    """Kimlik değil ayrım: aynı cihaz hep aynı 4 haneli etiketi alır; adres geri çıkarılamaz."""
+    if not client_ip:
+        return None
+    return hashlib.sha256(f"nora-device:{client_ip}".encode("utf-8")).hexdigest()[:4].upper()
 
 
 def session_hash(session_id: str) -> str:
@@ -108,7 +117,8 @@ class TurnSignalStore:
                         connection.execute(f"ALTER TABLE chat_turn_signals ADD COLUMN {column} {kind}")
 
     def record(self, session_id: str, *, admin: bool, message: str, trace: list[dict], answer: str,
-               now: float | None = None, usage: dict | None = None) -> dict:
+               now: float | None = None, usage: dict | None = None, user_id: int | None = None,
+               channel: str = "web", device_tag: str | None = None) -> dict:
         extracted = extract_signals(trace, answer)
         now = time.time() if now is None else now
         usage = usage or {}
@@ -119,7 +129,8 @@ class TurnSignalStore:
                 cursor = connection.execute(
                     "INSERT INTO chat_turn_signals (session_hash, created_at, admin, tools_json, "
                     "tool_errors_json, signals_json, need_label, model, input_tokens, output_tokens, "
-                    "cached_tokens, duration_ms, model_calls) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "cached_tokens, duration_ms, model_calls, user_id, channel, device_tag)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         session_hash(session_id),
                         now,
@@ -134,6 +145,9 @@ class TurnSignalStore:
                         usage.get("cachedTokens"),
                         duration_ms,
                         usage.get("modelCalls"),
+                        user_id,
+                        channel,
+                        device_tag,
                     ),
                 )
                 extracted["id"] = cursor.lastrowid

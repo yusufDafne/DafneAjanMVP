@@ -475,6 +475,29 @@ class AIModelRouterTests(unittest.TestCase):
             sent = seen[-1][1][0].parts[0].thought_signature
             self.assertEqual(sent, b"skip_thought_signature_validator")
 
+    def test_sdk_timeout_moves_to_next_gemini_model_and_reads_as_ai_busy(self):
+        # 2026-12-24: google-genai 3.x httpx2 kullanıyor; zaman aşımı yedek modele geçmeden turu düşürüyordu.
+        import httpx2
+        from nora.platform import degradation
+
+        with tempfile.TemporaryDirectory() as temporary:
+            router, _, _, _ = self.make_router(Path(temporary) / "p.sqlite3")
+
+            def fake(model, contents, config):
+                if model == "gemini-a":
+                    raise httpx2.ReadTimeout("The read operation timed out")
+                return "ok"
+
+            router._generate_gemini = fake
+            with self.patch_provider_keys("g-key", ("gemini-a", "gemini-b")):
+                router.settings_store.save_gemini_settings(True, ["gemini-a", "gemini-b"])
+                result = router.generate_content(
+                    client=None, contents=[Content(role="user", parts=[Part(text="merhaba")])],
+                    config=object(), complexity="standard", model_name="gemini-a",
+                )
+        self.assertEqual(result, ("ok", "gemini-b"))
+        self.assertEqual(degradation.classify(httpx2.ReadTimeout("timed out")), "ai_busy")
+
     def test_only_enabled_claude_family_handles_both_complexity_levels(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "providers.sqlite3"

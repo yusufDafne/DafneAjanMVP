@@ -16,7 +16,7 @@ from nora.modules.administration.admin_access import (
 from nora.modules.administration.people_store import PeopleStore
 from nora.modules.conversations.agent_engine import sanitize_public_answer
 from nora.modules.conversations.table_briefings import welcome_payload
-from nora.modules.conversations.turn_signals import TurnSignalStore
+from nora.modules.conversations.turn_signals import TurnSignalStore, device_tag
 
 
 router = APIRouter()
@@ -101,6 +101,7 @@ async def chat(
             admin_user=is_admin,
             user=user,
             eval_mode=eval_mode,
+            device=None if eval_mode else device_tag(client_ip),
         )
     finally:
         client_ip_context.reset(context_token)

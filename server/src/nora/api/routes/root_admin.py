@@ -11,6 +11,7 @@ from nora.modules.administration.people_store import PeopleStore
 from nora.modules.catalog.catalog import CatalogStore
 from nora.modules.catalog.schema_hypotheses import HypothesisStore
 from nora.modules.catalog.schema_store import SchemaStore
+from nora.modules.conversations import mind_feed
 from nora.modules.knowledge.kb_store import KnowledgeBaseStore
 from nora.modules.knowledge.meeting_decisions import MeetingStore
 from nora.modules.monitoring.shared_files import SharedFileStore
@@ -316,3 +317,11 @@ async def ai_log_keep(payload: dict = Body(...), services: AppServices = Depends
         raise HTTPException(status_code=422, detail="runId gerekli")
     log_retention.keep_run(run_id, _db(services))
     return {"kept": run_id}
+
+
+# --- Canlı bakış: Nora'nın zihni (iç diyalog + kullanıcı konuşmaları; maskeli) ---
+@router.get("/mind")
+async def mind(view: str = "thinking", runs: int = 12, services: AppServices = Depends(get_services)):
+    if view == "conversations":
+        return {"turns": mind_feed.conversation_turns(_db(services), limit=max(1, min(runs * 3, 60)))}
+    return mind_feed.thinking_turns(_db(services), limit=max(1, min(runs * 2, 40)))

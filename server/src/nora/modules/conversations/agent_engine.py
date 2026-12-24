@@ -2928,6 +2928,9 @@ class AgentEngine:
                     trace=self.last_trace,
                     answer=answer,
                     usage=getattr(self, "_turn_usage", None),
+                    user_id=(getattr(self, "_chat_user", None) or {}).get("id"),
+                    channel="eval" if getattr(self, "_chat_eval", False) else "web",
+                    device_tag=getattr(self, "_chat_device", None),
                 )
                 turn_id = turn["id"]
             except Exception:
@@ -2989,6 +2992,7 @@ class AgentEngine:
         email_message_id: str | None = None,
         user: dict | None = None,
         eval_mode: bool = False,
+        device: str | None = None,
     ) -> dict:
         session_id = session_id.strip() if session_id else ""
         session_id = session_id or secrets.token_urlsafe(24)
@@ -3001,6 +3005,8 @@ class AgentEngine:
         self._chat_admin_user = admin_user
         self._chat_email_mode = email_mode
         self._chat_user = user  # Kök 01: kişi kaydı (None = tanınmayan)
+        self._chat_eval = eval_mode
+        self._chat_device = device
         self._chat_injection = False  # Kök 10: bu turda dış içerikte talimat kalıbı görüldü mü
         if eval_mode:  # Kök 08: değerlendirme koşusu kalıcı hafıza okumaz/yazmaz
             memory_key = None

@@ -7,7 +7,15 @@ from typing import Any
 
 from anthropic import Anthropic
 from google.genai.errors import APIError as GeminiAPIError
-from httpx import TransportError
+import httpx
+
+try:  # google-genai 3.x kendi HTTP katmanını (httpx2) kullanıyor; hataları httpx sınıfı değil (2026-12-24)
+    import httpx2
+except ImportError:
+    httpx2 = None
+
+# Zaman aşımı ve bağlantı hataları geçicidir: sıradaki modele geçilir.
+TRANSPORT_ERRORS = (httpx.TransportError,) + ((httpx2.TransportError,) if httpx2 else ())
 
 from nora.adapters.claude.messages import Content
 from nora.adapters.claude.model_router import ClaudeModelRouter
@@ -326,7 +334,7 @@ class AIModelRouter:
         for selected_model in models:
             try:
                 return self._generate_gemini(selected_model, contents, config), selected_model
-            except (GeminiAPIError, TransportError) as error:
+            except (GeminiAPIError, *TRANSPORT_ERRORS) as error:
                 if not self._is_retryable_gemini_error(error):
                     raise
                 last_error = error
@@ -374,7 +382,7 @@ class AIModelRouter:
         if model_name and self.model_provider(model_name) == "gemini":
             try:
                 return self._generate_gemini(model_name, contents, config), model_name
-            except (GeminiAPIError, TransportError) as error:
+            except (GeminiAPIError, *TRANSPORT_ERRORS) as error:
                 if not self._is_retryable_gemini_error(error):
                     raise
                 others = [
@@ -464,9 +472,9 @@ class AIModelRouter:
 
     @staticmethod
     def _is_retryable_gemini_error(
-        error: GeminiAPIError | TransportError,
+        error: Exception,
     ) -> bool:
-        if isinstance(error, TransportError):
+        if isinstance(error, TRANSPORT_ERRORS):
             return True
         return error.code in {404, 408, 429, 500, 502, 503, 504}
 

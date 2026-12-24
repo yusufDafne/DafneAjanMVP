@@ -31,7 +31,7 @@
         <div class="message welcome">Merhaba, size nasıl yardımcı olabilirim? Bir sistem kontrolü isteyin veya e-posta taslağı hazırlatın.</div>
       </div>
       <form id="form">
-        <input id="input" placeholder="Bir kontrol veya e-posta isteğinizi yazın..." autocomplete="off">
+        <textarea id="input" rows="1" placeholder="Bir kontrol veya e-posta isteğinizi yazın... (Shift+Enter: yeni satır)" autocomplete="off" aria-label="Mesaj"></textarea>
         <button type="submit">
           <span id="desktopMascot" aria-hidden="true">
             <img src="/static/agent-mascot.svg" alt="">
@@ -66,35 +66,64 @@
         <button id="refreshMailRequests" type="button">Listeyi yenile</button>
         <div id="mailRequestHistory" class="mail-request-list" aria-live="polite">Talep geçmişi yükleniyor...</div>
       </div>
-      <div data-col="2" class="card">
-        <h3>Sistem hareketleri ve canlı akış</h3>
-        <div class="operation-filters">
-          <select id="operationModeFilter" aria-label="Çalışma modu">
-            <option value="">Tüm modlar</option>
-            <option value="day">Mesai içi</option>
-            <option value="nightly">Gece</option>
-            <option value="background">Arka plan</option>
-            <option value="legacy_unknown">Geçmiş</option>
-          </select>
-          <input id="operationRunFilter" type="text" placeholder="İş kimliği" />
-          <input id="operationComponentFilter" type="text" placeholder="Bileşen" />
-          <select id="operationStatusFilter" aria-label="İşlem durumu">
-            <option value="">Tüm durumlar</option>
-            <option value="started">Başladı</option>
-            <option value="succeeded">Tamamlandı</option>
-            <option value="failed">Başarısız</option>
-            <option value="stopped">Durduruldu</option>
-          </select>
-          <input id="operationDateFilter" type="date" aria-label="Tarih" />
+      <div data-col="2" class="card mind-card" id="mindCard">
+        <div class="mind-head">
+          <h3>Nora'nın zihni</h3>
+          <span class="mind-pulse" id="mindPulse" data-state="idle" role="status" aria-live="polite">
+            <span class="mind-pulse-dot" aria-hidden="true"></span><span id="mindPulseText">Bağlanıyor…</span>
+          </span>
         </div>
-        <div id="sessionActivity" class="session-activity" aria-live="polite" hidden></div>
-        <div id="operationActivityFeed" class="operation-feed" aria-live="polite">
-          Sistem hareketleri yükleniyor...
+        <div class="mind-bar">
+          <div class="mind-tabs" role="tablist" aria-label="Canlı bakış görünümü">
+            <button type="button" role="tab" id="mindTabThinking" data-view="thinking" aria-controls="mindPanelThinking" aria-selected="true">Düşünme</button>
+            <button type="button" role="tab" id="mindTabConversations" data-view="conversations" aria-controls="mindPanelConversations" aria-selected="false" tabindex="-1">Konuşmalar</button>
+            <button type="button" role="tab" id="mindTabDetails" data-view="details" aria-controls="mindPanelDetails" aria-selected="false" tabindex="-1">Ayrıntılar</button>
+          </div>
+          <button type="button" class="mind-live-toggle" id="mindLiveToggle" aria-pressed="true">Canlı</button>
         </div>
-        <details class="management-disclosure">
-          <summary>Canlı düşünce ve araç akışı (son sohbet)</summary>
-          <div id="trace">Henüz işlem yok.</div>
-        </details>
+        <div class="mind-panel" role="tabpanel" id="mindPanelThinking" aria-labelledby="mindTabThinking">
+          <ul class="mind-legend" aria-label="Renkler">
+            <li data-role="user">Kişi ya da cihaz (her biri kendi tonunda)</li>
+            <li data-role="control">Nora → AI</li>
+            <li data-role="thought">AI düşüncesi</li>
+            <li data-role="tool_call">Araç</li>
+            <li data-role="tool_result">Araç sonucu</li>
+            <li data-role="ai_text">Nora</li>
+          </ul>
+          <div id="mindThinking" class="mind-stream">Açılınca yüklenir.</div>
+        </div>
+        <div class="mind-panel" role="tabpanel" id="mindPanelConversations" aria-labelledby="mindTabConversations" hidden>
+          <div id="mindConversations" class="mind-stream">Açılınca yüklenir.</div>
+        </div>
+        <div class="mind-panel" role="tabpanel" id="mindPanelDetails" aria-labelledby="mindTabDetails" hidden>
+            <div class="operation-filters">
+              <select id="operationModeFilter" aria-label="Çalışma modu">
+                <option value="">Tüm modlar</option>
+                <option value="day">Mesai içi</option>
+                <option value="nightly">Gece</option>
+                <option value="background">Arka plan</option>
+                <option value="legacy_unknown">Geçmiş</option>
+              </select>
+              <input id="operationRunFilter" type="text" placeholder="İş kimliği" />
+              <input id="operationComponentFilter" type="text" placeholder="Bileşen" />
+              <select id="operationStatusFilter" aria-label="İşlem durumu">
+                <option value="">Tüm durumlar</option>
+                <option value="started">Başladı</option>
+                <option value="succeeded">Tamamlandı</option>
+                <option value="failed">Başarısız</option>
+                <option value="stopped">Durduruldu</option>
+              </select>
+              <input id="operationDateFilter" type="date" aria-label="Tarih" />
+            </div>
+            <div id="sessionActivity" class="session-activity" aria-live="polite" hidden></div>
+            <div id="operationActivityFeed" class="operation-feed" aria-live="polite">
+              Sistem hareketleri yükleniyor...
+            </div>
+          <details class="management-disclosure">
+            <summary>Son sohbetin ham izi (JSON)</summary>
+            <div id="trace">Henüz işlem yok.</div>
+          </details>
+        </div>
       </div>
       <div data-col="0" class="card ai-usage-card">
         <h3>Son 24 saat AI kullanımı</h3>
@@ -183,7 +212,7 @@
       </div>
       <div data-col="0" class="card" id="aiProviderCard">
         <h3>AI sağlayıcıları ve modeller</h3>
-        <p>Açık olan modeller istek türüne ve çalışma zamanına göre aşağıdaki kurallarla seçilir.</p>
+        <p class="usage-note">Açık modeller istek türüne ve saate göre aşağıdaki kurallarla seçilir.</p>
         <fieldset>
           <legend>Claude modelleri</legend>
           <div id="claudeModelChoices">Model ayarları yükleniyor...</div>
@@ -429,7 +458,15 @@
     </aside>
     <!-- ADMIN_PANEL_END -->
   </main>
+  <dialog id="mailReviewDialog" class="review-dialog" aria-labelledby="mailReviewTitle">
+    <div class="review-dialog-head">
+      <h3 id="mailReviewTitle">İleti incelemesi</h3>
+      <button type="button" class="dialog-close" id="mailReviewClose" aria-label="Kapat">Kapat</button>
+    </div>
+    <div id="mailReviewContent" class="review-dialog-body">Yükleniyor…</div>
+  </dialog>
   <script src="/static/app.js"></script>
+  <script src="/static/mind.js"></script>
   <script src="/static/root_admin.js"></script>
 </body>
 </html>
