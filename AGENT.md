@@ -1,6 +1,6 @@
 # AGENT.md — Nora (Dafne kurumsal ajanı) · kök rehber
 
-> Son doğrulama: 2026-12-08 · Sınıf: L · Test durumu: `pytest tests` 440 geçti (2026-12-23); `npm test` (gas_project) 82 geçti (2026-12-23)
+> Son doğrulama: 2026-12-08 · Sınıf: L · Test durumu: `pytest tests` 498 geçti (2026-12-25); `npm test` (gas_project) 82 geçti (2026-12-23)
 > Kök dizin adı `AGENT_workspace` (eski ad `kurumsal-ajan-mvp`; README'de hâlâ geçer, bkz. R15). GitHub: `yusufDafne/DafneAjanMVP`, dal `main`.
 
 Bu dosya tüm repo için geçerlidir; alt dizinlerin `AGENT.md` dosyaları buna **ek**tir (yalnızca o dizinde çalışırken oku). Okuyucular: (1) bu repoya ilk kez gelen model, (2) operatör, (3) gelecekteki geliştirme oturumları. **Kod ve testler doğrudur**; belge çelişirse belgeyi düzelt ve günlüğe yaz. Doğrulanmayan bilgi `(doğrulanmadı)`, çıkarım `(varsayım)`, operatörden gelen `(operatör kararı, tarih)` etiketiyle yazılır.
@@ -89,7 +89,7 @@ Bu dosya tüm repo için geçerlidir; alt dizinlerin `AGENT.md` dosyaları buna 
 `NORA_PILOT_MODE=0` dört istisnayı birlikte kapatır: erişim kontrolü yalnızca kayıtlı kimlikle, dış e-posta özetsiz incelemeye, tur etiketi tutulmaz, kayıtsız/kapsamsız kullanıcı veri cevabı almaz. Pilot sonu ön koşulları `policy.pilot_end_prerequisites` (Kök 10): kapsamı tanımlı en az bir kullanıcı ve AI kayıt saklamanın açık olması. Tablodaki istisna kimlikleri `PILOT_RELAXATIONS` ile test edilerek eşleşir (`tests/integrations/test_policy.py`). Sohbet araç sunumu `policy.allowed_tools` ile tek yerden süzülür (admin araçları, kapsam, enjeksiyon şüphesinde gönderim araçları); `agent_engine.py`'deki eski `public_user`/`admin_user` dalları ek koruma olarak kalır.
 
 **Tablo gerçeği (operatör kararı, 2026-12-08)**
-- Tablolar çoğunlukla son kullanıcıya göre tasarlandı: başlıksız sayfalar, geçici/raporlama sayfaları, C3 gibi bir hücreden başlayan tablolar olağandır. `headerCompleteness`/`incompleteHeaderTabs` hata veya kalite sinyali **değildir**; keşif, profil ve fikir üretimi bu yapıya dirençli olmalı, başlık eksikliğini düzeltilecek sorun olarak üretmemelidir. Kod tarafı uygulaması **bir sonraki ajan geliştirme seansındadır** (yapılmadı; bkz. Geliştirme notları).
+- Tablolar çoğunlukla son kullanıcıya göre tasarlandı: başlıksız sayfalar, geçici/raporlama sayfaları, C3 gibi bir hücreden başlayan tablolar olağandır. `headerCompleteness`/`incompleteHeaderTabs` hata veya kalite sinyali **değildir**; keşif, profil ve fikir üretimi bu yapıya dirençli olmalı, başlık eksikliğini düzeltilecek sorun olarak üretmemelidir. Kod tarafı uygulandı: fikir üreticisi istemi başlık tamamlama/standardizasyon önermez (`agent_engine.generate_development_idea`). Keşif işi eksik başlığı hata saymaz, `completed_with_errors` durumuna etki etmez (2026-12-25, CAKISMALAR Ç7). Admin özetinde bu sekmeler "serbest yapılı sekme" diye geçer. Keşif önerisinin odak maddesi ("eksik başlıklı sekmelerin amacını belirsizliğiyle not et") düzeltme değil, not önerisidir.
 
 **İçe aktarılan sekmeler (operatör kararı, 2026-12-22)**
 - Bazı tablolar başka tablolardan sayfaları IMPORTRANGE ile (bazen filtreli) çekip işler; örn. DB_INTERIMPAYMENTS `financedata`. Sistem bunu okurken ve kendini geliştirirken bilmeli: kopya sekme orijinalin alt kümesi olabilir, "kayıt yok" kesin değildir, orijinal kayıtlıysa orijinal sorgulanır, kopya+orijinal birlikte toplanmaz. GAS `sheets.metadata` ve `sheets.table.describe` sekmenin ilk 10×26 hücresindeki ilk IMPORTRANGE formülünden `importedFrom` {cell, sourceId, range, filtered, wrappers, scope: whole_tab|partial|unknown} döndürür (formül metni dönmez; `partial` = yalnızca bazı sütunlar, ör. IdariKadro kişi listesi); `admin_registry._clean_imported_from` önbelleğe alır, `find_registered_sources` kayıtlı orijinali `sourceRegisteredAs` ile adlandırır. Dolaylı içe aktarma (başka sekme üzerinden, `{A;B}`) görünmez: hint + `CAPABILITIES_GAS.md` + `ajan-gelistir` hâlâ gerekli. Önbellek metadata yenilenene kadar alanı taşımaz.
@@ -101,7 +101,11 @@ Bu dosya tüm repo için geçerlidir; alt dizinlerin `AGENT.md` dosyaları buna 
 - Commit/push yalnızca kullanıcı isterse. İstenirse mesajı **Türkçe**, kısa, oturumu özetleyen yaz (aşama 0–3 commit'i `e82165b` İngilizce yazıldı; kural Türkçe). `.githooks/post-commit` upstream varsa **otomatik push** eder (uzak: GitHub `origin`). `.env.example` değişiklikleri commit edilmez (R1). GAS dağıtımı bu kuralın istisnasıdır.
 - Bakım kalıcı manuel kip veya zaman aralığı olabilir; normal kullanıcı `503` + bakım mesajı alır, admin sohbeti açık kalır. Bakım Python sürecini kapatmak değildir.
 - Dil: kod adları ve yorumlar Türkçe; tanımlayıcılar olduğu gibi kalır.
-- **Önce ölç, sonra değiştir (2026-12-23):** prompt, model/yönlendirme, sohbet aracı veya GAS davranışı değişikliğinden önce `scripts/replay_chat_regressions.py` bir koşu alır (koşu kimliği `regression_runs`'a yazılır); değişiklik canlıya alınınca `--baseline <id>` ile karşılaştırılır. Yeni kırılma varsa değişiklik geri alınır ya da gerekçesi değişiklik günlüğüne yazılır. Set admin panelindeki "Gerileme seti" kartından gece adaylarıyla büyür (`workspace/eval/`, commit edilmez).
+- **Önce ölç, sonra değiştir (2026-12-23; ölçüm zamanı operatör kararıyla 2026-12-25'te değişti):** prompt, model/yönlendirme, sohbet aracı veya GAS davranışı değişikliği ölçülmeden kalıcı sayılmaz. **Canlı tam koşu gece yapılır**, gündüz koşulmaz (12 vaka × 2 tekrar ≈ 8 dk).
+  - Gündüz: pytest yeşil olmalı; gerekirse yalnızca etkilenen vakalar 1 tekrarla koşulur.
+  - Gece: `scripts/replay_chat_regressions.py` tam koşusu, bir önceki koşu `--baseline <id>` olarak (koşu kimliği `regression_runs`'a yazılır).
+  - Faz Ö (`AgentPlans/kok-13-genisletilebilir-hafiza.md` §7) uygulanana kadar gece koşusu elle başlatılır. Sonra `nightly_eval` işi bayraklı A/B ile kendisi koşar.
+  - Yeni kırılma varsa değişiklik geri alınır ya da gerekçesi değişiklik günlüğüne yazılır. Set admin panelindeki "Gerileme seti" kartından gece adaylarıyla büyür (`workspace/eval/`, commit edilmez).
 
 **GAS geliştirme ve dağıtım (operatör, 2026-12-04)**
 - `gas_project/` ajanın kendi optimizasyon alanıdır. Agentic oturumlarda GAS kodunu geliştirebilir, `npm test` çalıştırabilir ve `deploy.ps1` ile **mevcut** deployment'ı ayrıca onay istemeden güncelleyebilirsin. Dışında: yeni deployment, script/deployment ID değişikliği, script property ayarı. clasp oturumu ve hesap kullanımı: `gas_project/AGENT.md`.
@@ -198,7 +202,7 @@ Aşağıdaki "reçeteler" gerçek kodu izler. Her satırdaki **hepsi** birlikte 
 
 - [ ] **R1 sır döndürme** — yalnızca operatör yapabilir (script property). Ardından `.env.example` temizliği.
 - [ ] **R2 fikir dosyası adı uyumu** — seçenek A: `IDEA_FILE_PATTERN`'a `-adet(-N)?` ekle (store `add_idea` sıra hesabı ve `ID` biçimi buna göre test edilmeli); seçenek B: skill'i `-review` adına döndür. Uygulamadan önce `tests/planning/test_development_backlog.py` desenleri incelenmeli.
-- [ ] **Başlık-direnci** (operatör kararı 2026-12-08): `headerCompleteness`/`incompleteHeaderTabs` fikir üretimi bağlamından ve `quality_finding`/değerlendirme sinyallerinden çıkarılmalı; fikir promptlarına "başlık eksikliği hata değildir" kuralı eklenmeli; `merge_clusters.py` zaten bu ilkeyi küme açıklamasına yazıyor. Uygulama bir sonraki ajan geliştirme seansında.
+- [x] (2026-12-25 doğrulandı: fikir bağlamında başlık ölçüsü yok `IDEA_DISCOVERY_METRICS`, üretici istemi kuralı taşıyor, keşif durumu eksik başlığı hata saymıyor — CAKISMALAR Ç7) **Başlık-direnci** (operatör kararı 2026-12-08): `headerCompleteness`/`incompleteHeaderTabs` fikir üretimi bağlamından ve `quality_finding`/değerlendirme sinyallerinden çıkarılmalı; fikir promptlarına "başlık eksikliği hata değildir" kuralı eklenmeli; `merge_clusters.py` zaten bu ilkeyi küme açıklamasına yazıyor. Uygulama bir sonraki ajan geliştirme seansında.
 - [ ] **Araç kayıt defteri (R4)** — `puantaj_tools.py` şablonunu genelle: her araç (bildirim + işleyici + `public_user` kuralı + prompt) tek modülde, `chat()` yalnızca kayıt defterini dolaşsın. Davranış değişmeden, araç araç taşı; her adımda `tests/conversations` + `tests/api/test_puantaj_tools.py`.
 - [ ] **Aşama 4**: chat/mail'de `knowledge_notes` sorgusu. Not: `hint` ve `analysis:*` zaten kaynak aramasında geliyor (`_bounded_sheet_agent_context`); eksik olan serbest sorgu/derinlik katmanı (`relationships`, `quality_finding`) kullanımı. Aşama 5: MVP denemesi (migration temizliği tamam).
 - [x] **Proje denetimi + gece anomali bildirimi** (2026-12-21): `modules/reports/`, GAS `sheets.table.*`, `report_audit` işi, denetim kataloğu (veri). Açık: kişi kapsamı şimdilik kişi defterinden tahmin (operatör ayrıntıyı verecek); `izinSSID` kaynakları ve Projects kayıt defteri erişimi `AgentPlans/ErisimBekleyenSSID.md`'de bekleyebilir; admin paneline denetim kartı (UI) yok, uçlar var.
@@ -227,6 +231,20 @@ Aşağıdaki "reçeteler" gerçek kodu izler. Her satırdaki **hepsi** birlikte 
 - **Neden `matrixLayout` silinmez**: profil kullanmasa da sohbet ajanı tarih sütunu aralığı için kullanıyor.
 
 ## Değişiklik günlüğü
+- 2026-12-25 — **Çift gönderim ve sohbet zaman aşımı.**
+  - Olay: "kendini tanıt" sunucuya 21 sn arayla iki kez geldi. İlk istekte flash-lite 61 sn sonra `ReadTimeout` ile düştü, yedek model cevapladı (toplam ~70 sn). Kullanıcı ikinci cevabı gördü; ilki yalnızca canlı bakışta kaldı.
+  - Ölçüm (7 gün): sohbette 17 `ReadTimeout`, hepsi 60 sn. 25 sn'yi aşan başarılı flash-lite çağrıları ortalama 90 token üretmiş, yani takılma; normal p50 1,6 sn, p99 29 sn.
+  - Düzeltme: canlı sohbet turunda (`OPERATION_CONTEXT` = `chat-…`, `day`) Gemini çağrı süresi 30 sn (`model_adapter.call_timeout_ms`); arka plan ve e-posta 60 sn'de kaldı.
+  - Arayüz: cevap beklenirken Enter mesajı ikinci kez gönderiyordu (`requestSubmit` devre dışı düğmeyi görmez); artık engelli.
+  - pytest 499.
+- 2026-12-25 — **Açık çakışmalar kapatıldı (CAKISMALAR Ç3–Ç8).**
+  - Ç3: "Önce ölç" kuralı yeniden yazıldı (gündüz pytest ve etkilenen vakalar, tam koşu gece).
+  - Ç4: Kök 13 §7 model merdiveni yalnızca Gemini.
+  - Ç5: hiyerarşik araç seti için iki plana karşılıklı not.
+  - Ç6: README izleme saati koda çekildi (08–18, öğle arası hariç).
+  - Ç7: keşif işi eksik başlığı artık `completed_with_errors` saymıyor (`autonomous_discovery.py`), admin özeti "serbest yapılı sekme"; "Tablo gerçeği" ve "Başlık-direnci" notu güncellendi.
+  - Ç8: fikir dokümanındaki silinmiş plan bağlantısı düzeltildi; Kök 12 plan durum satırı güncellendi.
+  - pytest 498.
 - 2026-12-25 — **Çakışma kaydı ve doğrulayıcı düzeltmesi.**
   - **`CAKISMALAR.md`** (operatör: belge ve plan çakışmalarının sorumlu dosyası, her güncellemede ve fikirde danışılır).
     - İçerik: çözüm önceliği, makinece okunan "Bağlayıcı kararlar" (16 madde, kişi adı yok), çakışmalar Ç1–Ç8.

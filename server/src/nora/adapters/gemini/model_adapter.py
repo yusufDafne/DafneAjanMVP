@@ -5,9 +5,21 @@ from uuid import uuid4
 from nora.adapters.claude.messages import Content, FunctionCall, Part
 from nora.adapters.response_serialization import serialize_api_response
 from nora.platform.config import settings
+from nora.platform.operation_log import OPERATION_CONTEXT
 
 
 GEMINI_CALL_TIMEOUT_MS = 60_000
+# Canlı sohbette kullanıcı bekler: flash-lite normalde ~1,5 sn; 25 sn+ "başarılı" çağrılar ~90 token
+# üretiyordu, yani takılmaydı (2026-12-25: 61 sn ReadTimeout sonrası yedek → kullanıcı mesajı yeniden gönderdi).
+CHAT_CALL_TIMEOUT_MS = 30_000
+
+
+def call_timeout_ms() -> int:
+    """Canlı sohbet turunda 30 sn, arka plan ve e-posta işlerinde 60 sn."""
+    context = OPERATION_CONTEXT.get()
+    if context and str(context[0]).startswith("chat-") and context[1] == "day":
+        return CHAT_CALL_TIMEOUT_MS
+    return GEMINI_CALL_TIMEOUT_MS
 
 
 def normalize_model_name(name: str) -> str:
@@ -28,7 +40,7 @@ class GeminiModelAdapter:
             raise RuntimeError("google-genai package is not installed") from error
         # Plan 07: tek çağrı en çok 60 sn; aşılırsa httpx zaman aşımı yönlendiricide geçici hata sayılır
         # ve sıradaki modele geçilir (2026-12-23: yedek model 174 ve 264 sn askıda kaldı).
-        return genai.Client(api_key=settings.gemini_api_key, http_options={"timeout": GEMINI_CALL_TIMEOUT_MS})
+        return genai.Client(api_key=settings.gemini_api_key, http_options={"timeout": call_timeout_ms()})
 
     def list_models(self) -> list[dict[str, str]]:
         if not settings.gemini_model_ids:

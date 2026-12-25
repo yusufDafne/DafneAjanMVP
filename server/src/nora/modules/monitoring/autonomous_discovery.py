@@ -852,11 +852,11 @@ class AutonomousSheetDiscoveryWorker:
                     job["aiReviewStatus"] = "skipped_no_profile"
                 else:
                     job["aiReviewStatus"] = "not_run"
+                # Eksik başlık hata değildir (operatör kararı, 2026-12-08; CAKISMALAR Ç7): durumu etkilemez.
                 job["status"] = (
                     "completed_with_errors"
                     if (
                         job["failedSources"]
-                        or job["incompleteHeaderTabs"]
                         or job["inaccessibleTabs"]
                         or job["contextIdeaFailures"]
                         or job["aiReviewFailures"]

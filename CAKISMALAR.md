@@ -63,12 +63,7 @@ Nora'nın gece fikir üretimine ve değerlendirmesine girer.
 
 | No | Tarih | Nerede (A ↔ B) | Çakışma | Önerilen çözüm | Bekleyen |
 |---|---|---|---|---|---|
-| Ç3 | 2026-12-25 | AGENT.md "Önce ölç, sonra değiştir" (her değişiklikten önce canlı koşu) ↔ operatör kararı 2026-12-25 (canlı koşu geceye; Kök 13 §7) | Kural gündüz canlı koşu istiyor, yeni karar geceye alıyor. Faz Ö uygulanana kadar ara durum var. | Ara kural: gündüz pytest ve gerekirse etkilenen vakalar 1 tekrar; tam karşılaştırma gece. Faz Ö bitince AGENT.md kuralı yeniden yazılır. | Faz Ö uygulaması |
-| Ç4 | 2026-12-25 | `AgentPlans/kok-13-genisletilebilir-hafiza.md` §7 "model merdiveni: güçlüden zayıfa, limiti bol olanlar" ↔ "arka plan işleri yalnızca Gemini" (AGENT.md TL;DR, `platform/ai_preference.py`) | Gece değerlendirmesi arka plan işidir. Merdivene Claude girerse kural delinir; sohbet yolu ise panelden açılan Claude modellerini de kullanabiliyor. | Merdiven yalnızca Gemini modellerinden kurulur. Sohbet yolunun Claude ile ölçülmesi istenirse operatör ayrıca karar verir. | Faz Ö tasarımı (operatöre sorulacak) |
-| Ç5 | 2026-12-25 | `~/.claude/plans/compressed-pondering-milner-…md` Faz 4 (hiyerarşik araç seti) ↔ Kök 13 §7 (araç listesi ile istek sayısı A/B) | Aynı konu iki planda var; biri değişince öteki eskiyebilir. | Tasarım Faz 4'te, ölçüm ve karar Kök 13 §7'de kalır; Faz 4 uygulanırken ölçüm §7'den yapılır. | — (kural olarak kayıtlı, uygulamada izlenir) |
-| Ç6 | 2026-12-08 | README "09:00–18:00 izleme" ↔ kod (08–18, öğle arası hariç) | `directives/AGENT.md`'de "hâlâ açık" diye duruyor. | README satırı koda çekilir. | Belge düzeltmesi |
-| Ç7 | 2026-12-25 | AGENT.md "Tablo gerçeği": "kod tarafı uygulaması bir sonraki seansta (yapılmadı)" ↔ kod | Fikir üreticisi istemi "başlık eksikliği hata değildir" kuralını taşıyor (`agent_engine.generate_development_idea`). Keşif ve profil tarafı doğrulanmadı. | Keşif ve profil yolu doğrulanır; tamamsa satır "uygulandı" diye düzeltilir. | Doğrulama |
-| Ç8 | 2026-12-25 | `AgentPlans/AjanGelistirmeFikirleri.md` satır 51 ↔ dosya sistemi | Bağlantı silinmiş `plan-08-yetki-politikasi.md` dosyasını gösteriyor; kalan adım Kök 01 ile uygulandı (`UygulananPlanlar.md`). | Durum "uygulandı (2026-12-24)" ve bağlantı `UygulananPlanlar.md` yapılır. | Belge düzeltmesi |
+| — | — | Açık çakışma yok (2026-12-25 taraması). Yeni bulunan madde buraya `Ç9`'dan başlayarak eklenir. | | | |
 
 ## Çözülenler
 
@@ -78,6 +73,12 @@ Nora'nın gece fikir üretimine ve değerlendirmesine girer.
 | — | 2026-12-25 | `CAPABILITIES_GAS.md` "e-posta gövdesinde markdown tablosu" ↔ operatör kararı (biçimli veri HTML) | Yönerge satırı ve `send_internal_email` açıklaması HTML'e çekildi. |
 | Ç1 | 2026-12-25 | `CONSTITUTION.md` satır 11–13 ve 41 ("kurum dışı yanıt admin onayı için taslak kalır") ↔ dış e-posta kararı (2026-12-23) ve kod | Operatör onayıyla dört cümle yeni kurala çekildi: dış göndericiye yanıt ya da taslak yok, iç kişiye veya Yusuf'a iletilir, özellik talebi fikir olarak kaydedilir. Aynı dosyada satır 39'daki "düz metin e-posta" ifadesi HTML şablona çekildi. |
 | Ç2 | 2026-12-25 | AGENT.md "port 7000'i kullanıcı istemeden yeniden başlatma" ve `ajan-gelistir` ↔ oturum pratiği | Operatör kararı: geliştirme işinde, son gerçek tur 90 saniyeden eskiyse Görev Zamanlayıcı ile yeniden başlatma serbest; uzun kesintide bakım modu. AGENT.md "Süreç ve git" ve beceri güncellendi. |
+| Ç3 | 2026-12-25 | AGENT.md "Önce ölç" (her değişiklikten önce gündüz canlı koşu) ↔ canlı koşu geceye kararı (2026-12-25) | Kural yeniden yazıldı: gündüz pytest ve gerekirse etkilenen vakalar 1 tekrar, tam karşılaştırma gece; Faz Ö'ye kadar gece koşusu elle, sonra `nightly_eval`. |
+| Ç4 | 2026-12-25 | Kök 13 §7 model merdiveni ↔ "arka plan yalnızca Gemini" | §7'ye merdivenin yalnızca Gemini modellerinden kurulacağı yazıldı; sohbet yolunun Claude ile ölçülmesi ayrı operatör kararı. |
+| Ç5 | 2026-12-25 | Hiyerarşik araç seti iki planda (`~/.claude/plans/…` Faz 4 ↔ Kök 13 §7) | İki plana karşılıklı not: tasarım Faz 4'te, ölçüm ve kalma kararı §7'de. |
+| Ç6 | 2026-12-25 | README "09:00–18:00" ↔ kod (`system_monitor.py`: 08–18, 12–13 hariç) | README satırı koda çekildi; `directives/AGENT.md` notu kapatıldı. |
+| Ç7 | 2026-12-25 | AGENT.md "Tablo gerçeği … yapılmadı" ↔ kod | Doğrulandı: fikir bağlamında başlık ölçüsü yok, üretici istemi kuralı taşıyor. Keşif işi eksik başlıkta `completed_with_errors` diyordu → düzeltildi (`autonomous_discovery.py`), admin özeti "serbest yapılı sekme". AGENT.md satırı ve "Başlık-direnci" notu güncellendi. |
+| Ç8 | 2026-12-25 | `AjanGelistirmeFikirleri.md` silinmiş `plan-08` bağlantısı | Durum "uygulandı (2026-12-24)", bağlantı `UygulananPlanlar.md`. Aynı taramada Kök 12 planının "2. basamak uygulanıyor" satırı da güncellendi. |
 
 ## Madde ekleme biçimi
 

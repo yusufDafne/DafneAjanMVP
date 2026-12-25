@@ -1248,7 +1248,7 @@ function renderSheetDiscoveryJob(item) {
       `${sheetResult.processedSources || 0}/${sheetResult.totalSources || 0} işlendi; ` +
       `${sheetResult.profiledTabs || 0} sekme, ${sheetResult.profiledColumns || 0} kolon, ` +
       `${sheetResult.profiledRows || 0} satır profillendi; ` +
-      `${sheetResult.incompleteHeaderTabs || 0} sekmede eksik başlık; ` +
+      `${sheetResult.incompleteHeaderTabs || 0} serbest yapılı sekme (başlıksız; hata değil); ` +
       `${sheetResult.contextChanges || 0} bağlam farkı, ` +
       `${sheetResult.gasRequests || 0} GAS isteği, ` +
       `${sheetResult.retryCount || 0} kota tekrarı; ` +
@@ -2660,6 +2660,8 @@ input.addEventListener('input', resizeInput);
 input.addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
   event.preventDefault();
+  // requestSubmit devre dışı düğmeyi görmez: cevap beklenirken Enter mesajı ikinci kez gönderiyordu.
+  if (form.querySelector('button').disabled) return;
   form.requestSubmit();
 });
 

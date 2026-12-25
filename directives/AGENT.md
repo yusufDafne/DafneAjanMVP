@@ -15,7 +15,7 @@
 - `CONSTITUTION.md`: var olmayan `gas_project/src/core_*.js` → `gas_project/src/` altındaki GAS dosyaları.
 - `INTERNAL_ANALYSIS.md`: "CSV'yi Python/pandas ile işle" → GAS tarafı özetler; "beklemede/yeni endpoint yayınlanmamıştır" paragrafı güncel duruma çekildi (ilgili kişi listesi/dış servis hâlâ "yok" varsayımı **kodda doğrulanmadı**).
 - Bilerek **değiştirilmedi**: `CAPABILITIES_GAS.md` "GAS Kod Güncelleme ve Dağıtım Durumu" (sohbet ajanı için doğru; geliştirme oturumları `deploy.ps1` ile dağıtabilir). Gündüz gözetimi "08–18, 12–13 hariç" koda uygun.
-- Hâlâ açık: README'deki "09:00–18:00" izleme saati (kod 08–18, öğle arası hariç).
+- ~~Hâlâ açık: README'deki "09:00–18:00" izleme saati (kod 08–18, öğle arası hariç).~~ **DÜZELTİLDİ (2026-12-25, CAKISMALAR Ç6).**
 
 ## Diğer kurallar
 
