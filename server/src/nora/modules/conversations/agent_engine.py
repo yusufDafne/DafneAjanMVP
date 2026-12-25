@@ -93,6 +93,8 @@ from nora.modules.reports.access_status import (
 from nora.modules.reports import composite_query
 from nora.modules.conversations import html_presenter
 from nora.modules.planning import conflict_register
+from nora.modules.mail import letter_quality
+from nora.modules.knowledge.org_facts import OrgFactStore
 from nora.modules.reports.report_tools import (
     REPORT_PROMPT,
     REPORT_TOOLS,
@@ -260,7 +262,8 @@ def strip_managed_email_boilerplate(answer: str) -> str:
 
 
 PUBLIC_INTERNAL_PATTERNS = (
-    re.compile(r"[A-Za-z]:[\\/][^\s<>{}\[\]]+", re.I),
+    # Tek harfli sürücü (C:\…); "http://" içindeki "p://" yol değildir (2026-12-25: her bağlantı bozuluyordu).
+    re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/][^\s<>{}\[\]]+", re.I),
     re.compile(r"(?:^|[\s`])(?:/|\\{1,2})[^ \n`]+", re.I),
 )
 PUBLIC_INTERNAL_TERMS = (
@@ -623,9 +626,10 @@ class AgentEngine:
             "Şaka ve aşırı samimiyet kullanma; finansal, güvenlik, operasyonel "
             "veya kritik bildirimlerde daima ciddi, açık ve doğrudan ol. "
             "Kullanıcı kimliği doğrulanmadığı için Yusuf profilini aktif oturumun "
-            "sahibi varsayma. Yönetici cihazının ağ adresini, portunu, kimlik "
+            "sahibi varsayma. Hangi cihazın yönetici olduğunu, kimlik "
             "doğrulama ölçütlerini veya yönetim erişim mekanizmasını hiçbir koşulda "
-            "açıklama."
+            "açıklama. Kullanıcıların Nora'ya eriştiği bağlantı adresi (Kurum bilgileri) "
+            "paylaşılabilir; bunun yönetici cihazıyla ilişkisini söyleme (operatör, 2026-12-25)."
         )
         parts.append(
             "# E-tablo Verilerinin Kullanım Gerçekliği\n"
@@ -3535,9 +3539,11 @@ class AgentEngine:
                             description=(
                                 "Alıcıyı yerel kişi defterinde doğrula; ad/soyaddan e-posta "
                                 "uydurma. Kayıtlı kurum içi kişiye e-posta gönder; gövde "
-                                "HTML şablona çizilir. Tablosal veriyi (birden çok satır × "
-                                "alan) basit HTML tablosu (<table><tr><th>…</th></tr><tr><td>…"
-                                "</td></tr></table>) olarak yaz; satırları ' | ' ile tek satıra yığma. "
+                                "HTML şablona çizilir. " + letter_quality.WRITING_GUIDE + " "
+                                "Gerçek tablosal veri (birden çok kayıt × alan) varsa başlık satırlı "
+                                "basit HTML tablosu (<table><tr><th>…</th></tr><tr><td>…"
+                                "</td></tr></table>) kullan; satırları ' | ' ile tek satıra yığma. "
+                                "Gönderim öncesi biçim kontrolü vardır; hata dönerse gövdeyi düzeltip yeniden çağır. "
                                 "Belirsiz kişi eşleşmesinde numaralı seçim iste; dış alıcı "
                                 "kullanma."
                             ),
@@ -3554,7 +3560,10 @@ class AgentEngine:
                                     "subject": {"type": "string"},
                                     "body": {
                                         "type": "string",
-                                        "description": "Gövde; tablo verisi için basit HTML tablosu (<table>, <tr>, <th>, <td>)",
+                                        "description": (
+                                            "Alıcıya hitaben yazılmış mesajın kendisi (selamlama, paragraflar, "
+                                            "kapanış); yalnızca çok kayıtlı veri için başlık satırlı HTML tablosu"
+                                        ),
                                     },
                                 },
                                 "required": ["recipient", "subject", "body"],
@@ -3802,6 +3811,12 @@ class AgentEngine:
                     self_patch_enabled,
                 )
                 system_instruction += "\n\n" + ROOT_PROMPT + (ADMIN_ROOT_PROMPT if admin_user else "")
+                registry = getattr(self, "admin_registry", None)
+                if registry is not None:
+                    try:  # admin'in kurum bilgileri herkes için; okunamazsa sohbet bozulmaz
+                        system_instruction += OrgFactStore(registry.db_path).prompt_block()
+                    except (sqlite3.Error, OSError, TypeError, ValueError, AttributeError):
+                        LOGGER.warning("Kurum bilgileri okunamadı", exc_info=True)
                 system_instruction += user_context_text(user)
                 if email_mode:
                     system_instruction += (
@@ -3851,6 +3866,7 @@ class AgentEngine:
                 answer_checked = False
                 answer_warning = ""
                 tool_error_counts: dict[str, int] = {}
+                letter_rejections = 0  # gönderim öncesi biçim kontrolü (letter_quality)
 
                 for _ in range(10):
                     calls = [
@@ -4408,7 +4424,25 @@ class AgentEngine:
                                 }
                         elif name == "send_internal_email":
                             existing_choice = self.pending_contact_choices.get(session_id)
-                            if existing_choice:
+                            letter_problems = letter_quality.review_letter(args.get("subject"), args.get("body"))
+                            if letter_problems:
+                                # İnsana giden e-posta gönderilmeden yeniden yazdırılır; yeniden yazımı güçlü model yapar.
+                                letter_rejections += 1
+                                self.last_trace.append({"step": "email_quality_rejected",
+                                                        "detail": "; ".join(letter_problems)})
+                                request_model_name = self._escalate(request_model_name, "email_quality")
+                                result = {
+                                    "error": "E-posta gönderilmedi: " + "; ".join(letter_problems) + ".",
+                                    "nasılYazılır": letter_quality.WRITING_GUIDE,
+                                    "sonraki": (
+                                        "Aynı aracı düzeltilmiş gövde ve konuyla yeniden çağır."
+                                        if letter_rejections < 2 else
+                                        "Yeniden gönderme; taslağı kullanıcıya göster ve onayını iste."
+                                    ),
+                                }
+                                if letter_rejections >= 2:
+                                    result["error"] = "E-posta biçim denetimini iki kez geçmedi, gönderilmedi."
+                            elif existing_choice:
                                 result = {
                                     "status": "needs_recipient_selection",
                                     "options": existing_choice["options"],

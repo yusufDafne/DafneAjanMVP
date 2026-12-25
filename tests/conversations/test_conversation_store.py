@@ -197,6 +197,12 @@ class ConversationStoreTests(unittest.TestCase):
         self.assertIn("[Spreadsheet ID gizli]", sanitized)
         self.assertIn("dizin gizli", sanitized)
 
+    def test_public_answer_keeps_web_links(self):
+        answer = "Tabloya https://docs.google.com/spreadsheets/d/x/edit adresinden ulaşılır; dosya C:\\temp\\a.xlsx."
+        sanitized = sanitize_public_answer(answer)
+        self.assertIn("https://docs.google.com/spreadsheets/d/x/edit", sanitized)
+        self.assertNotIn("C:\\temp", sanitized)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,6 +28,13 @@ _CAPABILITY_GAP = re.compile(
     r"henüz (?:desteklen|mevcut değil)|okuyamıyorum|erişemiyorum|listeleyemiyorum",
     re.IGNORECASE,
 )
+# Kaydettiğini söyleyip hiçbir yazma aracı çağırmayan cevap (2026-12-25: "kayıt altına alıyorum" dedi, yazmadı).
+_SAVE_CLAIM = re.compile(
+    r"kayıt altına al|kaydettim|kaydediyorum|not ettim|not aldım|hafızama|belleğime|bilgime ekled",
+    re.IGNORECASE,
+)
+_WRITE_TOOLS = {"admin_org_fact", "admin_people_update", "record_table_briefing", "record_development_idea",
+                "record_agent_capability", "record_email_capability_gap"}
 _USAGE_COLUMNS = (
     ("model", "TEXT"), ("input_tokens", "INTEGER"), ("output_tokens", "INTEGER"),
     ("cached_tokens", "INTEGER"), ("duration_ms", "INTEGER"), ("model_calls", "INTEGER"),
@@ -40,6 +47,7 @@ _STEP_SIGNALS = {
     "ungrounded_values_flagged": "ungrounded_flagged",
     "ungrounded_names_retry": "ungrounded_names",
     "email_changed_retry": "email_changed",
+    "email_quality_rejected": "email_quality",
     "control_echo": "control_echo",
     "answer_check_failed": "answer_mismatch",
     "answer_check_shadow": "answer_mismatch_shadow",
@@ -62,6 +70,8 @@ def extract_signals(trace: list[dict], answer: str) -> dict:
         signals.add("empty_source_search")
     if "record_development_idea" in tools:
         signals.add("idea_recorded")
+    if _SAVE_CLAIM.search(answer or "") and not _WRITE_TOOLS & set(tools):
+        signals.add("unbacked_save_claim")
     # Erişim raporu "erişimim yok" demek zorundadır; bu turda kalıp eksik yetenek sayılmaz.
     if _CAPABILITY_GAP.search(answer or "") and "source_access_status" not in tools:
         signals.add("capability_gap")

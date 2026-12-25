@@ -10,12 +10,13 @@ from nora.modules.catalog.catalog import CatalogStore
 from nora.modules.catalog.schema_store import SchemaStore
 from nora.modules.knowledge.kb_store import KnowledgeBaseStore
 from nora.modules.knowledge.meeting_decisions import MeetingStore
+from nora.modules.knowledge.org_facts import OrgFactStore
 from nora.modules.notifications.subscriptions import SubscriptionStore, build_action_link
 from nora.modules.reports.project_sources import ProjectSourceStore
 from nora.platform import policy
 
 ROOT_TOOLS = {"schema_lookup", "catalog_lineage", "admin_people_update", "knowledge_search", "meeting_items",
-              "report_subscription", "action_link", "person_profile"}
+              "report_subscription", "action_link", "person_profile", "admin_org_fact"}
 
 ROOT_PROMPT = (
     "# Şema, katalog, bilgi tabanı ve abonelik\n"
@@ -37,6 +38,11 @@ ADMIN_ROOT_PROMPT = (
     "'Mehmet'in finans yetkisini al') → admin_people_update ile değişiklik listesi gönder. Araç belirsizlikte "
     "uygulamaz ve soru döner; soruyu admin'e aynen ilet. Uygulanınca özet ve geri alma kimliğini yaz. "
     "'geri al <kimlik>' → admin_people_update(undoBatchId).\n"
+    "- Admin herkesin bilmesi gereken genel bir bilgi verirse (erişim adresi, birimlerin görevi, kurum kuralı, "
+    "'bunu bil', 'kullanıcılara şöyle söyle') → admin_org_fact(action=add, text, key) ile kaydet; key konuyu "
+    "anlatan kısa addır (ör. erisim_adresi) ve aynı key eski bilginin yerine geçer. Kaydetmeden 'kaydettim', "
+    "'kayıt altına alıyorum', 'not ettim' deme; araç sonucu saved=true dönmediyse kaydedilmedi de. Kişiye özel "
+    "bilgi admin_people_update'e, tabloya özel bilgi kaynak notuna aittir.\n"
 )
 PROFILE_SENSITIVE = ("maas", "maaş", "ucret", "tc", "kimlik", "iban", "telefon")
 
@@ -95,6 +101,16 @@ def root_declarations(types, *, admin: bool) -> list:
                 "status": {"type": "string"}, "devices": {"type": "array", "items": {"type": "string"}}},
                 "required": ["op", "person"]}},
              "undoBatchId": {"type": "string"}},
+        ))
+        items.append(declaration(
+            "admin_org_fact",
+            "Yalnızca admin: tüm kullanıcıların sohbetinde geçerli genel kurum bilgisini kaydeder (add), listeler "
+            "(list) ya da kaldırır (retire). Kayıt herkesin sistem talimatına girer.",
+            {"action": {"type": "string", "enum": ["add", "list", "retire"]},
+             "text": {"type": "string", "description": "Tek cümlelik bilgi, en çok 300 karakter"},
+             "key": {"type": "string", "description": "Konu anahtarı; aynı anahtar eski bilginin yerine geçer"},
+             "factId": {"type": "integer"}},
+            ["action"],
         ))
     return items
 
@@ -194,6 +210,19 @@ async def handle_root_tool(name: str, args: dict, ctx: RootContext) -> dict:
                                 resolve_scope=make_scope_resolver(registry, ProjectSourceStore(db_path)))
         except ValueError as error:
             return {"applied": False, "error": str(error)}
+    if name == "admin_org_fact":
+        if not ctx.admin:
+            return {"error": "Yalnızca admin kurum bilgisi kaydedebilir."}
+        store = OrgFactStore(db_path)
+        action = args.get("action")
+        if action == "list":
+            return {"facts": store.active()}
+        if action == "retire":
+            return {"retired": store.retire(int(args.get("factId") or 0))}
+        try:
+            return store.add(str(args.get("text") or ""), str(args.get("key") or ""))
+        except ValueError as error:
+            return {"saved": False, "error": str(error)}
     return {"error": "Unknown tool"}
 
 

@@ -232,6 +232,28 @@ Aşağıdaki "reçeteler" gerçek kodu izler. Her satırdaki **hepsi** birlikte 
 - **Neden `matrixLayout` silinmez**: profil kullanmasa da sohbet ajanı tarih sütunu aralığı için kullanıyor.
 
 ## Değişiklik günlüğü
+- 2026-12-25 — **Admin'in verdiği genel bilgi tüm kullanıcılara.**
+  - Olay: admin "kullanıcılar sana http://…:7000 adresinden erişiyor, bunu bil" dedi. Nora "kayıt altına alıyorum" dedi ama araç çağırmadı. Bilgi admin oturumunun geçmişinde kaldı, normal kullanıcının tanıtım isteğinde yoktu.
+  - `modules/knowledge/org_facts.py` (`org_facts` tablosu): admin bilgisi anahtarla tutulur, aynı anahtar eskisinin yerine geçer. Kayıtlar maskelenir; en çok 30 bilgi ve 2.500 karakter. Herkesin sistem talimatına "Kurum bilgileri" bloğu olarak girer; okunamazsa sohbet bozulmaz.
+  - Admin aracı `admin_org_fact` (add, list, retire): `policy.ADMIN_ONLY_TOOLS` ve `SEND_TOOLS` listelerinde. `ADMIN_ROOT_PROMPT`: genel bilgi bu araçla kaydedilir; araç `saved=true` dönmeden "kaydettim" denmez.
+  - Sinyal `unbacked_save_claim`: kaydetme iddiası var ama yazma aracı yok. Gece fikir sinyallerine eklendi.
+  - Hata düzeltmesi: genel kullanıcı cevabındaki Windows yolu kalıbı `http://` içindeki `p://` parçasını yol sanıyordu, her bağlantı `[dizin gizli]` oluyordu.
+  - Erişim adresi bilgisi yedek alınarak `org_facts`'e yazıldı (`erisim_adresi`).
+  - Ç9 (operatör kararı): admin IP'si yalnızca bağlantı adresi biçiminde (`://IP`) maskelenmez (`admin_access._ADMIN_IP_PATTERN`). Kimlik talimatındaki "yönetici cihazının ağ adresini/portunu açıklama" cümlesi daraltıldı: hangi cihazın yönetici olduğu gizli, kullanıcı erişim adresi paylaşılabilir. Canlı kontrol: normal kullanıcı tanıtımında `http://192.168.1.54:7000/` doğru verildi.
+  - pytest 509.
+- 2026-12-25 — **İnsana giden e-postanın yazım ölçütü ve gönderim öncesi biçim kontrolü.**
+  - Olay (16:54): "Yusuf'a kendini tanıtan bir mail at" isteğine model görev notu gönderdi. Konu "… Adresine E-Posta Gönderimi Hakkında", gövde Alıcı/Konu/Açıklama tablosu ve "… gönderilmesini talep etmiştir" cümlesiydi. Sinyal yoktu.
+  - Kök nedenler:
+    - niyet yanlış okundu (mesajın kendisi yerine isteğin tarifi yazıldı);
+    - aynı gün eklenen tablo kuralı ve araç açıklamasındaki tablo vurgusu anlatımı tabloya itti;
+    - gönderim öncesi hiçbir denetim yoktu ve yazıyı en zayıf model yazdı.
+  - `modules/mail/letter_quality.py`:
+    - `WRITING_GUIDE`: alıcıya birinci ağızdan mesaj, selamlama, paragraf, kapanış; istek tarif edilmez; tablo yalnızca başlık satırlı çok kayıtlı veri; imza şablonda. `send_internal_email` açıklamasına girer.
+    - `review_letter` yapıya bakar, konuya bakmaz: başlıksız alan:değer tablosu, 40 karakterden az düz metin, isteği tarif eden üçüncü şahıs kalıbı, gönderim işlemini anlatan konu.
+    - Sorun varsa e-posta gönderilmez; araç gerekçe ve ölçütle hata döner, model `email_quality` ile güçlü modele yükseltilir. İkinci retten sonra gönderilmez, taslak kullanıcıya gösterilir. Sinyal `email_quality`.
+  - `html_presenter.PROMPT`: tablo yalnızca çok kayıtlı gerçek veri; anlatım, tanıtım ve tek bir şeyin bilgileri düz cümle.
+  - Canlı kontrol (taslak, gönderimsiz): selamlamalı, birinci ağızdan mektup, tablo yok, verilen adres korundu, Nora'nın adresiyle olan fark not edildi.
+  - pytest 504.
 - 2026-12-25 — **Konuşma geçmişi ve e-posta adresi sadakati.**
   - Olay 1, geçmiş: taslak hazırlatıldı, ardından "bu maili yusufa at" denince Nora gövde istedi. Geçmiş yalnızca ipucu kelimede (`CONTEXT_CUES`) ekleniyordu; "maili" kelimesi "mail at" kalıbına uymadı. En çok 2 tur ekleniyordu.
     - Düzeltme (`conversation_store.recent_context`): aktif oturumda (son 1 saat, `ACTIVE_SESSION_SECONDS`) geçmiş ipucusuz eklenir. Daha eski tur yine yalnızca ipucuyla gelir. Erişim sorusu istisnası korunur. 4 tur, 6.000 karakter; ipuçlarına "maili", "bu mail", "taslağı" eklendi.

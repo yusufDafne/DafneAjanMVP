@@ -64,7 +64,7 @@ Nora'nın gece fikir üretimine ve değerlendirmesine girer.
 
 | No | Tarih | Nerede (A ↔ B) | Çakışma | Önerilen çözüm | Bekleyen |
 |---|---|---|---|---|---|
-| — | — | Açık çakışma yok (2026-12-25 taraması). Yeni bulunan madde buraya `Ç9`'dan başlayarak eklenir. | | | |
+| — | — | Açık çakışma yok (2026-12-25). Yeni madde `Ç10`'dan başlar. | | | |
 
 ## Çözülenler
 
@@ -80,6 +80,7 @@ Nora'nın gece fikir üretimine ve değerlendirmesine girer.
 | Ç6 | 2026-12-25 | README "09:00–18:00" ↔ kod (`system_monitor.py`: 08–18, 12–13 hariç) | README satırı koda çekildi; `directives/AGENT.md` notu kapatıldı. |
 | Ç7 | 2026-12-25 | AGENT.md "Tablo gerçeği … yapılmadı" ↔ kod | Doğrulandı: fikir bağlamında başlık ölçüsü yok, üretici istemi kuralı taşıyor. Keşif işi eksik başlıkta `completed_with_errors` diyordu → düzeltildi (`autonomous_discovery.py`), admin özeti "serbest yapılı sekme". AGENT.md satırı ve "Başlık-direnci" notu güncellendi. |
 | Ç8 | 2026-12-25 | `AjanGelistirmeFikirleri.md` silinmiş `plan-08` bağlantısı | Durum "uygulandı (2026-12-24)", bağlantı `UygulananPlanlar.md`. Aynı taramada Kök 12 planının "2. basamak uygulanıyor" satırı da güncellendi. |
+| Ç9 | 2026-12-25 | Admin IP maskesi (`admin_access`) ve kimlik talimatı ("yönetici cihazının ağ adresini, portunu açıklama") ↔ erişim adresi bilgisi (http://IP:7000) | Operatör kararı: IP yalnızca bağlantı adresi biçiminde (`://IP`) maskelenmez, diğer geçişlerde maske sürer. Kimlik talimatı: hangi cihazın yönetici olduğu ve yönetim mekanizması gizli; kullanıcı erişim adresi paylaşılabilir. Canlı: tanıtımda adres doğru verildi. |
 
 ## Madde ekleme biçimi
 

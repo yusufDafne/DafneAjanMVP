@@ -41,7 +41,7 @@ IDEA_DISCOVERY_METRICS = (
 
 CHAT_IDEA_SIGNALS = {
     "capability_gap", "empty_source_search", "control_echo", "ungrounded_flagged",
-    "tool_error", "step_limit", "nudge_data_read",
+    "tool_error", "step_limit", "nudge_data_read", "unbacked_save_claim",
 }
 
 

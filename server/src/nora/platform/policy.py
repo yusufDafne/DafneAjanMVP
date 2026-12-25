@@ -69,11 +69,12 @@ def keeps_unregistered_data_answers() -> bool:
 # dallar ek koruma olarak kalır). Enjeksiyon şüphesinde (Kök 10) gönderim/iletim/kalıcı iz bırakan araçlar kapanır.
 ADMIN_ONLY_TOOLS = frozenset({
     "set_maintenance_mode", "start_sheet_template_index", "list_sheet_row_alerts", "cancel_sheet_row_alert",
-    "admin_people_update", "list_claude_models", "record_agent_capability",
+    "admin_people_update", "list_claude_models", "record_agent_capability", "admin_org_fact",
 })
 SEND_TOOLS = frozenset({
     "send_internal_email", "schedule_reminder", "create_sheet_row_alert", "report_subscription",
     "create_analysis_document", "create_analysis_spreadsheet", "admin_people_update", "record_agent_capability",
+    "admin_org_fact",
 })
 DATA_TOOL_PREFIXES = ("report_", "sheet_", "puantaj_", "procurement_", "person_profile", "knowledge_search")
 

@@ -4,8 +4,10 @@ from typing import Any
 
 
 ADMIN_IP = ipaddress.ip_address("192.168.1.54")
+# Bağlantı adresi (http://IP:7000) maskelenmez: sunucu admin makinesinde çalışır, adres herkesin tarayıcısındadır
+# ve yetki bağlantı kaynağıyla doğrulanır (operatör kararı, 2026-12-25; CAKISMALAR Ç9). Diğer her geçiş gizlenir.
 _ADMIN_IP_PATTERN = re.compile(
-    rf"(?<![\d.]){re.escape(str(ADMIN_IP))}(?![\d.])"
+    rf"(?<!://)(?<![\d.]){re.escape(str(ADMIN_IP))}(?![\d.])"
 )
 
 

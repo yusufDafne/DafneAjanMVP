@@ -11,10 +11,12 @@ from html.parser import HTMLParser
 
 TOOL_NAME = "html_yanit"  # gece geliştirme takviminde (tool_cadence) çabuk doyan araç
 PROMPT = (
-    "Biçim: sohbet ekranı ve e-postalar HTML gösterir. Birden çok satır × alan içeren veriyi basit HTML "
-    "tablosuyla ver: <table><tr><th>Başlık</th>…</tr><tr><td>değer</td>…</tr></table>; liste için "
-    "<ul><li>, vurgu için <b>, ara başlık için <h4>. Markdown tablosu (| … |) yazma. style, class, script, "
-    "resim kullanma; sistem yalnızca bu basit etiketleri gösterir. Kısa, tek cümlelik cevapta HTML gerekmez."
+    "Biçim: sohbet ekranı ve e-postalar HTML gösterir. Tablo yalnızca birden çok kaydın aynı alanlarını "
+    "gösteren gerçek veri içindir (ör. para birimine göre toplamlar, son beş alım): başlık satırıyla "
+    "<table><tr><th>Başlık</th>…</tr><tr><td>değer</td>…</tr></table>. Anlatım, tanıtım, mektup, açıklama ve "
+    "tek bir şeyin bilgileri düz cümleyle yazılır; alan:değer tablosu yapılmaz. Liste için <ul><li>, vurgu "
+    "için <b>, ara başlık için <h4>. Markdown tablosu (| … |) yazma. style, class, script, resim kullanma; "
+    "sistem yalnızca bu basit etiketleri gösterir. Kısa, tek cümlelik cevapta HTML gerekmez."
 )
 ALLOWED = {
     "p", "br", "strong", "em", "u", "s", "del", "code", "pre", "h3", "h4", "h5", "ul", "ol", "li",
