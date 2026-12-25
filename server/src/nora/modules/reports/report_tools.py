@@ -3,6 +3,10 @@
 Model kaynak ID'si yerine `project` + `role` verir; ID sunucuda çözülür, GAS yalnızca kayıtlı
 kaynakları açar (mcp_bridge). Hesabı GAS yapar; model yalnızca araç çıktısındaki sayıları kullanır.
 """
+import re
+from datetime import date, timedelta
+
+from nora.modules.reports import composite_query
 from nora.modules.reports.audit_session import audit_fact_lines, eligible_projects, run_check
 from nora.modules.reports.project_sources import ROLE_LABELS
 from nora.modules.reports.report_checks import ALLOWED_ACTIONS
@@ -15,8 +19,11 @@ REPORT_TOOLS = {
     "report_table_balance": "sheet_table_balance",
     "report_run_check": None,
     "report_check_propose": None,
+    "report_composite_query": None,  # Kök 12/2: adımlar sheet_table_query, hesap Python yorumlayıcısı
 }
 MAX_CHECK_PROJECTS = 8
+FUTURE_YEARS = 5  # 2206/2062 gibi yıl hatası; sözleşme bitişi gibi gerçek ileri tarih alarm vermesin
+_ISO_DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
 
 REPORT_PROMPT = (
     "# Proje Raporları ve Denetimler\n"
@@ -150,7 +157,30 @@ def report_declarations(types):
                         "interests": _STRINGS,
                     },
                     ["id", "title", "description", "action", "params", "rule"]),
+        *([composite_query.declaration(types, _FILTERS, _SOURCE)] if composite_query.enabled() else []),
     ]
+
+
+def flag_future_dates(result):
+    """Sonucun ilk satırlarında yıllarca ileri tarih varsa modele söyler (2026-12-24: 24.04.2206 irsaliye 'en son' oldu)."""
+    if not isinstance(result, dict):
+        return result
+    limit = date.today() + timedelta(days=365 * FUTURE_YEARS)
+    odd = set()
+    for row in (result.get("rows") or [])[:3]:
+        for value in (row.get("values") or []) if isinstance(row, dict) else []:
+            match = _ISO_DATE.match(value) if isinstance(value, str) else None
+            try:
+                if match and date(*map(int, match.groups())) > limit:
+                    odd.add(match.group(0))
+            except ValueError:
+                continue
+    if odd:
+        note = (f"İlk satırlarda yıllarca ileri tarih var ({', '.join(sorted(odd))}): plan/bitiş tarihi değilse büyük "
+                "olasılıkla veri giriş hatası. Kullanıcıya bu kaydı 'muhtemel hatalı tarih' diye satır numarasıyla belirt; "
+                "'en son' sorusunda bir sonraki makul kaydı da ver (gerekirse lt filtresiyle yeniden sorgula).")
+        result["hint"] = " ".join(filter(None, [str(result.get("hint") or ""), note]))
+    return result
 
 
 def _resolve(spec: dict, sources, default_project: str = "") -> dict:
@@ -202,6 +232,8 @@ async def handle_report_tool(name: str, args: dict, *, gas, sources, checks, kno
                                 origin="ai", enabled=False)
             return {"proposed": saved["id"], "enabled": False,
                     "note": "Taslak kaydedildi; admin /admin/report-checks üzerinden açmadan çalışmaz."}
+        if name == "report_composite_query":
+            return await composite_query.run_composite(args, gas=gas, sources=sources)
         if name == "report_table_match":
             params = {
                 "mode": args.get("mode") or "left_only", "limit": args.get("limit"),
@@ -212,7 +244,8 @@ async def handle_report_tool(name: str, args: dict, *, gas, sources, checks, kno
             params = {k: v for k, v in args.items() if k != "sources"}
             params["sources"] = [_resolve(source, sources) for source in args.get("sources") or []]
             return await gas.call(REPORT_TOOLS[name], params)
-        return await gas.call(REPORT_TOOLS[name], _resolve(args, sources))
+        result = await gas.call(REPORT_TOOLS[name], _resolve(args, sources))
+        return flag_future_dates(result) if name == "report_table_query" else result
     except (LookupError, ValueError) as error:
         return {"error": str(error)[:500]}
     except Exception as error:

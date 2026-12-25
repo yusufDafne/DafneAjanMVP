@@ -87,14 +87,22 @@ def validate_args(args: dict, headers: list[str]) -> dict:
         clean["headerRow"] = int(args["headerRow"])
     if not clean:
         raise ValueError("boş sorgu")
-    # Farklı para birimleri toplanmaz: tutar toplayan tarife para birimi kırılımı eklenir.
-    currency = next((h for h in known if re.search(r"para birimi|currency", fold(h))), None)  # "PARA BİRİMİ" dahil
-    money = re.compile(r"tutar|fiyat|bedel|amount|odeme|maliyet|ucret")
-    if currency and any(a["fn"] in ("sum", "avg") and money.search(fold(a["column"]))
-                        for a in clean.get("aggregates", [])):
-        if currency not in clean.get("groupBy", []):
-            clean["groupBy"] = [currency, *clean.get("groupBy", [])][:3]
+    group_by = currency_group_by(known, clean.get("aggregates", []), clean.get("groupBy", []))
+    if group_by:
+        clean["groupBy"] = group_by
     return clean
+
+
+def currency_group_by(headers, aggregates: list, group_by: list) -> list:
+    """Farklı para birimleri toplanmaz: tutar toplayan/ortalayan sorguya para birimi kırılımı eklenir."""
+    currency = next((h for h in headers if re.search(r"para birimi|currency", fold(h))), None)  # "PARA BİRİMİ" dahil
+    money = re.compile(r"tutar|fiyat|bedel|amount|odeme|maliyet|ucret")
+    group_by = list(group_by or [])
+    if currency and fold(currency) not in {fold(g) for g in group_by} and any(
+            isinstance(a, dict) and a.get("fn") in ("sum", "avg") and money.search(fold(a.get("column")))
+            for a in aggregates or []):
+        group_by = [currency, *group_by][:3]
+    return group_by
 
 
 def parse_recipes(text: str, headers: list[str]) -> tuple[list[dict], list[str]]:

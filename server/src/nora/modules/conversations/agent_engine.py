@@ -89,6 +89,7 @@ from nora.modules.reports.access_status import (
     access_declarations,
     source_access_status,
 )
+from nora.modules.reports import composite_query
 from nora.modules.reports.report_tools import (
     REPORT_PROMPT,
     REPORT_TOOLS,
@@ -770,7 +771,7 @@ class AgentEngine:
             PUANTAJ_PROMPT
         )
         parts.append(BRIEFING_PROMPT)
-        parts.append(REPORT_PROMPT)
+        parts.append(REPORT_PROMPT + ("\n" + composite_query.PROMPT if composite_query.enabled() else ""))
         audit_lines = audit_fact_lines(KnowledgeStore(self.admin_registry.db_path))
         if audit_lines:  # gece denetiminin ölçtüğü gerçekler; ayrıntı için canlı araç çağrılır
             parts.append("# Son Gece Denetimi Bulguları\n" + "\n".join(f"- {line}" for line in audit_lines))
@@ -1076,7 +1077,7 @@ class AgentEngine:
     def _tool_resource(self, args: dict) -> str:
         ids = [str(args.get("spreadsheetId") or "")] + [
             str(side.get("spreadsheetId") or "") for side in [args.get("left"), args.get("right"),
-                                                              *(args.get("sources") or [])]
+                                                              *(args.get("sources") or []), *(args.get("steps") or [])]
             if isinstance(side, dict)]
         return ",".join(sorted({sid for sid in ids if sid}))[:120] or str(args.get("project") or "")[:120]
 
@@ -1087,6 +1088,9 @@ class AgentEngine:
             return False
         if getattr(self, "admin_registry", None) is None:
             return False
+        if name == "report_composite_query":  # her adım ayrı kaynak; biri kapsam dışıysa çağrı reddedilir
+            return any(self._scope_denied("report_table_query", step, admin)
+                       for step in args.get("steps") or [] if isinstance(step, dict))
         projects = ProjectSourceStore(self.admin_registry.db_path)
         project = str(args.get("project") or "").strip()
         if project and name.startswith(("report_", "puantaj_")):

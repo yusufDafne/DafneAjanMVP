@@ -9,7 +9,8 @@ import json
 import re
 from datetime import date
 
-ORACLE_TOOLS = {"sheet_table_query", "sheet_table_match", "sheet_table_balance", "sheet_get_date_summary"}
+ORACLE_TOOLS = {"sheet_table_query", "sheet_table_match", "sheet_table_balance", "sheet_get_date_summary",
+                "report_composite_query"}  # Kök 12/2: bileşik oracle Python yorumlayıcısında hesaplanır
 JUDGE_CHARS = 1800
 MONTHS = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim",
           "Kasım", "Aralık"]
@@ -54,9 +55,13 @@ def expectation_for(value) -> str | None:
             return text
         return f"{day} {MONTHS[month - 1]} {year}|{day:02d}.{month:02d}.{year}|{year}-{month:02d}-{day:02d}"
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        number = float(value)
-        whole = f"{number:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
-        return f"{whole}|{whole.rstrip('0').rstrip(',')}|{number:g}"
+        number = abs(float(value))  # "çıkış 227.642,61 fazla" da doğru; işaretli yazım da bunu içerir
+        def tr(fmt: str) -> str:
+            return format(number, fmt).replace(",", "X").replace(".", ",").replace("X", ".")
+        whole = tr(",.2f")
+        options = [whole, whole.rstrip("0").rstrip(","), tr(",.1f"), *([tr(",.0f")] if number >= 1000 else []),
+                   f"{number:g}"]
+        return "|".join(dict.fromkeys(options))
     bare = re.sub(r"\s*\([^)]*\)\s*$", "", text)  # "FİRMA (TAŞERON)" cevapta eksiz de yazılabilir
     return f"{text[:120]}|{bare[:120]}" if bare and bare != text else text[:120]
 

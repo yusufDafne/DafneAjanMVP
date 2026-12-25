@@ -106,6 +106,11 @@ def _run_oracle(case: dict):
         return None, f"oracle aracı desteklenmiyor: {oracle.get('tool')}"
     try:
         from nora.adapters.google_apps_script.mcp_bridge import gas
+        if oracle["tool"] == "report_composite_query":
+            from nora.modules.reports.composite_query import run_composite
+            from nora.modules.reports.project_sources import ProjectSourceStore
+            return asyncio.run(run_composite(dict(oracle.get("args") or {}), gas=gas,
+                                             sources=ProjectSourceStore(ROOT / "workspace" / "nora.sqlite3"))), None
         return asyncio.run(gas.call(oracle["tool"], dict(oracle.get("args") or {}))), None
     except Exception as error:
         return None, f"{type(error).__name__}: {str(error)[:160]}"
