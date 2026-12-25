@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import secrets
+import time
 from datetime import datetime
 
 from nora.modules.catalog.catalog import CatalogStore
@@ -33,8 +34,10 @@ from nora.modules.reports.audit_session import run_audit_session
 from nora.modules.planning.autonomous_jobs import (
     DevelopmentIdeaGenerationWorker,
     NightlyImprovementWorker,
+    _night_session_date,
     build_idea_discovery_context,
 )
+from nora.modules.planning.tool_cadence import ToolCadenceStore
 from nora.modules.work.reminder_scheduler import (
     LocalReminderScheduler,
     ReminderStore,
@@ -106,13 +109,19 @@ async def _run() -> None:
                 [sheet["spreadsheetId"] for sheet in agent.admin_registry.list_sheets(limit=100)],
             ),
             chat_health(TurnSignalStore(agent.admin_registry.db_path)),
+            tool_cadence.due(
+                _night_session_date(datetime.now().astimezone()).isoformat(),
+                TurnSignalStore(agent.admin_registry.db_path).tool_stats(time.time() - 30 * 86400),
+            ),
         )
 
+    tool_cadence = ToolCadenceStore(agent.admin_registry.db_path)
     idea_generation = DevelopmentIdeaGenerationWorker(
         agent.development_ideas,
         agent.generate_development_idea,
         discovery_context_provider=idea_discovery_context,
         learning_loop=learning,
+        tool_cadence=tool_cadence,
     )
 
     async def run_development_review(payload: dict) -> dict:

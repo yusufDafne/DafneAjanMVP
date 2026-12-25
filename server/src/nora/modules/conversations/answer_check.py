@@ -16,8 +16,10 @@ INSTRUCTION = (
     "cevabı ve bu turda çağrılan araçların içeriksiz özeti (error, empty, truncated, hint). Yalnızca şunu "
     "değerlendir: cevap kullanıcının sorduğu şeyi cevaplıyor mu? Konuyu değiştirmek, başka bir şeyi "
     "anlatmak, kesik (truncated) ya da sıralanmamış listeden 'en son/en büyük' çıkarmak, araç hata "
-    "verdiği halde sonuç varmış gibi yazmak karşılamamaktır. Cevabın 'bu veriye erişemiyorum' gibi "
-    "dürüstçe karşılanamadığını söylemesi karşılamak sayılır. Yalnızca JSON döndür: "
+    "verdiği halde sonuç varmış gibi yazmak karşılamamaktır. Araçlar çağrı sırasıyla verilir; ok=true "
+    "başarılı sonuçtur. Hata veren bir çağrıdan sonra aynı ya da başka bir araç başarılı sonuç döndürdüyse "
+    "(recoveredAfterError=true) cevabın o sonuca dayanması doğrudur, bu karşılamaktır. Cevabın 'bu veriye "
+    "erişemiyorum' gibi dürüstçe karşılanamadığını söylemesi karşılamak sayılır. Yalnızca JSON döndür: "
     '{"answersQuestion": true|false, "issue": "<=160 karakter Türkçe, sorun yoksa boş"}'
 )
 
@@ -35,12 +37,24 @@ def misleadingly_truncated(result, args) -> bool:
     return not (isinstance(sort, dict) and sort.get("by"))
 
 
+FLAGS = ("error", "empty", "truncated", "hint")
+
+
 def tool_summary(trace: list[dict]) -> list[dict]:
+    """Çağrı sırasıyla; bayraksız sonuç ok=true (2026-12-25: yalnızca araç adı gidince doğrulayıcı
+    hatadan sonra başarılı çağrıyı göremiyor, doğru cevabı "araç hata verdi" diye işaretliyordu)."""
     return [
-        {key: item.get(key) for key in ("tool", "error", "empty", "truncated", "hint") if item.get(key)}
+        {"tool": item.get("tool"), **{key: True for key in FLAGS if item.get(key)},
+         **({} if any(item.get(key) for key in ("error", "empty")) else {"ok": True})}
         for item in trace
         if isinstance(item, dict) and item.get("step") == "tool_result"
     ]
+
+
+def recovered_after_error(summary: list[dict]) -> bool:
+    """Son hatadan sonra en az bir başarılı çağrı var mı."""
+    last_error = max((index for index, item in enumerate(summary) if item.get("error")), default=None)
+    return last_error is not None and any(item.get("ok") for item in summary[last_error + 1:])
 
 
 def is_risky(trace: list[dict], nudged: bool) -> bool:
@@ -54,8 +68,10 @@ def is_risky(trace: list[dict], nudged: bool) -> bool:
 
 
 def request_payload(question: str, answer: str, trace: list[dict]) -> str:
+    summary = tool_summary(trace)
     return json.dumps(
-        {"question": question[:500], "answer": answer[:1500], "tools": tool_summary(trace)},
+        {"question": question[:500], "answer": answer[:1500], "tools": summary,
+         "recoveredAfterError": recovered_after_error(summary)},
         ensure_ascii=False,
     )
 

@@ -6,6 +6,7 @@
 
 - **Çalışan ajanın sistem promptuna girenler** (`agent_engine.load_system_instruction`, her çağrıda diskten okunur): `CONSTITUTION.md`, `CAPABILITIES_GAS.md`, `ESCALATION_PROTOCOL.md` ve `workspace/MEMORY_LOG.md`. Bu dosyalarda yapılan **her düzenleme canlı ajanın davranışını anında değiştirir**; operatör onayı olmadan düzenleme, her değişikliği kodla/testle doğrula.
 - `INTERNAL_ANALYSIS.md` prompta girmez; geliştirme/planlama yöntem belgesidir. Admin paneli `/directives` ile `*.md` dosyalarını listeler ve düzenleyebilir (admin-only).
+- Yönerge düzenlemesinden önce kök `CAKISMALAR.md` okunur; canlı istemdeki çakışmalar orada en acil sınıftır (ör. Ç1, 2026-12-25'te çözüldü: `CONSTITUTION.md` dış e-posta satırları).
 - Politika kaynağı bu dosyalardır; kodla çelişirse önce ilgili kod ve testleri doğrula, sonra yönergeyi eşleştir. Bir yönergeyi koddan bağımsız güncelleme. Geçmiş talimatı koru; çözülmüş/eskimiş kuralı nedenini belirtmeden silme.
 
 ## Düzeltilen eski satırlar (2026-12-08, operatör onayıyla — kök R11 kapandı)

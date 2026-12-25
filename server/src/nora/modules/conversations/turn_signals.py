@@ -237,6 +237,20 @@ class TurnSignalStore:
             "worstTurns": [{"needLabel": row["needLabel"], "signals": row["signals"]} for row in worst],
         }
 
+    def tool_stats(self, since: float) -> dict[str, dict]:
+        """Araç başına kullanım ve hata sayısı (gece geliştirme takvimi için)."""
+        stats: dict[str, dict] = {}
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
+            rows = connection.execute(
+                "SELECT tools_json, tool_errors_json FROM chat_turn_signals WHERE created_at >= ?", (since,)
+            ).fetchall()
+        for tools_json, errors_json in rows:
+            for tool in set(json.loads(tools_json)):
+                stats.setdefault(tool, {"uses": 0, "errors": 0})["uses"] += 1
+            for tool in set(json.loads(errors_json)):
+                stats.setdefault(tool, {"uses": 0, "errors": 0})["errors"] += 1
+        return stats
+
     def unmet_needs(self, since: float, limit: int = 20) -> list[dict]:
         """Karşılanamamış görünen istekler: capability_gap, boş kaynak araması veya cevabın bozulması."""
         unmet = {"capability_gap", "empty_source_search", "control_echo", "ungrounded_flagged", "step_limit",

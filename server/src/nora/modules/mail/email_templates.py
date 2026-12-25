@@ -28,6 +28,23 @@ RESPONSIVE_STYLE = (
     ".nora-table td,.nora-table th{padding:5px 6px !important;font-size:12px !important}"
     "}</style>"
 )
+_CELL_STYLE = "padding:7px 9px;border-bottom:1px solid #e3ebe7;vertical-align:top;word-break:break-word;"
+# HTML gövde için markdown çiziminin inline stilleri (html_presenter etikete ekler).
+EMAIL_STYLES = {
+    "p": "margin:0 0 16px;line-height:1.7;color:#34443f;",
+    "h3": "margin:24px 0 10px;color:#183f35;font-size:19px;line-height:1.3;font-weight:700;",
+    "h4": "margin:20px 0 8px;color:#183f35;font-size:17px;line-height:1.3;font-weight:700;",
+    "h5": "margin:16px 0 8px;color:#183f35;font-size:15px;line-height:1.3;font-weight:700;",
+    "ul": "margin:0 0 16px;padding-left:24px;color:#34443f;line-height:1.7;",
+    "ol": "margin:0 0 16px;padding-left:24px;color:#34443f;line-height:1.7;",
+    "li": "padding:2px 0;",
+    "table": "width:100%;border-collapse:collapse;font-size:13px;line-height:1.45;"
+             "border:1px solid #e3ebe7;margin:0 0 16px;",
+    "th": _CELL_STYLE + "background-color:#eef4f1;color:#183f35;font-weight:700;text-align:left;",
+    "td": _CELL_STYLE + "color:#34443f;",
+    "a": "color:#176b57;text-decoration:underline;",
+    "code": "padding:2px 5px;background-color:#f1f5f3;border-radius:4px;font-family:Consolas,monospace;",
+}
 
 
 def _table_cells(line: str) -> list[str]:
@@ -202,13 +219,19 @@ def render_agent_email(params: dict) -> dict:
     if not body.strip():
         raise ValueError("Email body cannot be empty")
 
-    plain_text = _markdown_to_plain_text(body)
+    from nora.modules.conversations import html_presenter
+
+    if html_presenter.looks_html(body):  # model HTML yazdıysa aynı beyaz liste, e-posta stilleri sunucudan
+        plain_text = html_presenter.html_to_text(body)
+        formatted_body = html_presenter.to_html(body, EMAIL_STYLES)
+    else:
+        plain_text = _markdown_to_plain_text(body)
+        formatted_body = _render_markdown_html(body)
     signature = f"--\n{display_name}\n{identity['role']}"
     plain_body = plain_text.rstrip() + "\n\n" + signature
     if len(plain_body) > 50000:
         raise ValueError("Email body exceeds the limit after adding the signature")
 
-    formatted_body = _render_markdown_html(body)
     escaped_name = html.escape(display_name, quote=True)
     escaped_role = html.escape(identity["role"], quote=True)
     html_body = (

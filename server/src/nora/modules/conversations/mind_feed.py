@@ -10,6 +10,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from nora.modules.conversations.html_presenter import html_to_text, looks_html
 from nora.modules.conversations.sensitive_mask import mask_text
 from nora.modules.conversations.turn_signals import session_hash
 
@@ -198,7 +199,8 @@ def conversation_turns(db_path: Path | str, *, limit: int = 40, sessions: int = 
                                "question": _clip(message["content"], 4000), "answer": None}
                     turns.append(pending)
                 elif pending is not None and pending["answer"] is None:
-                    pending["answer"] = _clip(message["content"], 4000)
+                    content = message["content"]  # HTML cevap kullanıcının gördüğü gibi okunur metne iner
+                    pending["answer"] = _clip(html_to_text(content) if looks_html(content) else content, 4000)
                     pending["at"] = pending["answerAt"] = message["created_at"]
     turns.sort(key=lambda turn: turn["at"], reverse=True)
     return turns[:limit]

@@ -15,6 +15,7 @@ from nora.modules.administration.admin_access import (
 )
 from nora.modules.administration.people_store import PeopleStore
 from nora.modules.conversations.agent_engine import sanitize_public_answer
+from nora.modules.conversations.html_presenter import to_html
 from nora.modules.conversations.table_briefings import welcome_payload
 from nora.modules.conversations.turn_signals import TurnSignalStore, device_tag
 
@@ -113,4 +114,7 @@ async def chat(
     if not is_admin:
         result["answer"] = sanitize_public_answer(result.get("answer", ""))
         result = {key: value for key, value in result.items() if key != "trace"}
-    return sanitize_admin_access_details(result)
+    result = sanitize_admin_access_details(result)
+    # Biçimli yanıt (html_yanit): istemci yalnızca bu sunucu temizliğinden geçmiş HTML'i çizer.
+    result["answerHtml"] = to_html(result.get("answer") or "")
+    return result

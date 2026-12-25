@@ -2702,7 +2702,13 @@ form.addEventListener('submit', async event => {
     progress.finish();
     const assistant = document.createElement('div');
     assistant.className = 'message';
-    renderSafeMarkdown(assistant, data.answer || 'Yanıt alınamadı.');
+    if (data.answerHtml) {
+      // Sunucu beyaz listeyle temizler (html_presenter); başka kaynaktan HTML buraya girmez.
+      assistant.classList.add('rich');
+      assistant.innerHTML = data.answerHtml;
+    } else {
+      renderSafeMarkdown(assistant, data.answer || 'Yanıt alınamadı.');
+    }
     messages.appendChild(assistant);
     if (data.turnId && !(data.pendingEmails || []).length && !data.pendingChoice) {
       assistant.appendChild(createFeedbackControls(data.turnId));

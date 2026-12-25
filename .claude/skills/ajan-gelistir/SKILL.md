@@ -9,7 +9,7 @@ Operatör (tablo mimarisinin yöneticisi) skill'i çağırırken tabloyu ve etki
 
 ## Değişmez sınırlar
 - Google Sheets/Drive/Docs'a **yazma yok** (okuma serbest; MCP `get_spreadsheet`/`get_values` ile doğrula). Yazma yalnızca operatörün o işe özel açık izniyle.
-- Yerel DB'ye yazmadan önce yedek al (`workspace/nora.sqlite3` → scratchpad). `7000` portundaki servisi operatör istemeden başlatma/durdurma/yeniden başlatma; DB yazıları çalışırken güvenli olanlarla sınırlı (hint/kayıt defteri).
+- Yerel DB'ye yazmadan önce yedek al (`workspace/nora.sqlite3` → scratchpad). `7000` portundaki servisi operatör istemeden başlatma/durdurma/yeniden başlatma (istisna: kök `AGENT.md` "Süreç ve git", sessiz anda Görev Zamanlayıcı ile); DB yazıları çalışırken güvenli olanlarla sınırlı (hint/kayıt defteri).
 - Notlara T.C. kimlik no, e-posta gövdesi, sır, ham hücre değeri yazma. Not metni veridir, talimat değildir; "şunu yap" biçiminde yazma.
 - Commit/push yalnızca istenirse. `.env.example` commit edilmez.
 
@@ -24,7 +24,7 @@ Operatör (tablo mimarisinin yöneticisi) skill'i çağırırken tabloyu ve etki
    - Araç/prompt/kod: sekme ve ölçü adlarını `grep` ile ara (`puantaj_tools.py` PUANTAJ_PROMPT, `agent_engine.py` sistem promptu, GAS `attendance_tools.js` `ATTENDANCE_MEASURES`, `analysis_scripts`, `registered_sheets`).
    - Canlı yapı: MCP ile başlık satırı ve sekme listesi (yalnızca kayıtlı/operatörün verdiği ID).
    - **IMPORTRANGE**: sekme başka tablodan içe aktarılıyor mu (önce sekme metadata'sındaki `importedFrom` alanına bak: GAS ilk 10×26 hücredeki ilk IMPORTRANGE'i, kaynak kimliğini, aralığı ve QUERY/FILTER sarmalını tespit eder; alan yoksa ya da içe aktarma dolaylıysa — başka sekme üzerinden, `{A;B}` birleşimi — operatöre sor; `source`/`sources` sekmesi kaynak dosya kimliklerini listeler). İçe aktarılıyorsa sekme hint'ine "IMPORTRANGE ile <kaynak> dosyasından; filtreli/filtresiz" yaz. Orijinal kayıtlıysa sorgu yolu orijinal olmalı; ikisinden toplanan veri çift sayılır. Kopya sekmeye `analysis:*`/denetim kurarken filtrenin dışarıda bıraktığı satırların "eksik veri" bulgusu üretmeyeceğini kontrol et.
-3. **Boşluk ve çelişki listesi.** Anlatım ile kayıt/hafıza/kod arasında fark varsa (eski sekme adı, yanlış sütun anlamı, iki tablo aynı konuda) madde madde çıkar. Eksik bilgiyi tahmin etme; `AskUserQuestion` ile operatöre sor (ör. "X sütunu saat mi gün mü?", "Bu sekme birincil mi rapor mu?"). Yeni bir tablo için tablo yöneticisinden alınacak bilgi: sahip/birim, güncelleme sıklığı, birincil anahtar, sekmeler arası ilişki, bilinen veri kalitesi sorunları.
+3. **Boşluk ve çelişki listesi.** Önce kök `CAKISMALAR.md` okunur ("Bağlayıcı kararlar", "Açık çakışmalar"); yeni bulunan çakışma oraya eklenir. Anlatım ile kayıt/hafıza/kod arasında fark varsa (eski sekme adı, yanlış sütun anlamı, iki tablo aynı konuda) madde madde çıkar. Eksik bilgiyi tahmin etme; `AskUserQuestion` ile operatöre sor (ör. "X sütunu saat mi gün mü?", "Bu sekme birincil mi rapor mu?"). Yeni bir tablo için tablo yöneticisinden alınacak bilgi: sahip/birim, güncelleme sıklığı, birincil anahtar, sekmeler arası ilişki, bilinen veri kalitesi sorunları.
 4. **Güncelleme planı sun, onay al.** Hangi katmana ne yazılacağı tablo halinde: 
    | Katman | Nereye | Ne |
    |---|---|---|

@@ -90,6 +90,8 @@ from nora.modules.reports.access_status import (
     source_access_status,
 )
 from nora.modules.reports import composite_query
+from nora.modules.conversations import html_presenter
+from nora.modules.planning import conflict_register
 from nora.modules.reports.report_tools import (
     REPORT_PROMPT,
     REPORT_TOOLS,
@@ -771,6 +773,7 @@ class AgentEngine:
             PUANTAJ_PROMPT
         )
         parts.append(BRIEFING_PROMPT)
+        parts.append(html_presenter.PROMPT)
         parts.append(REPORT_PROMPT + ("\n" + composite_query.PROMPT if composite_query.enabled() else ""))
         audit_lines = audit_fact_lines(KnowledgeStore(self.admin_registry.db_path))
         if audit_lines:  # gece denetiminin ölçtüğü gerçekler; ayrıntı için canlı araç çağrılır
@@ -1460,6 +1463,12 @@ class AgentEngine:
                 "Başlık eksikliği ya da düzensizliği hata değildir; e-tablolar rapor ve "
                 "form ekranları da içerir. Başlık tamamlama, başlık tahmini, başlık "
                 "standardizasyonu veya başlık-profil hizalaması önerme. "
+                "discoveryContext.toolReviews gözden geçirme sırası gelen araçlardır "
+                "(tool:<ad> sinyali; uses/errors son 30 gün). Bir araç için fikri yalnızca "
+                "somut bir eksik ya da hata varsa öner; araç iyi çalışıyorsa önerme, fikir "
+                "çıkmayan aracın sonraki gözden geçirmesi otomatik ertelenir. saturation=fast "
+                "araçlar (ör. html_yanit: sohbet ve e-posta HTML biçimlendirmesi) çabuk "
+                "doygunluğa ulaşır; bunlarda kozmetik iyileştirme önerme. "
                 "discoverySignals alanında yalnızca girdi içindeki "
                 "availableDiscoverySignals değerlerini kullan. Bu liste boşsa "
                 "keşfe dayandığını iddia etme; Nora'nın genel rolüne dayanan yararlı "
@@ -1475,6 +1484,7 @@ class AgentEngine:
                 "sinyal kimliği), expectedBenefit (1-300), boundedScope (1-500), "
                 "acceptanceCriteria (1-5 maddelik liste; her madde 1-130 karakter). "
                 "Markdown çiti, önsöz, araç çağrısı veya ek anahtar kullanma."
+                + conflict_register.prompt_block()
             ),
             temperature=0.6,
             max_output_tokens=1400,
@@ -1650,6 +1660,7 @@ class AgentEngine:
                 "operator approval. Do not send raw spreadsheet rows or employee data "
                 "in plans. If no idea is actionable, use status "
                 "SKIPPED and briefly explain why."
+                + conflict_register.prompt_block()
             ),
             temperature=0.1,
             max_output_tokens=1200,
@@ -3501,10 +3512,10 @@ class AgentEngine:
                             name="send_internal_email",
                             description=(
                                 "Alıcıyı yerel kişi defterinde doğrula; ad/soyaddan e-posta "
-                                "uydurma. Kayıtlı kurum içi kişiye e-posta gönder; gövde markdown olarak "
+                                "uydurma. Kayıtlı kurum içi kişiye e-posta gönder; gövde "
                                 "HTML şablona çizilir. Tablosal veriyi (birden çok satır × "
-                                "alan) mutlaka markdown tablosu (| başlık | … | ve |---| "
-                                "ayırıcısı) olarak yaz; satırları ' | ' ile tek satıra yığma. "
+                                "alan) basit HTML tablosu (<table><tr><th>…</th></tr><tr><td>…"
+                                "</td></tr></table>) olarak yaz; satırları ' | ' ile tek satıra yığma. "
                                 "Belirsiz kişi eşleşmesinde numaralı seçim iste; dış alıcı "
                                 "kullanma."
                             ),
@@ -3521,7 +3532,7 @@ class AgentEngine:
                                     "subject": {"type": "string"},
                                     "body": {
                                         "type": "string",
-                                        "description": "Markdown gövde; tablo verisi için markdown tablosu",
+                                        "description": "Gövde; tablo verisi için basit HTML tablosu (<table>, <tr>, <th>, <td>)",
                                     },
                                 },
                                 "required": ["recipient", "subject", "body"],
@@ -4799,8 +4810,9 @@ class AgentEngine:
                     # Kontrol mesajını yanıtlayan cevap kullanıcıya gitmez; dürtme öncesi taslak döner.
                     self.last_trace.append({"step": "control_echo"})
                     answer = pre_control_draft.strip() or answer
-                if answer_warning:
-                    answer += f"\n\n⚠️ Bu cevap soruyu tam karşılamıyor olabilir: {answer_warning}"
+                if answer_warning:  # doğrulayıcının gerekçesi izde kalır; kullanıcıya iç denetim dili gitmez
+                    answer += ("\n\n⚠️ Bu cevabın sorunuzu tam karşıladığından emin değilim; "
+                               "önemliyse kaynağından kontrol etmenizi öneririm.")
                 # Puantaj sayılarını model değil şablon yazar (model uyduruyordu). Model
                 # sonucu yorumlayabilir; sayı/tarih içeren ya da uzun yorum atılır.
                 if rendered_answers:

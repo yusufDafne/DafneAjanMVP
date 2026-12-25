@@ -52,6 +52,7 @@ def build_idea_discovery_context(
     drive_summary: dict | None = None,
     gas_capabilities: dict | None = None,
     chat_signals: dict | None = None,
+    tool_reviews: list[dict] | None = None,
 ) -> dict:
     sheet_categories = {"data_quality", "schema_change", "tab_removed", "other"}
     severities = {"info", "warning", "critical"}
@@ -172,7 +173,15 @@ def build_idea_discovery_context(
     for name, count in sorted((chat.get("counts") or {}).items()):
         if name in CHAT_IDEA_SIGNALS and _safe_count(count):
             signals.append({"id": f"chat:{name}", "count": _safe_count(count)})
+    # Araç geliştirme takvimi (tool_cadence): vadesi gelen araç kendi sinyaliyle girer.
+    reviews = [item for item in (tool_reviews or [])[:5] if isinstance(item, dict) and item.get("tool")]
+    signals.extend({"id": f"tool:{item['tool']}", "count": max(1, _safe_count(item.get("errors")))}
+                   for item in reviews)
     return {
+        "toolReviews": [
+            {key: item.get(key) for key in ("tool", "saturation", "intervalDays", "idleStreak", "uses", "errors")}
+            for item in reviews
+        ],
         "chatUnmetNeeds": [
             {"needLabel": str(item.get("needLabel") or "")[:80], "signals": list(item.get("signals") or [])[:6]}
             for item in (chat.get("unmetNeeds") or [])[:10]
@@ -366,11 +375,13 @@ class DevelopmentIdeaGenerationWorker:
         generator: Callable[[list[str], dict], Awaitable[dict]],
         discovery_context_provider: Callable[[], dict] | None = None,
         learning_loop=None,
+        tool_cadence=None,
     ):
         self.idea_store = idea_store
         self.generator = generator
         self.discovery_context_provider = discovery_context_provider
         self.learning_loop = learning_loop  # Kök 09: gece içi anlamsal tekrar önleme ve kök plan bağı
+        self.tool_cadence = tool_cadence  # ToolCadenceStore: tool:<ad> fikri aracı verimli sayar
 
     async def run_once(self, run_date: str | None = None) -> dict:
         date_key = run_date or date.today().isoformat()
@@ -433,6 +444,8 @@ class DevelopmentIdeaGenerationWorker:
                 model_name=model_name,
             )
             if idea["created"]:
+                if self.tool_cadence is not None:
+                    self.tool_cadence.record_outcome(date_key, sorted(signals))
                 return {
                     "status": "generated",
                     "run_date": date_key,

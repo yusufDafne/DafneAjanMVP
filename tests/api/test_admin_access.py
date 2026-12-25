@@ -718,7 +718,8 @@ class AdminAccessTests(unittest.TestCase):
         ):
             response = client.post("/api/v1/chat", json={"message": "Merhaba"})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"answer": "[dizin gizli] için Merhaba."})
+        self.assertEqual(response.json(), {"answer": "[dizin gizli] için Merhaba.",
+                                           "answerHtml": "<p>[dizin gizli] için Merhaba.</p>"})
 
     def test_admin_management_routes_persist_validated_records(self):
         client = self.client_for("192.168.1.54")

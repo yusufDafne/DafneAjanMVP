@@ -291,7 +291,15 @@ class BriefingAgentTests(unittest.TestCase):
         from nora.modules.conversations import answer_check
         trace = [{"step": "tool_result", "tool": "report_table_query", "error": False, "truncated": True}]
         payload = json.loads(answer_check.request_payload("en son ödeme?", "MUSTAQBEL", trace))
-        self.assertEqual(payload["tools"], [{"tool": "report_table_query", "truncated": True}])
+        self.assertEqual(payload["tools"], [{"tool": "report_table_query", "truncated": True, "ok": True}])
+        self.assertFalse(payload["recoveredAfterError"])
+        # 2026-12-25: ilk çağrı hata, sonraki başarılı → doğrulayıcı toparlanmayı görür
+        recovered = [{"step": "tool_result", "tool": "report_table_query", "error": True},
+                     {"step": "tool_result", "tool": "report_composite_query"}]
+        payload = json.loads(answer_check.request_payload("dolar bakiyesi?", "40.875 USD", recovered))
+        self.assertEqual(payload["tools"], [{"tool": "report_table_query", "error": True},
+                                            {"tool": "report_composite_query", "ok": True}])
+        self.assertTrue(payload["recoveredAfterError"])
         self.assertTrue(answer_check.is_risky(trace, nudged=False))
         self.assertFalse(answer_check.is_risky([{"step": "tool_result", "tool": "x"}], nudged=False))
         self.assertEqual(answer_check.parse_verdict('{"answersQuestion": false, "issue": "' + "x" * 300 + '"}')["issue"],
