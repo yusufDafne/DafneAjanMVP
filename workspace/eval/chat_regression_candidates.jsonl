@@ -1,0 +1,6 @@
+{"question": "erişemediğin e tablo var mı kontrol et", "signals": ["capability_gap"]}
+{"question": "en son kimin hakedişini ödemişiz?", "signals": ["capability_gap"]}
+{"question": "LIBYA SAHAT satın almada İPTAL EDİLDİ durumundaki talep sayısının GELDİ durumund", "signals": ["model_escalated", "nudge_values", "ungrounded_flagged"]}
+{"question": "Bu ay LIBYA SAHAT ve PROJE ORTAK GİDERLERİ satın almalarının KDV dahil toplam tu", "signals": ["model_escalated", "nudge_values", "tool_error:report_table_query", "ungrounded_flagged"]}
+{"question": "LIBYA SAHAT kasasında bu ay girişler ile çıkışlar arasındaki net fark ne kadar, ", "signals": ["answer_mismatch", "model_escalated", "nudge_values", "tool_error:report_composite_query", "ungrounded_flagged"]}
+{"question": "IdariKadro sekmesi başka bir dosyadan mı geliyor?", "signals": ["empty_source_search", "nudge_data_read"]}

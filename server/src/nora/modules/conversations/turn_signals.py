@@ -39,6 +39,7 @@ _STEP_SIGNALS = {
     "ungrounded_values_retry": "nudge_values",
     "ungrounded_values_flagged": "ungrounded_flagged",
     "ungrounded_names_retry": "ungrounded_names",
+    "email_changed_retry": "email_changed",
     "control_echo": "control_echo",
     "answer_check_failed": "answer_mismatch",
     "answer_check_shadow": "answer_mismatch_shadow",

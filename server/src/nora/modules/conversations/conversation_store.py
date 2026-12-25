@@ -8,8 +8,11 @@ from nora.platform.config import DATABASE_PATH
 
 
 DEFAULT_CONVERSATION_DB = DATABASE_PATH
-MAX_CONTEXT_TURNS = 2
-MAX_CONTEXT_CHARS = 5000
+MAX_CONTEXT_TURNS = 4
+MAX_CONTEXT_CHARS = 6000
+# Aktif konuşmada geçmiş ipucu kelime aranmadan eklenir (2026-12-25: "bu maili yusufa at" hiçbir ipucuna
+# uymadı, Nora bir önceki turda yazdığı taslağı görmedi). Daha eski tur yalnızca ipucuyla gelir.
+ACTIVE_SESSION_SECONDS = 60 * 60
 MAX_STORED_MESSAGE_CHARS = 12000
 CONTEXT_TTL_SECONDS = 30 * 24 * 60 * 60
 IP_MEMORY_TTL_SECONDS = 30 * 24 * 60 * 60
@@ -73,6 +76,9 @@ CONTEXT_CUES = (
     "bu cevap",
     "bu yanıt",
     "mail at",
+    "maili",
+    "bu mail",
+    "taslağı",
     "e-posta at",
     "mail gönder",
     "e-posta gönder",
@@ -197,18 +203,21 @@ class ConversationStore:
         session_id: str,
         current_message: str,
     ) -> list[dict[str, str]]:
-        if (
-            is_access_scope_question(current_message)
-            or not needs_conversation_context(current_message)
-        ):
+        if is_access_scope_question(current_message):  # eski erişim cevabı yeni soruya karışmasın
             return []
+        now = time.time()
+        retention_cutoff = now - CONTEXT_TTL_SECONDS
+        cutoff = (
+            retention_cutoff
+            if needs_conversation_context(current_message)
+            else now - ACTIVE_SESSION_SECONDS
+        )
 
         with closing(sqlite3.connect(self.db_path, timeout=10)) as connection:
             with connection:
-                cutoff = time.time() - CONTEXT_TTL_SECONDS
                 connection.execute(
                     "DELETE FROM conversation_messages WHERE created_at < ?",
-                    (cutoff,),
+                    (retention_cutoff,),
                 )
                 rows = connection.execute(
                     """

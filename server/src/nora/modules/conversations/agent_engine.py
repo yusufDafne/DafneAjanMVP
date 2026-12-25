@@ -1,5 +1,6 @@
 import asyncio
 import bisect
+import difflib
 import hashlib
 import json
 import logging
@@ -332,6 +333,27 @@ def ungrounded_names(answer: str, sources: list[str]) -> list[str]:
             if not all(word in known for word in re.findall(r"\w+", _fold(name))):
                 missing.append(name.strip())
     return missing
+
+
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+EMAIL_SIMILARITY = 0.8
+
+
+def changed_emails(answer: str, message: str) -> list[tuple[str, str]]:
+    """Kullanıcının yazdığı adres cevapta yok ama ona benzeyen başka adres var: (yazılan, cevaptaki).
+
+    2026-12-25: model 'gmail kurum dışı' diye kullanıcının adresini @dafneconstruction.com ile değiştirdi,
+    sonra benzer Nora adresine sessizce çevirdi. Aynı kullanıcı adı ya da ≥0,8 benzerlik değişiklik sayılır.
+    """
+    asked = {item.lower().rstrip(".") for item in _EMAIL.findall(message or "")}
+    given = {item.lower().rstrip(".") for item in _EMAIL.findall(answer or "")}
+    pairs = []
+    for original in sorted(asked - given):
+        for other in sorted(given - asked):
+            if (original.split("@")[0] == other.split("@")[0]
+                    or difflib.SequenceMatcher(None, original, other).ratio() >= EMAIL_SIMILARITY):
+                pairs.append((original, other))
+    return pairs
 
 
 _DATE_TOKEN = re.compile(r"(?<!\d)(?:(\d{4})-(\d{1,2})-(\d{1,2})|(\d{1,2})[./](\d{1,2})[./](\d{4}))(?!\d)")
@@ -3816,7 +3838,8 @@ class AgentEngine:
                     complexity,
                 )
                 request_model_name = self.active_model_name
-                grounding = [message, date.today().isoformat()]
+                # Önceki turlar da dayanaktır: takip sorusu ("bunu Yusuf'a at") önceki cevabın sayılarını taşır.
+                grounding = [message, date.today().isoformat(), *(item["content"] for item in prior_context)]
                 tools_called: set[str] = set()
                 # (araç, ölçü, kişi) başına son çağrının şablonu geçerli: model parametreyi düzeltirse eski cevap düşer.
                 rendered_answers: dict[tuple, str] = {}
@@ -4896,6 +4919,32 @@ class AgentEngine:
                     ).strip()
                     if ungrounded_names(answer, grounding):
                         raise RuntimeError("Reply names people absent from tool results")
+                # Kullanıcının verdiği e-posta adresi değiştirilmez (CONSTITUTION, 2026-12-25).
+                swapped = changed_emails(answer, message)
+                if swapped:
+                    self.last_trace.append({"step": "email_changed_retry",
+                                            "detail": ", ".join(f"{a} → {b}" for a, b in swapped)})
+                    contents.append(response.candidates[0].content)
+                    contents.append(types.Content(role="user", parts=[types.Part(text=(
+                        CONTROL_PREFIX + "Kullanıcının yazdığı e-posta adresini değiştirdin: "
+                        + "; ".join(f"yazılan {a}, yanıtta {b}" for a, b in swapped)
+                        + ". Kullanıcının adresini olduğu gibi kullan; Nora'nın adresiyle farklıysa farkı "
+                        "söyle ve hangisinin kastedildiğini sor. Yanıtı yeniden yaz."
+                        + f' Kullanıcının sorusu: "{message[:500]}"'
+                    ))]))
+                    response = self._generate_content(client, contents, config, complexity,
+                                                      model_name=request_model_name)
+                    retried = "\n".join(
+                        part.text
+                        for part in (response.candidates[0].content.parts if response.candidates else [])
+                        if getattr(part, "text", None)
+                    ).strip()
+                    answer = retried or answer
+                    remaining = changed_emails(answer, message)
+                    if remaining:  # düzelmediyse kullanıcı görür; sessiz değişiklik kalmaz
+                        answer += "\n\n⚠️ " + "; ".join(
+                            f"Yazdığınız adres {a}, yanıtta {b} geçiyor" for a, b in remaining
+                        ) + ". Hangisini kastettiğinizi teyit edin."
                 # Dürtmeye rağmen kalan doğrulanmamış değer kullanıcıdan saklanmaz.
                 unverified = [] if rendered_answers else ungrounded_values(answer, grounding)
                 if unverified:

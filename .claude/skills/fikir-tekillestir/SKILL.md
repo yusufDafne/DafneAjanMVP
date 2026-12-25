@@ -5,7 +5,7 @@ description: workspace/agentic_reviews altındaki yeni geliştirme fikirlerini t
 
 # Fikir tekilleştirme
 
-`workspace/agentic_reviews/` fikirlerin tek kayıt kaynağıdır (git dışı). Keşif ve üretim her çalışmada aynı bulguyu yeni `YYYY-MM-DD-NN-review.md` olarak yazar; bunları tek dosyada topla.
+`workspace/agentic_reviews/` fikirlerin tek kayıt kaynağıdır. Ham dosyalar git dışıdır (çok sık üretilir); operatörün bu beceriyle birleştirdiği `*-adet*.md` dosyaları filtreden geçmiş sayılır ve commit edilir (`.gitignore` istisnası, 2026-12-25). Keşif ve üretim her çalışmada aynı bulguyu yeni `YYYY-MM-DD-NN-review.md` olarak yazar; bunları tek dosyada topla.
 
 1. Kuru çalışma (dosya değiştirmez, planı yazar):
    `python .claude/skills/fikir-tekillestir/merge_ideas.py workspace/agentic_reviews`

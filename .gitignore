@@ -11,7 +11,9 @@ workspace/escalations/*.md
 workspace/audit_logs.jsonl
 workspace/nora.sqlite3*
 workspace/reminder_scheduler.lock
-workspace/agentic_reviews/
+# Ham inceleme dosyaları çok sık üretilir; yalnızca operatörün birleştirdiği -adet dosyaları commit edilir (2026-12-25).
+workspace/agentic_reviews/*
+!workspace/agentic_reviews/*-adet*.md
 workspace/agentic_plans/
 
 workspace/seeds/

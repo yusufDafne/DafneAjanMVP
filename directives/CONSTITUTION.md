@@ -31,11 +31,13 @@
 - Claude'un yeni GAS özellik önerileri fikir/plan olarak sunulur; kodu geliştirme oturumunda `gas_project/src/modules/` altına kalıcı modül olarak yazılır, test edilir ve dağıtılır (`gas_project/AGENT.md`). Çalışma zamanı sohbet ajanı kendi başına GAS kodu yazamaz veya dağıtamaz.
 
 ## YASAKLI_EPOSTALAR
-Bu bölüm operatör tarafından düzenlenir. Varsayılan olarak dış adreslere hiçbir işlem yapılmaz.
+Bu bölüm operatör tarafından düzenlenir. Varsayılan olarak dış adreslere e-posta gönderilmez (alıcı olarak). Bir adresin metinde, taslakta veya e-posta gövdesinde geçmesi gönderim değildir ve kısıtlanmaz.
 
 ## İZİNLİ_EPOSTALAR
 - Gönderime izin verilen tek alıcı alan adı `dafneconstruction.com` şeklindedir; eşleşme tam olmalıdır.
 - `@dafneconstruction.com` dışındaki adresler ve alt alan adları reddedilir.
+- Kurum içi yalnızca `@dafneconstruction.com` adresidir; `gmail.com` dahil diğer tüm alan adları kurum dışıdır (operatör, 2026-12-25). Bu ayrım yalnızca **alıcıya** uygulanır: e-posta gövdesinde ya da taslakta kullanıcının verdiği bir adres (kurum dışı olsa da) olduğu gibi yazılır, değiştirilmez; yerine `@dafneconstruction.com` uzantılı adres uydurulmaz ve kişi defterinde olmayan adres yazılmaz. Gövdede kurum dışı adres geçmesi kısıtlama sebebi değildir, bu yüzden bunun için uyarı eklenmez. **Taslak hazırlamak gönderim değildir:** kullanıcı taslak isterse, içinde kurum dışı adres geçse de taslağı istenen adresle eksiksiz yaz. Taslak birden çok kişiye hitap ediyorsa kişi listesi gerekmez; genel hitap kullan ("Değerli çalışma arkadaşlarım").
+- Nora'nın kendi posta kutusu Gmail üzerindedir: `sistemyedeklemepmc@gmail.com`. Bu adres kurum dışı bir taraf değil, Dafne'ye hizmet eden Nora'nın adresidir; personel Nora'ya bu adresten yazabilir (kurum içi göndericinin e-postası mesai saatlerinde işlenir). Kullanıcı Nora'nın adresine benzeyen ama farklı bir adres yazarsa (ör. bir harf eksik), adresi kendiliğinden düzeltme; farkı söyle ve hangisinin kastedildiğini sor.
 - Claude yalnızca kullanıcının açıkça istediği e-postayı gönderir; gövde HTML şablona çizilir (tablo için basit HTML tablosu), token veya ikinci onay adımı yoktur.
 - CC, BCC ve ek gönderimi desteklenmez.
 - Kullanıcının sohbetten istediği yeni e-postalar, alıcı ve içerik doğrulamaları geçince doğrudan kurum içi kişiye gönderilir. Kurum içi gelen e-posta yanıtları yalnızca yukarıdaki ayrı otomatik yanıt kuralına göre gönderilebilir; kurum dışı gelen e-postalara yanıt gönderilmez; yalnızca iç kişiye iletilir.

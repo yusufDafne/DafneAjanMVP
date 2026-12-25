@@ -16,7 +16,7 @@ Bu dosya tüm repo için geçerlidir; alt dizinlerin `AGENT.md` dosyaları buna 
 - Ajan kaynak kodu/komut/keyfi kod çalıştırmaz, commit/push/deploy yapmaz; plan ve öneriler uygulama izni değildir. Kendi yeteneği yalnızca admin onaylı SQLite playbook'larıdır.
 - **Fikirlerin tek kayıt kaynağı** `workspace/agentic_reviews/*.md` (SQLite'ta değil). ⚠️ Şu an diskteki 20 dosyanın hiçbiri koddaki dosya adı desenine uymuyor → kod onları görmüyor (R2).
 - Aşama durumu: 0–3 tamam (teşhis, merkezi kayıt, keşif oturumu, bilgi notları); sırada 4 (chat/mail'de `knowledge_notes` sorgusu), sonra 5 (MVP denemesi).
-- `workspace/` yerel çalışma verisidir (85 MB SQLite dahil). DB, log, kimlik bilgisi, kullanıcı içeriği commit edilmez.
+- `workspace/` yerel çalışma verisidir (85 MB SQLite dahil). DB, log, kimlik bilgisi, kullanıcı içeriği commit edilmez. **İstisnalar (operatör kararı, 2026-12-25; repo gizli):** `workspace/eval/` (gerileme seti) ve `workspace/agentic_reviews/` içindeki operatörün birleştirdiği `*-adet*.md` dosyaları commit edilir. Ham inceleme dosyaları çok sık üretildiği için git dışında kalır (`.gitignore`).
 
 ## Oturum başlangıç protokolü (her agentic oturumda)
 
@@ -105,14 +105,15 @@ Bu dosya tüm repo için geçerlidir; alt dizinlerin `AGENT.md` dosyaları buna 
   - Gündüz: pytest yeşil olmalı; gerekirse yalnızca etkilenen vakalar 1 tekrarla koşulur.
   - Gece: `scripts/replay_chat_regressions.py` tam koşusu, bir önceki koşu `--baseline <id>` olarak (koşu kimliği `regression_runs`'a yazılır).
   - Faz Ö (`AgentPlans/kok-13-genisletilebilir-hafiza.md` §7) uygulanana kadar gece koşusu elle başlatılır. Sonra `nightly_eval` işi bayraklı A/B ile kendisi koşar.
-  - Yeni kırılma varsa değişiklik geri alınır ya da gerekçesi değişiklik günlüğüne yazılır. Set admin panelindeki "Gerileme seti" kartından gece adaylarıyla büyür (`workspace/eval/`, commit edilmez).
+  - Yeni kırılma varsa değişiklik geri alınır ya da gerekçesi değişiklik günlüğüne yazılır. Set admin panelindeki "Gerileme seti" kartından gece adaylarıyla büyür (`workspace/eval/`, 2026-12-25'ten beri commit edilir).
 
 **GAS geliştirme ve dağıtım (operatör, 2026-12-04)**
 - `gas_project/` ajanın kendi optimizasyon alanıdır. Agentic oturumlarda GAS kodunu geliştirebilir, `npm test` çalıştırabilir ve `deploy.ps1` ile **mevcut** deployment'ı ayrıca onay istemeden güncelleyebilirsin. Dışında: yeni deployment, script/deployment ID değişikliği, script property ayarı. clasp oturumu ve hesap kullanımı: `gas_project/AGENT.md`.
 - Hedef yön: ham veri çekmek yerine GAS içinde analiz betiği çalıştırıp küçük, ham hücre içermeyen sonuç almak; sonuçlar `knowledge_notes`'a ölçülmüş gerçek olarak yazılır. Yeni betik kalıcı modüldür (`gas_project/src/modules/`, test + dağıtım); `dynamic/` klasörü yoktur. İleride ajanın kendisi betik yazıp dağıtacak (daha güçlü model — Claude Sonnet/Opus — planlı); **bugünkü arka plan modeli (Gemini) bunu yapmaz**, yetki o entegrasyonla ve operatör kararıyla ayrıca açılır.
 
 **Plan dosyaları**
-- `AgentPlans/` Sheet keşfinin görünür çıktısıdır; bekleyen planları commit etme. Bir plan (keşif veya yönetici talebi) uygulanıp doğrulanınca, hatırlatma beklemeden içeriğini `AgentPlans/UygulananPlanlar.md`'ye taşı ve bağımsız dosyayı sil; kısmen uygulanan/yönetici adımı bekleyen planı silme. `UygulananPlanlar.md` normal commit edilebilir.
+- `AgentPlans/` Sheet keşfinin görünür çıktısıdır. **Bekleyen (uygulanmamış ya da kısmen uygulanmış) planlar commit edilmez**: git dışında kalır ki operatör editörde onları yeşil (izlenmeyen) görsün. Bir plan (keşif veya yönetici talebi) uygulanıp doğrulanınca, hatırlatma beklemeden içeriğini `AgentPlans/UygulananPlanlar.md`'ye taşı ve bağımsız dosyayı sil; kısmen uygulanan/yönetici adımı bekleyen planı silme.
+- Uygulanmış ya da kayıt niteliğindeki plan dosyaları commit edilir (operatör kararı, 2026-12-25): `UygulananPlanlar.md`, `KokluPlanlar.md` (kök plan dizini), `AjanGelistirmeFikirleri.md` (tek fikir listesi) ve kapanan planların silinmesi. `ErisimBekleyenSSID.md` / `ErisimOnerileri.md` `.gitignore`'da kalır.
 - `workspace/escalations/` GAS köprüsünün ticket kuyruğu, admin API okur; boş görünse de silme. `workspace/agentic_plans/` insan incelemesi bekleyen plan önerileri.
 
 ## Mimari
@@ -231,6 +232,17 @@ Aşağıdaki "reçeteler" gerçek kodu izler. Her satırdaki **hepsi** birlikte 
 - **Neden `matrixLayout` silinmez**: profil kullanmasa da sohbet ajanı tarih sütunu aralığı için kullanıyor.
 
 ## Değişiklik günlüğü
+- 2026-12-25 — **Konuşma geçmişi ve e-posta adresi sadakati.**
+  - Olay 1, geçmiş: taslak hazırlatıldı, ardından "bu maili yusufa at" denince Nora gövde istedi. Geçmiş yalnızca ipucu kelimede (`CONTEXT_CUES`) ekleniyordu; "maili" kelimesi "mail at" kalıbına uymadı. En çok 2 tur ekleniyordu.
+    - Düzeltme (`conversation_store.recent_context`): aktif oturumda (son 1 saat, `ACTIVE_SESSION_SECONDS`) geçmiş ipucusuz eklenir. Daha eski tur yine yalnızca ipucuyla gelir. Erişim sorusu istisnası korunur. 4 tur, 6.000 karakter; ipuçlarına "maili", "bu mail", "taslağı" eklendi.
+    - Önceki turlar uydurma değer denetiminde dayanak sayılır.
+  - Olay 2, adres: model "gmail kurum dışı" diye kullanıcının verdiği adresi `@dafneconstruction.com` ile değiştirdi ve gereksiz kısıt uyarısı ekledi. İkinci denemede adresi sessizce Nora'nın adresine çevirdi.
+    - `CONSTITUTION.md`: kurum içi yalnızca `@dafneconstruction.com`, gmail dahil diğerleri kurum dışı. Ayrım yalnızca alıcıya uygulanır; gövdedeki adres değiştirilmez, adres uydurulmaz; taslak gönderim değildir.
+    - Nora'nın kendi Gmail posta kutusu (`gmail_tools.js` ile aynı) kurum dışı taraf değildir; benzer ama farklı adreste farkı söyle ve sor. "Dış adreslere hiçbir işlem yapılmaz" satırı "alıcı olarak gönderilmez" diye netleşti.
+    - Kod (`agent_engine.changed_emails`): kullanıcının adresi cevapta yoksa ve benzeri varsa (aynı kullanıcı adı ya da ≥0,8 benzerlik) bir düzeltme turu yapılır (`email_changed` sinyali). Düzelmezse cevaba teyit notu eklenir.
+    - CAKISMALAR bağlayıcı kararlara eklendi.
+  - Canlı kontrol (eval): ipucusuz takip sorusu önceki taslağı gördü; taslak verilen adresle eksiksiz yazıldı, uyarı yok.
+  - pytest 501.
 - 2026-12-25 — **Çift gönderim ve sohbet zaman aşımı.**
   - Olay: "kendini tanıt" sunucuya 21 sn arayla iki kez geldi. İlk istekte flash-lite 61 sn sonra `ReadTimeout` ile düştü, yedek model cevapladı (toplam ~70 sn). Kullanıcı ikinci cevabı gördü; ilki yalnızca canlı bakışta kaldı.
   - Ölçüm (7 gün): sohbette 17 `ReadTimeout`, hepsi 60 sn. 25 sn'yi aşan başarılı flash-lite çağrıları ortalama 90 token üretmiş, yani takılma; normal p50 1,6 sn, p99 29 sn.

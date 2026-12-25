@@ -320,7 +320,7 @@ Bu dosya tamamlanıp doğrulanmış mini planların içeriklerini geçmiş olara
   - `sheet_discovery` `attempts` KeyError düzeltildi.
 - **Veri:**
   - 146 fikir dosyası → 26: 5 tema kümesi (029 başlık SKIPPED, 019 profil DONE-kısmen, 006 zaman serisi DONE, 004 büyük sekme OPEN, 003 erişim sıklığı BLOCKED) ve 18 sekme kümesi (9 gerçek değişiklik OPEN, 9 gürültü SKIPPED).
-  - 16 keşif planı → `AgentPlans/birlesik-baslik-yapisi-rapor-ekrani.md` (13, DISMISSED) ve `AgentPlans/birlesik-ileri-tarihli-fatura.md` (3, RESOLVED).
+  - 16 keşif planı → `AgentPlans/birlesik-baslik-yapisi-rapor-ekrani.md` (13, DISMISSED) ve `AgentPlans/birlesik-ileri-tarihli-fatura.md` (3, RESOLVED). Kapandıkları için dosyalar kaldırıldı (git geçmişinde); bulguların `plan_path` alanı bu arşive işaret eder.
 - **Doğrulama:** `pytest tests` 387; `npm test` 73/74 (R9). Canlı: `future_dated_invoices` Libya 0 / POG 0 (en son fatura 2026-12-17; tarih kıyası doğru).
 - **Uygulanmayanlar:** 004 büyük/gizli sekme önceliklendirme kuyruğu; profil uyum skoru ve görselleştirme paneli.
 - **Durum:** Uygulandı

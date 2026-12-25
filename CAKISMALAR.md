@@ -49,6 +49,7 @@ Nora'nın gece fikir üretimine ve değerlendirmesine girer.
 - Başlık eksikliği ya da düzensizliği hata değildir; başlık tamamlama, tahmini veya standardizasyonu önerilmez.
 - E-tablolardaki yönerge sekmeleri çoğunlukla eskidir; veriyle çelişirse veri esastır.
 - Kurum dışı e-postaya cevap yazılmaz; ilgili kurum içi kişiye Nora özetiyle iletilir, eşleşme yoksa admin'e gider.
+- Kurum içi yalnızca dafneconstruction.com alan adıdır, gmail dahil diğerleri kurum dışıdır; bu ayrım yalnızca alıcıya uygulanır, gövdedeki adres değiştirilmez ve adres uydurulmaz; Nora'nın kendi Gmail posta kutusu kurum dışı taraf sayılmaz.
 - Tazelik gece yenilemesi ve keşif turlarıyla sağlanır; olay güdümlü tazelik planı istenmedi.
 - Sohbette ve e-postada biçimli veri (tablo, liste) güvenli HTML ile verilir (`html_yanit`).
 - Her araç gece gözden geçirilebilir; fikir çıkmayan aracın aralığı uzar, çabuk doyan araçta kozmetik iyileştirme önerilmez.
