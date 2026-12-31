@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 $ServerDirectory = $PSScriptRoot
 $ProjectDirectory = Split-Path -Parent $ServerDirectory
 $PythonExecutable = Join-Path $ProjectDirectory 'venv\Scripts\python.exe'
+$SourceDirectory = Join-Path $ServerDirectory 'src'
 $ApiTaskName = 'KurumsalAjanFastAPI'
 $WorkerTaskName = 'KurumsalAjanWorker'
 $CurrentUser = [Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -13,12 +14,12 @@ if (-not (Test-Path -LiteralPath $PythonExecutable -PathType Leaf)) {
 
 $Action = New-ScheduledTaskAction `
     -Execute $PythonExecutable `
-    -Argument '-m uvicorn nora.api.app:app --app-dir src --host 0.0.0.0 --port 7000' `
-    -WorkingDirectory $ServerDirectory
+    -Argument '-m uvicorn nora.api.app:app --app-dir server\src --host 0.0.0.0 --port 7000' `
+    -WorkingDirectory $ProjectDirectory
 $WorkerAction = New-ScheduledTaskAction `
     -Execute $PythonExecutable `
     -Argument '-m nora.worker' `
-    -WorkingDirectory $ServerDirectory
+    -WorkingDirectory $SourceDirectory
 $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
 $Principal = New-ScheduledTaskPrincipal `
     -UserId $CurrentUser `
